@@ -68,7 +68,7 @@ function itemFit(record, profile, contents, scope) {
 }
 
 async function cachedPublisherText(item, sources) {
-  const prepared = process.env.AIH_APPROVED_TOOL_CONSUMER;
+  const prepared = process.env.AIH_APPROVED_CATALOG_INPUTS ?? process.env.AIH_APPROVED_TOOL_CONSUMER;
   if (!isAbsolute(prepared ?? '')) return undefined;
   let file;
   try {
