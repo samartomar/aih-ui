@@ -36,6 +36,11 @@ export function managedMode() {
   return configuration.status !== 'unconfigured' || Boolean(handoff);
 }
 
+export function managedWorkspace() {
+  const { status, destination, identity } = configuration;
+  return { status, destination, identity };
+}
+
 export function currentPolicy() {
   return configuration.status === 'ready' && sameDestination(configuration.destination) ? policy : undefined;
 }

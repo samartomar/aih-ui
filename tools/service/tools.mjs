@@ -26,14 +26,14 @@ export function tools() {
   }
   const registered = harness.listTools();
   if (registered?.status === 'ok') return {
-    state: 'published', tools: registered.tools.map(({ id, label, surface }) => ({ id, label, surface })),
+    state: 'published', tools: registered.tools.map(({ id, label, surface, aliases }) => ({ id, label, surface, aliases })),
   };
   const all = harness.listTools({ includeUnobserved: true });
   const observed = new Set(registered.map(entry => entry.id));
   return {
     state: "published",
     tools: all.map(entry => {
-      const row = { id: entry.id, label: entry.label, surface: entry.surface, observed: observed.has(entry.id) };
+      const row = { id: entry.id, label: entry.label, surface: entry.surface, aliases: entry.aliases, observed: observed.has(entry.id) };
       if (row.observed || typeof harness.selectTool !== "function") return row;
       const refusal = harness.selectTool(entry.id);
       return refusal?.status === "refused" ? { ...row, refusal: { code: text(refusal.code), reason: text(refusal.reason) } } : row;

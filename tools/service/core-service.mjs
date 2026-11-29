@@ -29,6 +29,10 @@ const OPS = {
     const { approvedCatalog } = await import('./approved-source.mjs');
     return approvedCatalog();
   },
+  async approvedSetup(request) {
+    const { approvedSetup } = await import('./approved-setup.mjs');
+    return approvedSetup(request);
+  },
   async approvedAssessments(request) {
     const { approvedAssessments } = await import('./approved-source.mjs');
     return approvedAssessments(request);

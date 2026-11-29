@@ -3,10 +3,16 @@ import { action, checkbox, download, downloadJson, facts, field, fileField, hint
 import { repositoryScan } from './repository-scan.js';
 import { renderVersionSets, versionUnavailable } from './versions.js';
 import { readVersionInputs } from './version-inputs.js';
-import { renderCatalog } from './catalog.js';
+import { renderCatalog, verifyCatalogDocument } from './catalog.js';
 import { savedCatalogChoices } from './catalog-choices.js';
 import { showEnterprisePolicy, reviewTeamSelection } from './organization.js';
 import { renderToolSetup } from './tool-setup.js';
+import { checkedOwnSources, ownSources, ownSourceSummary } from './own-sources.js';
+import { guidedSetup } from './guided-setup.js';
+import { workspaceSetup } from './workspace-setup.js';
+import { setupMessage, setupRequest } from './setup-host.js';
+import { recipeDocuments } from './tool-documents.js';
+import { checkedOrdinaryValues, setupInputsPanel } from './setup-inputs.js';
 import { renderScan } from './scan.js';
 import { personalPreparation } from './personal.js';
 import { enterprisePreparation } from './enterprise.js';
@@ -44,9 +50,11 @@ const draftFormat = 'aih-workbench-setup/1';
 export const emptyDraft = () => ({
   format: draftFormat, allowPersonal:false, clients: [], items: [], catalogChoices: {}, organization: '', source: '', instructions: '', instructionUpdates: 'review', firstTask: '', files: [], tools: [], bases: {}, toolExclusions: [], toolClientExclusions: [], guides: 'included', toolPlatform: 'windows-x64', versions: {}, versionSet: '', reviewed: '',
   versionInputs: {},
+  registrySurface: 'cli', scope: 'project', goal: '', assistance: 'direct',
+  ownSources: [], baseItems: {}, inputValues: {},
 });
 
-function cleanDraft(value) {
+function cleanDraft(value, items) {
   if (value?.format !== draftFormat) throw new Error('Open a setup exported by this Workbench.');
   const draft = emptyDraft();
   for (const key of Object.keys(draft)) {
@@ -56,6 +64,14 @@ function cleanDraft(value) {
       draft.allowPersonal = field;
     } else if (key === 'files') {
       draft.files = checkedFiles(field);
+    } else if (key === 'ownSources') {
+      draft.ownSources = checkedOwnSources(field);
+    } else if (key === 'inputValues') {
+      draft.inputValues = checkedOrdinaryValues(field, items);
+    } else if (key === 'baseItems') {
+      if (typeof field !== 'object' || Array.isArray(field) || Object.values(field).some(ids =>
+        !Array.isArray(ids) || ids.some(id => typeof id !== 'string'))) throw new Error('Invalid starting framework choices.');
+      draft.baseItems = Object.fromEntries(Object.entries(field).map(([id, ids]) => [id, [...new Set(ids)]]));
     } else if (key === 'catalogChoices') {
       draft.catalogChoices = savedCatalogChoices(field, draft.items);
     } else if (key === 'versionInputs') {
@@ -68,6 +84,9 @@ function cleanDraft(value) {
       draft[key] = { ...field };
     } else {
       if (typeof field !== 'string') throw new Error('Invalid setup details.');
+      if (key === 'scope' && !['project', 'user'].includes(field)) throw new Error('Invalid setup scope.');
+      if (key === 'assistance' && !['direct', 'guided'].includes(field)) throw new Error('Invalid setup assistance.');
+      if (key === 'registrySurface' && !['', 'cli', 'ide'].includes(field)) throw new Error('Invalid tool registry filter.');
       draft[key] = field;
     }
   }
@@ -79,18 +98,63 @@ function setChoice(api, key, id, checked) {
   api.change(key, checked ? [...new Set([...choices, id])] : choices.filter(old => old !== id));
 }
 
-function clients(api) {
+function clients(api, onChange = () => {}) {
+  const panel = node('div', null, 'ix-stack');
   const choices = node('div', null, 'ix-client-options');
-  for (const client of api.data.clients) {
-    choices.append(checkbox(client.name, api.draft.clients.includes(client.id),
-      checked => setChoice(api, 'clients', client.id, checked)));
+  const eligible = new Map(api.data.clients.map(client => [client.id, client]));
+  const registry = api.data.tools.length ? api.data.tools : api.data.clients.map(client => ({ ...client, label: client.name, surface: 'cli' }));
+  const surface = node('select');
+  for (const [id, label] of [['', 'All tools'], ['cli', 'CLIs'], ['ide', 'IDEs']]) surface.append(new Option(label, id));
+  surface.value = api.draft.registrySurface;
+  const aliases = node('select');
+  const byAlias = new Map(registry.filter(tool => eligible.has(tool.id))
+    .flatMap(tool => (tool.aliases ?? []).map(alias => [alias, tool])));
+
+  function render() {
+    choices.replaceChildren();
+    for (const tool of registry.filter(tool => !surface.value || tool.surface === surface.value)) {
+      const client = eligible.get(tool.id);
+      const choice = checkbox(client?.name ?? tool.label ?? tool.id, api.draft.clients.includes(tool.id),
+        checked => {
+          setChoice(api, 'clients', tool.id, checked);
+          onChange();
+        });
+      if (!client) {
+        const control = choice.querySelector('input');
+        control.disabled = true;
+        control.setAttribute('aria-label', tool.label ?? tool.id);
+        choice.append(node('small', 'Unavailable as a setup target', 'ix-hint'));
+      }
+      choices.append(choice);
+    }
+    if (!choices.childElementCount) choices.append(hint(api.data.gaps.clients ?? 'No tools match this filter.'));
+    aliases.replaceChildren(new Option('Choose an alias', ''));
+    for (const [alias, tool] of byAlias) {
+      if (!surface.value || tool.surface === surface.value) aliases.append(new Option(`${alias} Â· ${tool.label ?? tool.id}`, alias));
+    }
+    aliasField.hidden = aliases.options.length === 1;
   }
-  if (!choices.childElementCount) choices.append(hint(api.data.gaps.clients ?? 'No CLI targets were published.'));
-  return choices;
+  const aliasField = field('Select a tool alias', aliases);
+  surface.addEventListener('change', () => {
+    api.change('registrySurface', surface.value);
+    render();
+  });
+  aliases.addEventListener('change', () => {
+    const tool = byAlias.get(aliases.value);
+    if (!tool) return;
+    setChoice(api, 'clients', tool.id, true);
+    onChange();
+    render();
+    api.status(`${tool.label ?? tool.id} selected.`);
+  });
+  const unavailable = api.draft.clients.filter(id => !eligible.has(id));
+  panel.append(field('Tool registry', surface), aliasField, choices);
+  if (unavailable.length) panel.append(hint('Saved targets unavailable in this workspace: ' + unavailable.join(', ')));
+  render();
+  return panel;
 }
 
 function targets(api) {
-  const panel = section('Choose CLI targets', clients(api));
   const setup = section('Choose a starting framework');
   function refresh() {
     setup.replaceChildren(node('h3', 'Choose a starting framework'));
@@ -111,25 +175,97 @@ function targets(api) {
         select.append(option);
       }
       select.value = saved ?? '';
-      select.addEventListener('change', () => api.change('bases', { ...api.draft.bases, [client.id]: select.value }));
-      setup.append(field(client.name + ' framework', select));
+      const check = baseReview(api, client, select);
+      select.addEventListener('change', () => {
+        api.change('bases', { ...api.draft.bases, [client.id]: select.value });
+        api.change('baseItems', { ...api.draft.baseItems, [client.id]: [] });
+        check.reset();
+      });
+      setup.append(field(client.name + ' framework', select), check.node);
     }
   }
-  panel.addEventListener('change', refresh);
+  const panel = section('Choose CLI targets', clients(api, refresh));
+  const scope = node('select');
+  scope.append(new Option('Project folder', 'project'), new Option('User Â· across projects', 'user'));
+  scope.value = api.draft.scope;
+  scope.addEventListener('change', () => {
+    api.change('scope', scope.value);
+    refresh();
+  });
+  panel.append(field('Setup scope', scope));
   refresh();
   return [panel, setup];
 }
 
+function baseReview(api, client, select) {
+  const output = node('div', null, 'ix-stack');
+  output.setAttribute('role', 'status');
+  let attempt = 0;
+  const items = () => api.data.items.filter(item => item.framework === select.value && item.kind !== 'ai-setup' &&
+    (!api.data.itemClients || api.data.itemClients[item.id]?.includes(client.id)));
+  const check = action('Check framework fit for ' + client.name, async () => {
+    const began = ++attempt;
+    const candidates = items();
+    if (!candidates.length) {
+      output.replaceChildren(hint('No permitted members are available for this target.'));
+      return;
+    }
+    check.disabled = true;
+    output.replaceChildren(hint('Checking members with the published Catalog tool profileâ€¦'));
+    try {
+      const result = await setupRequest('inspect-fit', { ids: candidates.map(item => item.id), client: client.id, scope: api.draft.scope }, api.signal);
+      if (api.signal.aborted || began !== attempt || !output.isConnected) return;
+      if (result.status !== 'ok') {
+        output.replaceChildren(hint(setupMessage(result)));
+        return;
+      }
+      const complete = candidates.filter(item => result.fits[item.id]?.available);
+      const omitted = candidates.filter(item => !result.fits[item.id]?.available);
+      const chosen = new Set(api.draft.baseItems[client.id] ?? []);
+      const choices = node('fieldset');
+      choices.append(node('legend', 'Members for ' + client.name));
+      for (const item of complete) choices.append(checkbox(item.title, chosen.has(item.id), checked => {
+        if (checked) chosen.add(item.id);
+        else chosen.delete(item.id);
+        api.change('baseItems', { ...api.draft.baseItems, [client.id]: [...chosen] });
+      }));
+      const missing = node('details');
+      const list = node('ul');
+      for (const item of omitted) list.append(node('li', item.title + ' Â· ' + (result.fits[item.id]?.reason ?? 'Unavailable')));
+      missing.append(node('summary', omitted.length + ' unavailable members'), list);
+      output.replaceChildren(hint(`${complete.length} of ${candidates.length} members have complete individual placement plans. Whole-framework routes require a published recipe.`),
+        ...(complete.length ? [choices] : []), ...(omitted.length ? [missing] : []));
+    } catch {
+      if (began === attempt && !api.signal.aborted) output.replaceChildren(hint('Catalog could not check this framework.'));
+    } finally {
+      if (began === attempt) check.disabled = !select.value;
+    }
+  });
+  function reset() {
+    attempt++;
+    output.replaceChildren();
+    check.disabled = !select.value || api.data.hostMode !== 'read-only';
+  }
+  const box = node('div', null, 'ix-stack');
+  box.append(check, output);
+  reset();
+  return { node: box, reset };
+}
+
 function files(api) {
   const buttons = node('div', null, 'ix-buttons');
-  buttons.append(action('Export setup', () => downloadJson('workbench-setup.json', api.draft), true),
+  buttons.append(action('Export setup', () => downloadJson('workbench-setup.json', {
+    ...api.draft, inputValues: checkedOrdinaryValues(api.draft.inputValues, api.fullData.items),
+  }), true),
     fileField('Open a saved setup', '.json,application/json', async file => {
       if (file.size > 1024 * 1024) throw new Error('Choose a saved setup smaller than 1 MB.');
-      const draft = cleanDraft(JSON.parse(await file.text()));
+      const draft = cleanDraft(JSON.parse(await file.text()), api.fullData.items);
       if (api.role === 'enterprise' && (
         draft.clients.some(id => !api.data.clients.some(client => client.id === id)) ||
         draft.items.some(id => !api.data.items.some(item => item.id === id)) ||
-        Object.values(draft.bases).some(id => id && !api.data.frameworks.some(framework => framework.id === id)))) {
+        Object.values(draft.bases).some(id => id && !api.data.frameworks.some(framework => framework.id === id)) ||
+        Object.entries(draft.baseItems).some(([client, ids]) => ids.some(id =>
+          !api.data.items.some(item => item.id === id) || (api.data.itemClients && !api.data.itemClients[id]?.includes(client)))))) {
         throw new Error('This setup contains choices outside the current organization selection.');
       }
       if (api.role === 'admin') draft.reviewed = '';
@@ -145,11 +281,16 @@ function plan(host, api) {
   const eligibleClients = data.clients.filter(client => draft.clients.includes(client.id));
   const details = section('Draft selections', facts([
     ['CLI targets', eligibleClients.map(client => client.name).join(', ') || 'None'],
+    ['Scope', draft.scope === 'user' ? 'User Â· across projects' : 'Project folder'],
     ['Starting frameworks', eligibleClients.flatMap(client => {
       const saved = draft.bases[client.id];
       if (!saved) return [];
       return [client.name + ': ' + (data.frameworks.find(framework => framework.id === saved)?.name ?? 'Unavailable')];
     }).join(', ') || null],
+    ['Starting framework members', eligibleClients.flatMap(client => {
+      const ids = draft.baseItems[client.id] ?? [];
+      return ids.length ? [client.name + ': ' + ids.map(id => data.items.find(item => item.id === id)?.title ?? id + ' (unavailable)').join(', ')] : [];
+    }).join(' Â· ') || null],
     ['Catalog items', selected.map(item => item.title).join(', ') || 'None'],
     ['Guides', draft.guides === 'included' ? 'Included in draft' : 'Omitted from draft'],
     ['Tool Setup platform', draft.toolPlatform],
@@ -158,10 +299,20 @@ function plan(host, api) {
     ['Supporting files', draft.files.map(file => file.name).join(', ') || 'None'],
     ['Source and instructions', draft.source || draft.instructions ? 'Recorded in the setup file' : 'None'],
   ]));
+  const sourceRecords = checkedOwnSources(draft.ownSources);
+  if (sourceRecords.length) details.append(section('Your source declarations',
+    hint('These source records are available for review; the Catalog installation below covers selected Catalog files.'), ...ownSourceSummary(sourceRecords)));
   if (selected.length !== draft.items.length) {
     details.append(link('Review earlier Catalog choices', api.route('content')));
   }
   const output = node('div', null, 'ix-stack');
+  if (data.hostMode === 'read-only') details.append(setupInputsPanel(api, selected, eligibleClients));
+  if (draft.scope === 'user') {
+    host.append(details, section('User placement preview',
+      hint('Open an item in Catalog to compare the published user and project placements. This host prepares project-folder installation reviews.'),
+      link('Back to Catalog', api.route('content'))));
+    return;
+  }
   if (role === 'enterprise' && data.hostMode === 'read-only') {
     host.append(details);
     enterprisePreparation(host, api, selected, eligibleClients);
@@ -175,12 +326,12 @@ function plan(host, api) {
   output.setAttribute('role', 'status');
   const preview = action('Check Catalog selection', async () => {
     preview.disabled = true;
-    output.replaceChildren(hint('Checking the Catalog selections with the authoring host…'));
+    output.replaceChildren(hint('Checking the Catalog selections with the authoring hostâ€¦'));
     try {
       output.replaceChildren();
       for (const client of eligibleClients) {
         const row = section(client.name);
-        row.append(hint('Checking…'));
+        row.append(hint('Checkingâ€¦'));
         output.append(row);
         const result = await data.previewPlan(selected, { tool: client.id, enterprise: role !== 'individual' });
         const diagnostics = [...(result.diagnostics ?? []), ...(result.value?.diagnostics ?? [])];
@@ -208,15 +359,18 @@ export function renderJourney(host, step, api) {
     return;
   }
   if (step === 'start') {
-    if (role === 'enterprise') showEnterprisePolicy(host, api);
+    if (role === 'enterprise') {
+      showEnterprisePolicy(host, api);
+      host.append(...guidedSetup(api), link('Choose a Profile', api.route('profiles')));
+    }
     else host.append(section('Start a personal setup',
       hint('Select your CLI targets now or choose a reusable starting point.'),
       field('First task', input(draft.firstTask, value => change('firstTask', value))),
-      link('Choose a Profile', api.route('profiles')), files(api)));
+      link('Choose a Profile', api.route('profiles')), files(api)), ...guidedSetup(api));
   } else if (step === 'org') {
     host.append(section('Organization details',
       field('Organization name', input(draft.organization, value => change('organization', value))),
-      section('CLI targets', clients(api))));
+      section('CLI targets', clients(api))), ...guidedSetup(api));
   } else if (step === 'versions') {
     renderVersionSets(host, api);
   } else if (step === 'clients') {
@@ -225,24 +379,36 @@ export function renderJourney(host, step, api) {
     const panel = section('Select from Catalog');
     host.append(panel);
     renderCatalog(panel, api);
-    if (step === 'content') sourceFiles(host, api);
+    if (data.hostMode === 'read-only') {
+      panel.append(verifyCatalogDocument(api));
+      if (step === 'catalog') panel.append(recipeDocuments(api));
+    }
+    if (step === 'content') {
+      sourceFiles(host, api);
+      host.append(ownSources(api));
+    }
   } else if (step === 'byo') {
     sourceFiles(host, api);
+    host.append(ownSources(api));
     host.append(checkbox('Permit members to add a personal instruction file', draft.allowPersonal, value=>change('allowPersonal',value)));
   } else if (step === 'tools') {
     renderToolSetup(host, api);
+    if (data.hostMode === 'read-only') host.append(setupInputsPanel(api,
+      data.items.filter(item => draft.items.includes(item.id)), data.clients.filter(client => draft.clients.includes(client.id))));
   } else if (step === 'scan' || step === 'self-scan') {
     if (api.data.repositoryScanAvailable) repositoryScan(host, api);
     renderScan(host, api);
   } else if (step === 'review') {
     reviewTeamSelection(host, api);
+    host.append(workspaceSetup(api));
   } else if (step === 'preview') {
     plan(host, api);
+    host.append(workspaceSetup(api));
   } else if (step === 'files' || step === 'publish') {
     if (step === 'publish') {
       reviewTeamSelection(host, api, true);
 
     }
-    host.append(section(step === 'publish' ? 'Keep the draft' : 'Saved setup files', files(api)));
+    host.append(section(step === 'publish' ? 'Keep the draft' : 'Saved setup files', files(api)), workspaceSetup(api));
   }
 }

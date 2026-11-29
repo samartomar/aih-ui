@@ -555,6 +555,8 @@ html[data-workbench-theme="light"] #intake-view {
 .ix-catalog-grid {display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px;align-items:start}
 .ix-catalog-grid .ix-summary dd {overflow-wrap:anywhere}
 .ix-catalog-grid pre {overflow:auto;max-block-size:24rem;white-space:pre-wrap}
+.ix-evidence-fold pre,.ix-tool-card pre {overflow:auto;max-block-size:24rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.ix-client-options .ix-check {flex-wrap:wrap}
 .ix-client-options {display:flex;flex-wrap:wrap;gap:8px 14px}
 .ix-v9-frame {display:block;width:100%;min-height:76vh;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 @media (max-width:960px) {

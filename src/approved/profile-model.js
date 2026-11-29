@@ -4,6 +4,15 @@ export const format = 'aih-workbench-profile/1';
 const priorFormat = 'aih-portable-profile/1';
 const optionalText = value => typeof value === 'string' ? value : '';
 
+function readBases(value) {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length > 16 ||
+    Object.entries(value).some(([client, framework]) => !/^[a-z0-9-]{1,80}$/.test(client) || !/^[a-f0-9]{64}$/.test(framework))) {
+    throw new Error('Suggested frameworks must name exact Catalog documents and CLI targets.');
+  }
+  return { ...value };
+}
+
 export function readProfile(value) {
   if (value?.format === priorFormat) {
     const { id, name, description, catalogIds, firstTask, instructions, byo, files } = value;
@@ -17,9 +26,10 @@ export function readProfile(value) {
     !Array.isArray(value.clients) || value.clients.some(id => typeof id !== 'string')) {
     throw new Error('Open a Profile exported by this Workbench.');
   }
-  const { id, name, description, items, clients, firstTask, instructions, byo, files } = value;
+  const { id, name, description, items, clients, firstTask, instructions, byo, files, suggestedBases } = value;
   return { format, id, name, description, items: [...new Set(items)], clients: [...new Set(clients)],
     firstTask: optionalText(firstTask), instructions: optionalText(instructions),
+    ...(suggestedBases === undefined ? {} : { suggestedBases: readBases(suggestedBases) }),
     files: checkedFiles(files),
     byo: Array.isArray(byo) ? byo.flatMap(entry => {
       if (!entry || typeof entry !== 'object') return [];
@@ -27,7 +37,7 @@ export function readProfile(value) {
     }) : [] };
 }
 
-const teamFields = new Set(['format', 'id', 'name', 'description', 'items', 'clients', 'firstTask', 'instructions', 'files']);
+const teamFields = new Set(['format', 'id', 'name', 'description', 'items', 'clients', 'firstTask', 'instructions', 'files', 'suggestedBases']);
 const fileFields = new Set(['name', 'text', 'allowUpdates']);
 
 export function readTeamProfile(value) {
@@ -73,6 +83,11 @@ export function portableProfile(profile, choices, inclusion = {}) {
   };
   if (inclusion.firstTask) payload.firstTask = profile.firstTask;
   if (inclusion.instructions) payload.instructions = profile.instructions;
+  if (inclusion.suggestedBases) {
+    const ids = new Set(payload.clients);
+    const bases = Object.fromEntries(Object.entries(profile.suggestedBases ?? {}).filter(([client]) => ids.has(client)));
+    if (Object.keys(bases).length) payload.suggestedBases = bases;
+  }
   const files = (profile.files ?? []).filter((_, index) => inclusion.files?.has(index));
   if (files.length) payload.files = files.map(({ name, text }) => ({ name, text, allowUpdates: false }));
   return readTeamProfile(payload);

@@ -35,13 +35,14 @@ function browseFingerprint(content) {
   return createHash('sha256').update(stable({ framework: identity, ...inventory })).digest('hex');
 }
 
-export async function approvedCatalog() {
+export async function loadApprovedCatalog() {
   if (typeof catalog.readContent !== 'function' || !catalog.aihContent?.content) return { state: 'legacy' };
   const paths = process.env.AIH_APPROVED_CATALOG_CONTENT?.split(delimiter) ?? [];
   if (paths.some(path => !isAbsolute(path))) throw new Error('Configure absolute Catalog content paths.');
   const problems = [];
   const frameworks = new Map();
   const items = [];
+  const records = new Map();
   function record(bytes, bundled = false) {
     const checked = catalog.readContent(bytes);
     if (checked.status !== 'ok') {
@@ -54,10 +55,12 @@ export async function approvedCatalog() {
     if (bundled && [...frameworks.values()].some(value => value.frameworkId === framework.id)) return;
     frameworks.set(sha256, { id: sha256, frameworkId: framework.id, sha256, name: framework.name,
       category: framework.category, browseFingerprint: browseFingerprint(checked.content), state: 'ready' });
+    records.set(sha256, { content: checked.content, bundled });
     for (const item of catalog.listItems(checked.content)) {
       items.push({ id: `${sha256}/${item.id}`, itemId: item.id, title: item.name ?? item.id, kind: item.kind,
         description: item.description, framework: sha256, frameworkName: framework.name, scanKey: item.scanKey,
         contentSha256: item.contentSha256,
+        ...(item.requirements?.inputs ? { inputDefinitions: inputDefinitions(item) } : {}),
         ...(item.kind === 'ai-setup' && typeof item.aiSetup?.mcpItem === 'string' ? { mcpItem: item.aiSetup.mcpItem } : {}) });
     }
   }
@@ -80,7 +83,19 @@ export async function approvedCatalog() {
     }
   }
   record(Buffer.from(JSON.stringify(catalog.aihContent.content)), true);
-  return { state: 'read-only', frameworks: [...frameworks.values()], items, problems, catalogPin };
+  return { state: 'read-only', frameworks: [...frameworks.values()], items, problems, catalogPin, records };
+}
+
+export function inputDefinitions(item) {
+  return Object.entries(item.requirements?.inputs ?? {}).map(([name, entry]) => ({
+    name, required: entry.isRequired === true, secret: entry.isSecret === true, description: entry.description,
+    hasDefault: entry.isSecret !== true && Object.hasOwn(entry, 'default'),
+  }));
+}
+
+export async function approvedCatalog() {
+  const { records, ...published } = await loadApprovedCatalog();
+  return published;
 }
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
