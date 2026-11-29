@@ -17,8 +17,7 @@ const boundedText = (value, limit) => typeof value === 'string' && bytes(value).
 const exactId = /^([a-f0-9]{64})\/(.+)$/;
 const scopeOf = value => value === 'user' ? 'user' : 'project';
 
-async function projectFolder(path = '.') {
-  const configured = process.env.AIH_CONSUMER_PROJECT;
+async function projectFolder(configured, path = '.') {
   if (!isAbsolute(configured ?? '') || !boundedText(path, 1024) || path.includes('\0')) return null;
   try {
     const root = await realpath(configured);
@@ -62,9 +61,18 @@ function contextualRecords(records, record) {
   return [...contents.values()];
 }
 
-function itemFit(record, profile, contents, scope) {
+function itemFit(record, profile, contents, scope, data) {
   if (!profile) return { available: false, how: 'none', reason: 'No published Catalog tool profile for this target.' };
-  return reader.availability(record.item, profile, { contents, scope, data: null });
+  return reader.availability(record.item, profile, { contents, scope, data });
+}
+
+function publishedContext(catalog, ids) {
+  const { records, catalogPin, pinnedDocuments } = catalog;
+  if (!catalogPin || !ids.every(id => typeof id === 'string' && pinnedDocuments.has(exactId.exec(id)?.[1]))) {
+    return { records, data: null };
+  }
+  // Only verified snapshot documents may contribute dependencies to a pinned plan.
+  return { records: new Map([...records].filter(([digest, record]) => record.bundled || pinnedDocuments.has(digest))), data: catalogPin };
 }
 
 async function cachedPublisherText(item, sources) {
@@ -128,10 +136,10 @@ async function previewSelections({ ids, client, scope }) {
   }
   const profile = toolProfile(client);
   if (!profile) return refused('No published Catalog tool profile for this target.');
-  const { records } = await loadApprovedCatalog();
+  const { records, data } = publishedContext(await loadApprovedCatalog(), ids);
   const context = records && selectionContext(records, ids);
   if (!context) return refused('The exact selection is unavailable or uses conflicting revisions of a framework.');
-  const result = reader.planInstall(context.selected, context.contents, [profile], { scope: scopeOf(scope), data: null });
+  const result = reader.planInstall(context.selected, context.contents, [profile], { scope: scopeOf(scope), data });
   const selectedDocs = new Set(context.contents);
   const bindings = (result.plan ?? []).flatMap(operation => (operation.inputs ?? []).map(binding => ({
     ...binding, path: operation.path ?? operation.file ?? operation.into, root: operation.root,
@@ -149,7 +157,7 @@ async function previewSelections({ ids, client, scope }) {
 }
 
 async function inspectItem({ id, clients, scope }) {
-  const { records } = await loadApprovedCatalog();
+  const { records, data } = publishedContext(await loadApprovedCatalog(), [id]);
   const record = records && catalogRecord(records, id);
   if (!record) return refused('This exact Catalog item is unavailable.');
   const { item, content, digest, bundled } = record;
@@ -157,7 +165,7 @@ async function inspectItem({ id, clients, scope }) {
   const contents = contextualRecords(records, record);
   const fits = targets.map(client => {
     const profile = toolProfile(client);
-    return { client, ...itemFit(record, profile, contents, scopeOf(scope)), ...(profile ? {
+    return { client, ...itemFit(record, profile, contents, scopeOf(scope), data), ...(profile ? {
       profile: { version: profile.version, placements: profile.places?.[item.kind], checkedWith: profile.checkedWith,
         builtIns: profile.provides?.[item.kind], inputReferences: profile.inputReferences, plugins: profile.plugins, localPlugins: profile.localPlugins },
     } : {}) };
@@ -169,7 +177,7 @@ async function inspectItem({ id, clients, scope }) {
     item.files.some(entry => entry.sourcePath === file.sourcePath && entry.sourceId === file.sourceId && entry.sha256 === hash(file.bytes))) : undefined;
   const text = material && material.bytes.length <= 96 * 1024 ? Buffer.from(material.bytes).toString('utf8')
     : await cachedPublisherText(item, sources);
-  return { status: 'ok', digest, item, derived, sources, fits, text };
+  return { status: 'ok', digest, item, derived, sources, fits, data, text };
 }
 
 async function inspectFit({ ids, client, scope }) {
@@ -178,15 +186,19 @@ async function inspectFit({ ids, client, scope }) {
   }
   const profile = toolProfile(client);
   if (!profile) return refused('No published Catalog tool profile for this target.');
-  const { records } = await loadApprovedCatalog();
-  if (!records) return refused('The public Catalog content reader is unavailable.');
+  const catalog = await loadApprovedCatalog();
+  if (!catalog.records) return refused('The public Catalog content reader is unavailable.');
   const byDocument = new Map();
   const fits = {};
   for (const id of ids) {
-    const record = catalogRecord(records, id);
+    const record = catalogRecord(catalog.records, id);
     if (!record) continue;
-    if (!byDocument.has(record.digest)) byDocument.set(record.digest, contextualRecords(records, record));
-    fits[id] = itemFit(record, profile, byDocument.get(record.digest), scopeOf(scope));
+    if (!byDocument.has(record.digest)) {
+      const { records, data } = publishedContext(catalog, [id]);
+      byDocument.set(record.digest, { contents: contextualRecords(records, record), data });
+    }
+    const { contents, data } = byDocument.get(record.digest);
+    fits[id] = itemFit(record, profile, contents, scopeOf(scope), data);
   }
   return { status: 'ok', fits };
 }
@@ -248,12 +260,12 @@ function inspectQualification({ document }) {
   return value ? reader.readQualification(value) : refused('Choose a Catalog qualification document.');
 }
 
-async function verifyContent({ encoded, path }) {
+async function verifyContent({ encoded, path, hostProject }) {
   if (typeof reader.readContent !== 'function') return refused('The pinned Catalog package has no public content reader.');
   const uploaded = decoded(encoded, 2 * 1024 * 1024);
   if (uploaded) return projectContent(reader.readContent(uploaded));
   if (typeof path !== 'string' || !path.trim()) return refused('Choose a content document.');
-  const target = await projectFolder(path);
+  const target = await projectFolder(hostProject, path);
   if (!target || typeof catalogNode.readContentFile !== 'function') return refused('Choose a content document inside the configured project folder.');
   return projectContent(catalogNode.readContentFile(target.folder));
 }
@@ -301,7 +313,7 @@ async function acquireSource(request) {
   if (parsed.status !== 'recognised') return parsed;
   const { candidate } = parsed;
   if (candidate.kind === 'local') {
-    const target = await projectFolder(candidate.path);
+    const target = await projectFolder(request.hostProject, candidate.path);
     if (!target) return refused('Choose a folder inside the configured project folder.');
     const result = catalogNode.readLocalSource(target.folder);
     if (result.status !== 'ok') return result;
@@ -342,12 +354,12 @@ async function workspace(request) {
       : { status: exported.status, diagnostics: exported.diagnostics };
   }
   if (!['check', 'bind', 'verify'].includes(request.workspaceAction)) return opened;
-  const target = await projectFolder(request.path);
+  const target = await projectFolder(request.hostProject, request.path);
   if (!target) return refused('Choose a checkout inside the configured project folder.');
   const observed = await observeCheckout(target.folder);
   if (observed.status !== 'ok') return observed;
   // A selected subfolder could otherwise resolve to a checkout above the bound project.
-  const checked = await projectFolder(observed.value.root);
+  const checked = await projectFolder(request.hostProject, observed.value.root);
   if (!checked) return refused('The checkout root is outside the configured project folder.');
   if (request.workspaceAction === 'verify') {
     const bindings = opened.value.members.flatMap(member => member.bindings).concat(opened.value.detached);
