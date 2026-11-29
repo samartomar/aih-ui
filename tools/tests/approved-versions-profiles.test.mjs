@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createPortableProfiles } from '../server/portable-profiles.mjs';
-import { installedVersions, versionUnavailable } from '../../src/approved/versions.js';
+import { installedVersionInputs, installedVersions, versionUnavailable } from '../../src/approved/versions.js';
 import { portableProfile, readProfile, readTeamProfile, resolveProfileChoices } from '../../src/approved/profile-model.js';
 import { loadPublicProfile, publicProfileSource } from '../../src/approved/profile-sharing.js';
 
@@ -16,6 +16,21 @@ test('a draft reference requires the exact installed package versions', () => {
   assert.equal(versionUnavailable({ ...current, core: '1.0.0' }, data), true);
   assert.equal(versionUnavailable({ core: '2.0.0' }, data), true);
   assert.equal(versionUnavailable(current, { packages: {} }), true);
+});
+
+test('a saved setup keeps the package build and data commit even when a replacement uses the same version', () => {
+  const repository = 'https://github.com/example/catalog';
+  const data = {
+    packages: { core: { version: '1.0.0', sha256: 'a'.repeat(64), commit: 'a'.repeat(40) } },
+    catalogPin: { repository, commit: 'c'.repeat(40) },
+  };
+  const versions = installedVersions(data), pins = installedVersionInputs(data);
+  assert.equal(versionUnavailable(versions, data, pins), false);
+  assert.equal(versionUnavailable(versions, { ...data,
+    packages: { core: { ...data.packages.core, sha256: 'b'.repeat(64) } } }, pins), true);
+  assert.equal(versionUnavailable(versions, { ...data, catalogPin: { repository, commit: 'd'.repeat(40) } }, pins), true);
+  assert.equal(versionUnavailable(versions, { packages: data.packages }, pins), true);
+  assert.equal(versionUnavailable(versions, { packages: data.packages }), false);
 });
 
 test('the host Profile library projects portable files only and refuses cross-origin reads', async t => {

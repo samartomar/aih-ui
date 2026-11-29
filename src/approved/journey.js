@@ -2,6 +2,7 @@ import {checkedFiles, sourceFiles} from './source-files.js';
 import { action, checkbox, download, downloadJson, facts, field, fileField, hint, input, link, node, section } from './dom.js';
 import { repositoryScan } from './repository-scan.js';
 import { renderVersionSets, versionUnavailable } from './versions.js';
+import { readVersionInputs } from './version-inputs.js';
 import { renderCatalog } from './catalog.js';
 import { savedCatalogChoices } from './catalog-choices.js';
 import { showEnterprisePolicy, reviewTeamSelection } from './organization.js';
@@ -42,6 +43,7 @@ export function stepsFor(role) {
 const draftFormat = 'aih-workbench-setup/1';
 export const emptyDraft = () => ({
   format: draftFormat, allowPersonal:false, clients: [], items: [], catalogChoices: {}, organization: '', source: '', instructions: '', instructionUpdates: 'review', firstTask: '', files: [], tools: [], bases: {}, toolExclusions: [], toolClientExclusions: [], guides: 'included', toolPlatform: 'windows-x64', versions: {}, versionSet: '', reviewed: '',
+  versionInputs: {},
 });
 
 function cleanDraft(value) {
@@ -56,6 +58,8 @@ function cleanDraft(value) {
       draft.files = checkedFiles(field);
     } else if (key === 'catalogChoices') {
       draft.catalogChoices = savedCatalogChoices(field, draft.items);
+    } else if (key === 'versionInputs') {
+      draft.versionInputs = readVersionInputs(field);
     } else if (Array.isArray(draft[key])) {
       if (!Array.isArray(field) || field.some(entry => typeof entry !== 'string')) throw new Error('Invalid setup selection.');
       draft[key] = [...new Set(field)];
@@ -198,7 +202,7 @@ function plan(host, api) {
 
 export function renderJourney(host, step, api) {
   const { draft, data, role, change } = api;
-  if (role === 'admin' && step !== 'versions' && step !== 'org' && versionUnavailable(draft.versions, data)) {
+  if (role === 'admin' && step !== 'versions' && step !== 'org' && versionUnavailable(draft.versions, data, draft.versionInputs)) {
     host.append(section('Version set unavailable', hint('This draft refers to a version set that is not installed.'),
       link('Choose installed versions', api.route('versions'))));
     return;

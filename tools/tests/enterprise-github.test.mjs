@@ -106,11 +106,12 @@ function fakeGithub() {
   return { state, writes, request };
 }
 
-async function openHost(t, github, options = {}) {
+async function openHost(t, github, options = {}, overrides = {}) {
   const transport = createEnterpriseGithub({ config, request: github.request, ...options });
   transport.setPolicyHandlers({
     buildPolicy(selection) { assert.deepEqual(selection, ['one']); return { content, companions }; },
     openPolicy(document) { assert.deepEqual(document, JSON.parse(content)); return ['one']; },
+    ...overrides,
   });
   const server = createServer((request, response) =>
     transport.handle(request, response, new URL(request.url, 'http://127.0.0.1').pathname));
@@ -129,6 +130,33 @@ async function openHost(t, github, options = {}) {
     },
   };
 }
+
+test('member reads distinguish a missing policy, refused policy and missing inputs', async t => {
+  const github = fakeGithub();
+  let unavailableInputs = false;
+  const { call } = await openHost(t, github, {}, {
+    openPolicy() {
+      if (unavailableInputs) throw Object.assign(Error('The prepared Catalog revision is unavailable.'), {
+        policyState: 'inputs-unavailable',
+      });
+      throw Error('Policy refused');
+    },
+  });
+  const missing = await call('policy');
+  assert.equal(missing.code, 404);
+  assert.equal(missing.body.status, 'missing');
+  github.state.base = mergedSha;
+  const invalid = await call('policy');
+  assert.equal(invalid.code, 422);
+  assert.equal(invalid.body.status, 'invalid');
+  assert.equal(invalid.body.source.blobSha, blobOf(content));
+  unavailableInputs = true;
+  const unavailable = await call('policy');
+  assert.equal(unavailable.code, 503);
+  assert.equal(unavailable.body.status, 'inputs-unavailable');
+  assert.equal(unavailable.body.source.commitSha, mergedSha);
+  assert.deepEqual(github.writes, []);
+});
 
 test('previews GitHub identity and base, refuses foreign requests, changed identity and stale base with no writes', async t => {
   const github = fakeGithub(), { call } = await openHost(t, github);
