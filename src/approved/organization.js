@@ -1,5 +1,6 @@
 import { managedMode, managedNotice, publishPolicy } from './managed-policy.js';
 import {checkedFiles} from './source-files.js';
+import { findingDecisionExports } from './scan-decisions.js';
 import { action, downloadJson, facts, fileField, hint, node, readStored, section, store } from './dom.js';
 
 const format = 'aih-workbench-team-selection/1';
@@ -153,6 +154,7 @@ export function reviewTeamSelection(host, api, publish = false) {
     hint(managed ? 'The administrator-configured GitHub branch supplies the member policy. Core evaluates and applies changes.' :
       'This selection controls what the Enterprise User can choose in this browser. Core evaluates and applies changes.'),
     ...companions, list, buttons, ...(!publish || !managed ? [output] : [])));
+  host.append(findingDecisionExports(api, current.items));
 }
 
 // Only a merged pull request identifies who published the policy. A commit author is not verified.

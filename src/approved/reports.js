@@ -1,5 +1,5 @@
 import { renderDesignSample, renderWorkbenchOverview } from '../report/render.js';
-import { action, download, facts, fileField, hint, link, node, section } from './dom.js';
+import { action, download, facts, field, fileField, hint, link, node, section } from './dom.js';
 
 const themeStyles = Promise.all(['/styles/tokens.css', '/styles/approved-report.css'].map(path =>
   fetch(path).then(response => response.ok ? response.text() : '').catch(() => ''))).then(files => files.join('\n'));
@@ -66,7 +66,8 @@ function assessmentControl(api, assessment) {
     const list = node('ul');
     for (const item of items) {
       const row = node('li');
-      row.append(link([item.title, item.frameworkName].filter(Boolean).join(' · '), api.route('scan') + '/' + encodeURIComponent(item.id), ''));
+      const step = api.role === 'admin' ? 'scan' : 'self-scan';
+      row.append(link([item.title, item.frameworkName].filter(Boolean).join(' · '), api.route(step) + '/' + encodeURIComponent(item.id), ''));
       list.append(row);
     }
     return disclosure(label + ' · ' + items.length, list);

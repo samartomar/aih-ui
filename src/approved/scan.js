@@ -1,4 +1,5 @@
 import { renderEvidenceMap } from './evidence-map.js';
+import { findingDecisions } from './scan-decisions.js';
 import { action, download, facts, field, fileField, hint, input, node, section } from './dom.js';
 
 function evidenceSummary(evidence) {
@@ -97,7 +98,8 @@ export function evidenceDetails(evidence, { mapSignal } = {}) {
     const list = node('ul', null, 'ix-evidence-files');
     const exclusions = new Map((summary.notAnalysed ?? []).map(entry => [entry.path, entry.reason ?? 'not analysed']));
     for (const file of summary.files) list.append(node('li', [file.path, file.mode, file.sha256, exclusions.get(file.path)].filter(Boolean).join(' · ')));
-    details.append(node('summary', 'Files in the recorded scope'), list);
+    details.append(node('summary', 'Files in the recorded scope'), list,
+      hint('Generated files, fetched dependencies, and runtime effects outside these listed files require their own evidence.'));
     output.push(details);
   }
   if (summary.dependencies?.length) {
@@ -219,12 +221,20 @@ export function renderScan(host, api) {
         const history = node('select');
         history.append(new Option('Current saved assessment', ''));
         for (const entry of evidence.revisions) {
-          const label = ['Revision ' + entry.revision, entry.scannedAt, entry.status !== 'read' ? entry.status : null].filter(Boolean).join(' · ');
+          const baseline = evidence.baseline;
+          const isBaseline = baseline?.status === 'available' && entry.sha256 === baseline.sha256;
+          const label = ['Revision ' + entry.revision, isBaseline ? 'Catalog release baseline' : null,
+            entry.scannedAt, entry.status !== 'read' ? entry.status : null].filter(Boolean).join(' · ');
           history.append(new Option(label, entry.revision));
         }
         history.value = revision ?? '';
         history.addEventListener('change', () => inspectEvidence(history.value));
-        summary.prepend(field('Saved Scan revision', history), hint('A Catalog release baseline identity was not supplied for this assessment.'));
+        summary.prepend(field('Saved Scan revision', history));
+      }
+      if (evidence.baseline) {
+        const { status, revision, sha256, reason } = evidence.baseline;
+        summary.append(status === 'available' ? facts([['Catalog release baseline', 'Revision ' + revision], ['Baseline SHA-256', sha256]]) :
+          hint(reason ?? 'A Catalog release baseline identity was not supplied for this assessment.'));
       }
       if (evidence.originals?.length) {
         const originals = node('details');
@@ -247,6 +257,8 @@ export function renderScan(host, api) {
         summary.append(originals);
       }
       if (evidence.sha256) summary.append(...evidenceActions(evidence, item, revision, map.signal));
+      const decisions = findingDecisions(item, evidence, api);
+      if (decisions) summary.append(decisions);
     } catch (error) {
       if (attempt === pending && !api.signal.aborted) status.textContent = error.message;
     } finally {
