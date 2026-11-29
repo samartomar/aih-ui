@@ -17,6 +17,22 @@ const notes = key => {
   return Array.isArray(value) ? value.filter(valid).slice(-200) : [];
 };
 
+export function exportFindingNotes(items) {
+  const scope = new Set(items);
+  return notes(draftKey).filter(record => scope.has(record.item));
+}
+
+export function restoreFindingNotes(records) {
+  if (!Array.isArray(records) || records.length > 200 || !records.every(valid)) throw new Error('Finding review notes could not be read.');
+  const merged = new Map(notes(draftKey).map(record => [record.id, record]));
+  for (const record of records) {
+    const existing = merged.get(record.id);
+    if (existing && JSON.stringify(existing) !== JSON.stringify(record)) throw new Error('A finding review note conflicts with a note already saved here.');
+    merged.set(record.id, record);
+  }
+  if (!store(draftKey, [...merged.values()].slice(-200))) throw new Error('The browser could not store these finding notes.');
+}
+
 function dispositionLabel(value) {
   return value === 'false-alarm' ? 'False alarm' : 'Accepted risk';
 }
@@ -111,8 +127,7 @@ export function findingDecisions(item, evidence, api) {
 }
 
 export function findingDecisionExports(api, items) {
-  const selected = new Set(items);
-  const records = notes(draftKey).filter(record => selected.has(record.item));
+  const records = exportFindingNotes(items);
   const available = new Map(api.data.items.map(item => [item.id, item]));
   const list = node('ul');
   for (const record of records) {

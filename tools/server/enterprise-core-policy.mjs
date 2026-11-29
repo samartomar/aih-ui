@@ -44,6 +44,33 @@ export const organizationFileChange = name => ({
 const uniqueStrings = values => Array.isArray(values) && values.length <= 256 &&
   values.every(value => typeof value === 'string') && new Set(values).size === values.length;
 const checkedText = (value, limit) => typeof value === 'string' && value.length <= limit && !value.includes('\0');
+const policyObligations = new Set(['permitted', 'prohibited']);
+
+function policyEdits(value) {
+  if (value === undefined) return { rules: [], mcp: 'inherit' };
+  if (typeof value !== 'object' || value === null || !Array.isArray(value.rules) || value.rules.length > 32 ||
+    !['inherit', 'grant', 'decline'].includes(value.mcp) ||
+    value.rules.some(rule => !rule || !['framework', 'item', 'kind'].includes(rule.kind) ||
+      !checkedText(rule.subject, 300) || !policyObligations.has(rule.obligation)) ||
+    new Set(value.rules.map(row => row.kind + ':' + row.subject)).size !== value.rules.length) {
+    throw selectionError('Choose distinct framework defaults and exact exceptions.');
+  }
+  return value;
+}
+
+function compareEntries(before, after) {
+  const original = new Map(before.map(entry => [entry.id, entry]));
+  const proposed = new Map(after.map(entry => [entry.id, entry]));
+  const rows = [];
+  for (const [id, entry] of original) {
+    const next = proposed.get(id);
+    if (JSON.stringify(entry) !== JSON.stringify(next)) rows.push({ id, change: next ? 'changed' : 'removed', before: entry, after: next });
+  }
+  for (const [id, entry] of proposed) {
+    if (!original.has(id)) rows.push({ id, change: 'added', after: entry });
+  }
+  return rows;
+}
 
 export function validPersonalFile(file) {
   return file && typeof file.name === 'string' && /^[a-z0-9][a-z0-9_-]{0,60}\.(md|txt|json|yaml|yml)$/i.test(file.name) &&
@@ -90,12 +117,21 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
       throw selectionError('Choose up to sixteen uniquely named supporting text files. Each file can contain up to 32,768 characters.');
     }
     if (selection.source.trim()) throw selectionError('Add the organization source as supporting text files. A source reference alone cannot be published as native content.');
-    if (!selection.items.length && !selection.files.length && !selection.allowPersonal) {
+    const edits = policyEdits(selection.policyAuthoring);
+    if (!selection.items.length && !selection.files.length && !selection.allowPersonal && !edits.base && !edits.rules.length) {
       throw selectionError('Choose Catalog items, add organization supporting files, or allow personal files.');
     }
     const source = await catalog();
     if (!source) throw selectionError('The prepared Catalog data is unavailable.');
     const inventory = source.catalog;
+    let base;
+    if (edits.base) {
+      try { base = validate(contracts, edits.base); }
+      catch (error) { throw selectionError(error.message); }
+      if (!base.sources?.published?.some(pin => pin.repository === inventory.data.repository && pin.commit === inventory.data.commit)) {
+        throw selectionError('The imported policy must name the exact prepared Catalog revision.');
+      }
+    }
     let versionInputs;
     try { versionInputs = readVersionInputs(selection.versionInputs ?? {}); }
     catch (error) { throw selectionError(error.message); }
@@ -146,12 +182,59 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     }
     const id = selection.organization.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0,64).replace(/^-|-$/g, '');
     if (!id) throw selectionError('Enter an organization name that includes an ASCII letter or digit.');
-    const content = { schema, id, entries,
-      sources:{ frameworks:[...allowedFrameworks], published:[{repository:inventory.data.repository,commit:inventory.data.commit}], own:{kinds:[]} } };
-    validate(contracts, content);
+    const sources = { frameworks:[...allowedFrameworks], published:[{repository:inventory.data.repository,commit:inventory.data.commit}], own:{kinds:[]} };
+    const frameworkByDigest = new Map(inventory.frameworks.map(row => [row.sha256, row.id]));
+    const ruleEntries = edits.rules.map(rule => {
+      const item = exact.get(rule.subject);
+      const framework = frameworkByDigest.get(rule.subject);
+      const selector = rule.kind === 'item' && item ? { item: item.id, framework: item.framework }
+        : rule.kind === 'framework' && framework ? { framework }
+        : rule.kind === 'kind' && inventory.items.some(row => row.kind === rule.subject) ? { kind: rule.subject } : null;
+      if (!selector) throw selectionError('A policy selector is unavailable in the pinned Catalog.');
+      if (selector.framework) allowedFrameworks.add(selector.framework);
+      return { id: entryId('review-rule', rule.kind + ':' + rule.subject), obligation: rule.obligation,
+        scopes: ['project'], clients: selectedClients, content: selector };
+    });
+    const ruleMatchesItem = (rule, entry) => entry.content?.framework === rule.content.framework &&
+      (rule.content.item === undefined || entry.content?.item === rule.content.item);
+    const retained = base?.entries ?? entries;
+    const overridden = base ? retained : retained.filter(entry =>
+      !ruleEntries.some(rule => rule.content.framework && ruleMatchesItem(rule, entry)));
+    const proposed = new Map(overridden.map(entry => [entry.id, entry]));
+    for (const entry of ruleEntries) proposed.set(entry.id, entry);
+    if (edits.mcp === 'decline') {
+      const targets = [{ kind: 'mcp' }, ...inventory.items.filter(item => item.kind === 'ai-setup' && item.setup?.mcpItem &&
+        (allowedFrameworks.has(item.framework) || base)).map(item => ({ item: item.id, framework: item.framework }))];
+      for (const content of targets) {
+        const id = entryId('mcp-decline', JSON.stringify(content));
+        // A generated identical direct permit would contradict the explicit decline.
+        for (const [key, entry] of proposed) {
+          if (!base && entry.obligation === 'permitted' && entry.content?.item && ruleMatchesItem({ content }, entry)) proposed.delete(key);
+        }
+        proposed.set(id, { id, obligation: 'prohibited', scopes: ['project'], content });
+      }
+    } else if (edits.mcp === 'grant') {
+      const frameworks = [...new Set([...(base?.sources?.frameworks ?? []), ...allowedFrameworks])];
+      if (!frameworks.length) throw selectionError('Choose a framework for the MCP grant.');
+      const mcpItems = new Set(inventory.items.filter(item => item.kind === 'mcp' && frameworks.includes(item.framework)).map(itemKey));
+      for (const [id, entry] of proposed) {
+        if (!base && id.startsWith('exclude-') && mcpItems.has(JSON.stringify([entry.content?.framework, entry.content?.item]))) proposed.delete(id);
+      }
+      for (const framework of frameworks) {
+        const id = entryId('mcp-grant', framework);
+        proposed.set(id, { id, obligation: 'permitted', scopes: ['project'], clients: selectedClients, content: { kind: 'mcp', framework } });
+      }
+    }
+    const finalSources = base?.sources?.frameworks
+      ? { ...base.sources, frameworks: [...new Set([...base.sources.frameworks, ...allowedFrameworks])] }
+      : base?.sources ?? { ...sources, frameworks: [...allowedFrameworks] };
+    const content = { ...(base ?? {schema, id}), entries:[...proposed.values()], sources: finalSources };
+    try { validate(contracts, content); }
+    catch (error) { throw selectionError(error.message); }
     return {content, companions, selection: {format:selectionFormat, organization:selection.organization.trim(),
       source:selection.source.trim(), clients:selection.clients, items:selection.items, versions, files:selection.files,
-      ...(Object.keys(versionInputs).length && { versionInputs }), allowPersonal:selection.allowPersonal === true}};
+      ...(selection.policyAuthoring && { policyAuthoring: edits }), ...(Object.keys(versionInputs).length && { versionInputs }),
+      allowPersonal:selection.allowPersonal === true}, changes: compareEntries(base?.entries ?? entries, content.entries)};
   }
 
   async function reviewPolicy(selection) {
@@ -162,13 +245,24 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     const admission = await Promise.all(draft.selection.clients.map(async client => {
       if (!itemsToPlan.length) return { client, status: 'unavailable', reason: 'The draft selects supporting files only.' };
       const { requestParts, response } = source.prepareSelection(itemsToPlan, client);
-      if (!requestParts) return { client, status: 'unavailable', reason: response.plan.reason ?? 'Catalog could not produce a complete plan.',
-        problems: response.plan.problems ?? [] };
+      if (!requestParts) return { client, status: 'unavailable', reason: response?.plan?.reason ?? 'Catalog could not produce a complete plan.',
+        problems: response?.plan?.problems ?? [] };
       const target = { project: null, client: selectedClientTarget(harness, client) };
       return { client, ...await contracts.previewAdmission({ organization: draft.content,
         request: { ...requestParts, schema: 'urn:aihq:core:plan-request:0.1.0', mode: 'enterprise', scope: 'project', target } }) };
     }));
-    return { status: 'preview', ...draft, admission };
+    const exceptions = draft.selection.policyAuthoring?.rules.filter(rule => rule.kind === 'item') ?? [];
+    const itemAdmission = await Promise.all(exceptions.map(async rule => {
+      const item = items.get(rule.subject);
+      const client = draft.selection.clients[0];
+      const { requestParts } = source.prepareSelection([item], client);
+      const target = { project: null, client: selectedClientTarget(harness, client) };
+      const check = requestParts && await contracts.previewAdmission({ organization: draft.content,
+        request: { ...requestParts, schema: 'urn:aihq:core:plan-request:0.1.0', mode: 'enterprise', scope: 'project', target } });
+      return { item: rule.subject, client, rule: entryId('review-rule', rule.kind + ':' + rule.subject),
+        ...(check ?? { status: 'unavailable' }) };
+    }));
+    return { status: 'preview', ...draft, admission, itemAdmission };
   }
 
   async function openPolicy(content) {

@@ -6,6 +6,7 @@ import { readVersionInputs } from './version-inputs.js';
 import { renderCatalog } from './catalog.js';
 import { savedCatalogChoices } from './catalog-choices.js';
 import { showEnterprisePolicy, reviewTeamSelection } from './organization.js';
+import { renderPolicyAuthoring } from './policy-authoring.js';
 import { renderToolSetup } from './tool-setup.js';
 import { renderScan } from './scan.js';
 import { personalPreparation } from './personal.js';
@@ -217,6 +218,7 @@ export function renderJourney(host, step, api) {
     host.append(section('Organization details',
       field('Organization name', input(draft.organization, value => change('organization', value))),
       section('CLI targets', clients(api))));
+    host.append(renderPolicyAuthoring(api));
   } else if (step === 'versions') {
     renderVersionSets(host, api);
   } else if (step === 'clients') {

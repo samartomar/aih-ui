@@ -1,6 +1,7 @@
 import { managedMode, managedNotice, previewPolicyDraft, publishPolicy } from './managed-policy.js';
 import {checkedFiles} from './source-files.js';
 import { findingDecisionExports } from './scan-decisions.js';
+import { readPolicyAuthoring, renderPolicyAuthoring, renderPolicyImport, renderPolicyWorkspace } from './policy-authoring.js';
 import { action, downloadJson, facts, fileField, hint, node, readStored, section, store } from './dom.js';
 import { pinnedInputsUnavailable, readVersionInputs } from './version-inputs.js';
 
@@ -47,11 +48,13 @@ export function normalizeSelection(value) {
   }
   // Earlier selections carried a typed owner. It still opens but is no longer kept.
   const versionInputs = readVersionInputs(value.versionInputs ?? {});
+  const policyAuthoring = readPolicyAuthoring(value.policyAuthoring);
   return {
     format, organization: value.organization.trim(),
     allowPersonal:value.allowPersonal === true, source: value.source.trim(), files: checkedFiles(value.files), clients: [...new Set(value.clients)],
     items: [...new Set(value.items)], versions: { ...value.versions },
     ...(Object.keys(versionInputs).length && { versionInputs }),
+    ...(policyAuthoring.base || policyAuthoring.rules.length || policyAuthoring.mcp !== 'inherit' ? { policyAuthoring } : {}),
   };
 }
 
@@ -72,7 +75,7 @@ export function toolSetupCompanions(selection, data) {
 
 export function selectionFor(draft) {
   return normalizeSelection({ format, organization: draft.organization, source: draft.source, files: draft.files, allowPersonal:draft.allowPersonal === true,
-    clients: draft.clients, items: draft.items, versions: draft.versions, versionInputs: draft.versionInputs });
+    clients: draft.clients, items: draft.items, versions: draft.versions, versionInputs: draft.versionInputs, policyAuthoring: draft.policyAuthoring });
 }
 
 export function publishedSelection() {
@@ -104,7 +107,7 @@ export function restrictEnterprise(data, published) {
   };
 }
 
-function coreDraftPreview(api, selection, problems) {
+function coreDraftPreview(api, problems, onPreview) {
   const output = node('div');
   const status = node('p', null, 'ix-hint');
   status.setAttribute('role', 'status');
@@ -113,8 +116,13 @@ function coreDraftPreview(api, selection, problems) {
     output.replaceChildren();
     status.textContent = '';
     try {
+      const selection = selectionFor(api.draft);
+      const validation = checkSelection(selection, api.data);
+      if (validation.length) throw new Error(validation.join(' '));
       const result = await previewPolicyDraft(selection, api.signal);
       if (api.signal.aborted) return;
+      const signature = JSON.stringify(selection);
+      if (signature !== JSON.stringify(selectionFor(api.draft))) return;
       const details = node('details');
       details.append(node('summary', 'Complete Core policy'), node('pre', JSON.stringify(result.content, null, 2)));
       const decisions = node('div');
@@ -126,13 +134,32 @@ function coreDraftPreview(api, selection, problems) {
         for (const advisory of row.value?.advisory ?? []) decisions.append(hint(advisory.entry + ' · ' + advisory.status));
         for (const requirement of row.value?.fulfilment ?? []) decisions.append(hint(requirement.entry + ' · ' + requirement.status));
       }
-      output.append(decisions, details, action('Export Core policy', () => downloadJson('organization.json', result.content)));
+      const changes = node('details');
+      changes.append(node('summary', 'Review individual policy changes'));
+      if (!result.changes?.length) changes.append(hint('No rule edits relative to the starting policy.'));
+      for (const row of result.changes ?? []) {
+        const difference = node('details');
+        difference.append(node('summary', row.change + ' · ' + row.id), node('pre', JSON.stringify({ before: row.before, after: row.after }, null, 2)));
+        changes.append(difference);
+      }
+      for (const row of result.itemAdmission ?? []) {
+        const item = api.data.items.find(item => item.id === row.item);
+        const decision = row.status === 'ok' ? row.value.admitted ? 'Admitted' : 'Denied' : 'Unavailable';
+        decisions.append(facts([['Exception item', item?.title ?? row.item], ['Core decision', decision], ['Draft rule', row.rule]]));
+        for (const denial of row.value?.denials ?? []) decisions.append(hint(denial.message));
+      }
+      output.append(changes, decisions, details, action('Export Core policy', () => downloadJson('organization.json', result.content)));
       status.textContent = 'Core policy preview is ready.';
+      onPreview?.(signature);
     } catch (error) {
       if (!api.signal.aborted) status.textContent = error.message;
     } finally { preview.disabled = false; }
   });
   preview.disabled = problems.length > 0;
+  window.addEventListener('aih-policy-draft-changed', () => {
+    output.replaceChildren();
+    status.textContent = 'Draft changed. Open a current Core preview before review.';
+  }, { signal: api.signal });
   return section('Core policy preview', preview, status, output);
 }
 
@@ -156,6 +183,7 @@ export function reviewTeamSelection(host, api, publish = false) {
   const list = node('ul');
   for (const issue of problems) list.append(node('li', issue));
   const buttons = node('div', null, 'ix-buttons');
+  let previewed;
   let save;
   if (publish) {
     save = action('Share revision in this browser', () => {
@@ -176,7 +204,13 @@ export function reviewTeamSelection(host, api, publish = false) {
     if (!reviewed) output.textContent = 'Record a review of this exact draft first.';
   } else {
     save = action('Record review of this draft', () => {
-      api.change('reviewed', review);
+      const latestDraft = selectionFor(api.draft);
+      const latest = JSON.stringify(latestDraft);
+      if (latestDraft.policyAuthoring && previewed !== latest) {
+        output.textContent = 'Preview the current exact policy with Core first.';
+        return;
+      }
+      api.change('reviewed', latest);
       output.textContent = 'Review recorded for this draft.';
       save.disabled = true;
     }, true);
@@ -184,14 +218,20 @@ export function reviewTeamSelection(host, api, publish = false) {
     if (reviewed) output.textContent = 'Review recorded for this draft.';
   }
   const managed = managedMode();
-  if (!publish && api.data.hostMode === 'read-only') host.append(coreDraftPreview(api, current, problems));
-  if (!publish || !managed) buttons.append(save);
+  if (!publish && api.data.hostMode === 'read-only') {
+    host.append(renderPolicyAuthoring(api), coreDraftPreview(api, problems, signature => { previewed = signature; }));
+    window.addEventListener('aih-policy-draft-changed', () => { save.disabled = problems.length > 0; }, { signal: api.signal });
+  }
+  if (!publish || !managed && !current.policyAuthoring) buttons.append(save);
   buttons.append(action('Export selection', () => downloadJson('workbench-team-selection.json', current)));
   host.append(section(publish ? managed ? 'Organization selection draft' : 'Local organization selection' : 'Review the organization selection', info,
     hint(managed ? 'The administrator-configured GitHub branch supplies the member policy. Core evaluates and applies changes.' :
       'This selection controls what the Enterprise User can choose in this browser. Core evaluates and applies changes.'),
     ...companions, list, buttons, ...(!publish || !managed ? [output] : [])));
   host.append(findingDecisionExports(api, current.items));
+  if (publish && api.data.hostMode === 'read-only') {
+    host.append(coreDraftPreview(api, problems), renderPolicyImport(api), renderPolicyWorkspace(api, current, normalizeSelection));
+  }
 }
 
 // Only a merged pull request identifies who published the policy. A commit author is not verified.

@@ -139,3 +139,21 @@ test('buildPolicy needs no owner and ignores the owner of an earlier selection',
   assert.equal(Object.hasOwn(earlier.selection, 'owner'), false);
   await assert.rejects(policy.buildPolicy({ ...choices, owner: 7 }), /Choose an organization/);
 });
+
+test('extends a Core policy by explicit selectors without discarding unrelated entries', async () => {
+  const policy = policyWith(catalogSource({ hostPlansWithoutRecord: true }));
+  const keep = { id: 'keep-reviewed-rule', obligation: 'recommended', content: { kind: 'hook' } };
+  const base = { schema: 'urn:aihq:core:organization:0.1.0', id: 'saved-policy', entries: [keep],
+    sources: { published: [{ repository: 'https://example.test/catalog', commit: 'c'.repeat(40) }] } };
+  const result = await policy.reviewPolicy({ ...choices, policyAuthoring: {
+    base, rules: [
+      { kind: 'framework', subject: release, obligation: 'permitted' },
+      { kind: 'item', subject: qualified('serena.mcp.serena'), obligation: 'prohibited' },
+    ], mcp: 'decline',
+  } });
+  assert.deepEqual(result.content.entries.find(entry => entry.id === keep.id), keep);
+  assert.ok(result.changes.every(row => row.id !== keep.id));
+  assert.ok(result.content.entries.some(row => row.content?.framework === 'tools' && !row.content.item));
+  assert.ok(result.content.entries.some(row => row.content?.item === 'serena.mcp.serena' && row.obligation === 'prohibited'));
+  assert.ok(result.content.entries.some(row => row.content?.kind === 'mcp' && row.obligation === 'prohibited'));
+});
