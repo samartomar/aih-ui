@@ -134,11 +134,12 @@ export function renderCatalog(host, api) {
   differences.querySelector('input').checked = Boolean(view.differences);
   let page = view.page ?? 0;
   let request = 0;
-  let currentItem, skipFocus, compareReturn;
+  let currentItem, skipFocus;
   const selected = new Set(api.draft.items);
   const available = new Set(data.items.map(item => item.id));
   const visibleChoices = new Map();
   const inspectButtons = new Map();
+  const pinButtons = new Map();
   let projection = browseSelections(data, selected, api.draft.catalogChoices);
   const previous = node('details', null, 'ix-evidence-fold ix-catalog-prior');
   const pageSize = 8;
@@ -238,30 +239,29 @@ export function renderCatalog(host, api) {
       ? rows.filter(([, value]) => new Set(entries.map(value)).size > 1)
       : rows;
     for (const item of entries) {
-      const remove = action('Remove from comparison', () => togglePin(item));
+      const remove = action('Remove from comparison', () => togglePin(item, true));
       comparison.append(section(item.title, visible.length ? facts(visible.map(([title, value]) =>
         [title, value(item)])) : hint('The displayed fields match.'), remove));
     }
   }
 
-  function togglePin(item) {
-    compareReturn = { id: item.id, top: window.scrollY };
+  function togglePin(item, fromComparison = false) {
     if (pinned.has(item.id)) pinned.delete(item.id);
     else if (pinned.size < 3) pinned.set(item.id, item);
-    compare.open = true;
     renderComparison();
     render();
-    compareSummary.focus();
+    const focus = fromComparison ? compareSummary : pinButtons.get(item.id);
+    focus?.focus({ preventScroll: true });
   }
 
   compareSummary.addEventListener('click', () => {
-    if (!compare.open && !compareReturn) compareReturn = { id: view.focus, top: window.scrollY };
+    if (!compare.open) view.compareScroll = window.scrollY;
   });
   compare.addEventListener('toggle', () => {
     remember();
-    if (!compare.open && compareReturn) {
-      returnToResults(inspectButtons.get(compareReturn.id), compareReturn.top);
-      compareReturn = undefined;
+    if (!compare.open && view.compareScroll !== undefined) {
+      window.scrollTo({ top: view.compareScroll, behavior: 'instant' });
+      delete view.compareScroll;
     }
   });
 
@@ -338,6 +338,7 @@ export function renderCatalog(host, api) {
     result.replaceChildren();
     visibleChoices.clear();
     inspectButtons.clear();
+    pinButtons.clear();
     const framework = items.length ? collections.get(frameworks.value) : undefined;
     if (framework) result.append(node('h4', `${framework.name} · ${categoryLabel(categoryOf(framework))}`, 'ix-catalog-collection'));
     for (const item of items.slice(page * pageSize, (page + 1) * pageSize)) {
@@ -374,6 +375,7 @@ export function renderCatalog(host, api) {
       }
       const controls = node('div', null, 'ix-buttons');
       const pin = action(pinned.has(item.id) ? 'Unpin' : 'Pin for comparison', () => togglePin(item));
+      pinButtons.set(item.id, pin);
       pin.setAttribute('aria-label', (pinned.has(item.id) ? 'Unpin ' : 'Pin for comparison: ') + item.title);
       pin.disabled = !pinned.has(item.id) && pinned.size >= 3;
       const inspectButton = action('Inspect', () => {
