@@ -208,7 +208,7 @@ export function renderPolicyWorkspace(api, selection, normalizeSelection) {
   };
   const fail = message => { if (!api.signal.aborted) status.textContent = message; };
   const save = action('Export review workspace', () => downloadJson('workbench-policy-review.json', {
-    format: workspaceFormat, selection, queue, notes: exportFindingNotes(selection.items),
+    format: workspaceFormat, selection, queue, notes: exportFindingNotes(selection.items, api.workspace),
   }));
   const open = fileField('Open a review workspace', '.json,application/json', async file => {
     if (file.size > 4 * 1024 * 1024) throw new Error('Choose a Workbench review workspace up to 4 MB.');
@@ -220,7 +220,7 @@ export function renderPolicyWorkspace(api, selection, normalizeSelection) {
       if (await shaOf(bytes) !== row.sha256) throw new Error('A queued file does not match its recorded digest.');
     }
     if (api.signal.aborted) return;
-    restoreFindingNotes(value.notes ?? []);
+    restoreFindingNotes(value.notes ?? [], api.workspace);
     api.replaceDraft({ ...api.draft, ...candidate, format: api.draft.format,
       policyAuthoring: candidate.policyAuthoring ?? emptyPolicyAuthoring(), policyQueue: value.queue, reviewed: '' });
   }, fail);

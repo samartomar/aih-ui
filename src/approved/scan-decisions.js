@@ -1,8 +1,7 @@
 import { action, downloadJson, facts, field, fileField, hint, input, link, node, readStored, section, store } from './dom.js';
 
 const format = 'aih-workbench-scan-decisions/1';
-const draftKey = 'aih-workbench-scan-decisions';
-const importedKey = draftKey + '-imported';
+const noteKey = workspace => 'aih-workbench-scan-decisions:' + workspace.key;
 const sha = /^[a-f0-9]{64}$/;
 const date = /^\d{4}-\d{2}-\d{2}$/;
 const exactItem = /^[a-f0-9]{64}\/[^\x00-\x1f]{1,512}$/;
@@ -17,12 +16,13 @@ const notes = key => {
   return Array.isArray(value) ? value.filter(valid).slice(-200) : [];
 };
 
-export function exportFindingNotes(items) {
+export function exportFindingNotes(items, workspace) {
   const scope = new Set(items);
-  return notes(draftKey).filter(record => scope.has(record.item));
+  return notes(noteKey(workspace)).filter(record => scope.has(record.item));
 }
 
-export function restoreFindingNotes(records) {
+export function restoreFindingNotes(records, workspace) {
+  const draftKey = noteKey(workspace);
   if (!Array.isArray(records) || records.length > 200 || !records.every(valid)) throw new Error('Finding review notes could not be read.');
   const merged = new Map(notes(draftKey).map(record => [record.id, record]));
   for (const record of records) {
@@ -59,7 +59,7 @@ function findingIdentity(finding) {
 export function findingDecisions(item, evidence, api) {
   if (!['admin', 'enterprise'].includes(api.role) || !evidence.sha256) return null;
   const admin = api.role === 'admin';
-  const key = admin ? draftKey : importedKey;
+  const key = noteKey(api.workspace);
   const assessment = evidence.assessment?.summary;
   const findings = evidence.assessment?.findings ?? [];
   const list = node('div', null, 'ix-stack');
@@ -127,7 +127,7 @@ export function findingDecisions(item, evidence, api) {
 }
 
 export function findingDecisionExports(api, items) {
-  const records = exportFindingNotes(items);
+  const records = exportFindingNotes(items, api.workspace);
   const available = new Map(api.data.items.map(item => [item.id, item]));
   const list = node('ul');
   for (const record of records) {
