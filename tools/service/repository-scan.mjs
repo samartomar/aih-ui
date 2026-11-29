@@ -8,6 +8,12 @@ function inside(root, file) {
 }
 
 const archiveFormat = 'aih-workbench-local-scan/1';
+export function reportSource(source, requested) {
+  const { path, ...pin } = source ?? {};
+  if (pin.type === 'git' && requested?.type === 'git' && requested.ref) pin.ref = requested.ref;
+  return pin;
+}
+
 const localDrive = path => process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(path);
 async function localPath(path, parent, directory) {
   if (typeof path !== 'string' || !isAbsolute(path) || !localDrive(path) || /[\x00-\x1f]/.test(path)) {
@@ -81,7 +87,7 @@ export async function repositoryScan(input) {
     }
     for (const item of run.results ?? []) {
       const name = item.label ?? item.source?.item ?? item.scanKey ?? '.';
-      const { path, ...source } = item.source ?? {};
+      const source = reportSource(item.source, request.source);
       if (item.status !== 'ok') {
         const reason = item.detail || item.reason;
         results.push({ name, status: item.status, reason, kind: item.kind, source });
