@@ -15,6 +15,7 @@ const companionPrefix = 'tool-setup-companion-';
 // Plan with the Catalog source's own platform cell.
 const hostPlatform = undefined;
 const entryId = (prefix, value) => prefix + '-' + createHash('sha256').update(value).digest('hex').slice(0, 24);
+const itemKey = item => JSON.stringify([item.framework, item.id]);
 
 export const personalFileChange = {
   schema: 'urn:aihq:core:change:0.1.0',
@@ -70,6 +71,40 @@ function compareEntries(before, after) {
     if (!original.has(id)) rows.push({ id, change: 'added', after: entry });
   }
   return rows;
+}
+
+function importedSelection(base, entries, selected, allowPersonal, personalIdentity) {
+  const result = new Map(base.entries.map(entry => [entry.id, entry]));
+  for (const key of selected) {
+    const id = entryId('exclude', key);
+    const previous = result.get(id);
+    if (previous?.obligation === 'prohibited' && previous.content &&
+        Object.keys(previous).length === 3 && Object.keys(previous.content).length === 2 &&
+        itemKey({ framework: previous.content.framework, id: previous.content.item }) === key) {
+      result.delete(id);
+    }
+  }
+  const personal = result.get('workbench-personal-file');
+  if (allowPersonal === false && personal?.obligation === 'permitted' && !personal.repositories &&
+      personal.change?.identity === personalIdentity && personal.scopes?.length === 1 &&
+      personal.scopes[0] === 'project' && personal.inputs?.name?.allowDeclared === true &&
+      personal.inputs?.text?.allowDeclared === true) {
+    result.delete(personal.id);
+  }
+  for (const entry of entries) {
+    // A newly selected item changes its own rules. The imported policy continues to govern its peers.
+    if (entry.id.startsWith('exclude-')) continue;
+    const previous = result.get(entry.id);
+    if (previous && (previous.repositories || previous.obligation !== entry.obligation ||
+        JSON.stringify(previous.scopes) !== JSON.stringify(entry.scopes) ||
+        (entry.content ? !previous.content || Object.keys(previous.content).length !== 2 ||
+          previous.content.item !== entry.content.item || previous.content.framework !== entry.content.framework
+          : previous.change?.identity !== entry.change?.identity))) {
+      throw selectionError('An imported rule already uses a Workbench selection identifier with different restrictions.');
+    }
+    result.set(entry.id, entry);
+  }
+  return result;
 }
 
 export function validPersonalFile(file) {
@@ -149,7 +184,6 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
       return [framework?.sha256 + '/' + item.id, item];
     }));
     if (chosen.some(item => !item || !exact.has(item.id))) throw selectionError('A selected item is unavailable from the exact pinned Catalog.');
-    const itemKey = item => JSON.stringify([item.framework, item.id]);
     const selectedIds = new Set(chosen.map(item => itemKey(exact.get(item.id))));
     const companions = chosen.map(item => exact.get(item.id)).filter(recipe => recipe.kind === 'ai-setup' && recipe.setup?.mcpItem)
       .flatMap(recipe => {
@@ -159,6 +193,10 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
       });
     const excludedClients = harness.listTools().tools.map(tool => tool.id).filter(id => !selectedClients.includes(id));
     const allowedFrameworks = new Set(chosen.map(item => exact.get(item.id).framework));
+    const importedFrameworks = base?.sources?.frameworks;
+    if (importedFrameworks && [...allowedFrameworks].some(framework => !importedFrameworks.includes(framework))) {
+      throw selectionError('A selection is outside the imported policy’s framework allowlist. Change the source policy explicitly before selecting it.');
+    }
     const entries = inventory.items.filter(item => allowedFrameworks.has(item.framework)).flatMap(item => {
       const content = { item: item.id, framework: item.framework };
       const key = itemKey(item);
@@ -191,16 +229,20 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
         : rule.kind === 'framework' && framework ? { framework }
         : rule.kind === 'kind' && inventory.items.some(row => row.kind === rule.subject) ? { kind: rule.subject } : null;
       if (!selector) throw selectionError('A policy selector is unavailable in the pinned Catalog.');
-      if (selector.framework) allowedFrameworks.add(selector.framework);
+      if (selector.framework && rule.obligation === 'permitted' && importedFrameworks &&
+          !importedFrameworks.includes(selector.framework)) {
+        throw selectionError('A permitted rule is outside the imported policy’s framework allowlist. Change the source policy explicitly before granting it.');
+      }
+      if (selector.framework && !base) allowedFrameworks.add(selector.framework);
       return { id: entryId('review-rule', rule.kind + ':' + rule.subject), obligation: rule.obligation,
         scopes: ['project'], clients: selectedClients, content: selector };
     });
     const ruleMatchesItem = (rule, entry) => entry.content?.framework === rule.content.framework &&
       (rule.content.item === undefined || entry.content?.item === rule.content.item);
-    const retained = base?.entries ?? entries;
-    const overridden = base ? retained : retained.filter(entry =>
+    const overridden = entries.filter(entry =>
       !ruleEntries.some(rule => rule.content.framework && ruleMatchesItem(rule, entry)));
-    const proposed = new Map(overridden.map(entry => [entry.id, entry]));
+    const proposed = base ? importedSelection(base, entries, selectedIds, selection.allowPersonal, personalIdentity)
+      : new Map(overridden.map(entry => [entry.id, entry]));
     for (const entry of ruleEntries) proposed.set(entry.id, entry);
     if (edits.mcp === 'decline') {
       const targets = [{ kind: 'mcp' }, ...inventory.items.filter(item => item.kind === 'ai-setup' && item.setup?.mcpItem &&
@@ -225,9 +267,7 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
         proposed.set(id, { id, obligation: 'permitted', scopes: ['project'], clients: selectedClients, content: { kind: 'mcp', framework } });
       }
     }
-    const finalSources = base?.sources?.frameworks
-      ? { ...base.sources, frameworks: [...new Set([...base.sources.frameworks, ...allowedFrameworks])] }
-      : base?.sources ?? { ...sources, frameworks: [...allowedFrameworks] };
+    const finalSources = base?.sources ?? { ...sources, frameworks: [...allowedFrameworks] };
     const content = { ...(base ?? {schema, id}), entries:[...proposed.values()], sources: finalSources };
     try { validate(contracts, content); }
     catch (error) { throw selectionError(error.message); }

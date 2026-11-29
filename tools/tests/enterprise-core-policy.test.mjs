@@ -12,6 +12,8 @@ const inventory = [
   { id: 'serena.mcp.serena', title: 'Serena MCP', kind: 'mcp', framework: 'tools' },
   recipe('crg.ai-setup.code-review-graph', 'Code Review Graph', 'crg.mcp.code-review-graph', [{ platform: 'linux-x64', status: 'blocked' }]),
   { id: 'crg.mcp.code-review-graph', title: 'Code Review Graph MCP', kind: 'mcp', framework: 'tools' },
+  { id: 'tools.skill.review', title: 'Review', kind: 'skill', framework: 'tools' },
+  { id: 'tools.skill.notes', title: 'Notes', kind: 'skill', framework: 'tools' },
 ];
 const published = { frameworks: [{ id: release, frameworkId: 'tools', sha256: release }],
   items: inventory.map(item => ({ id: release + '/' + item.id, itemId: item.id, framework: release, kind: item.kind, title: item.title })) };
@@ -29,10 +31,18 @@ const harness = {
 // Core's decision as the stub models it: each planned item needs an applicable permit and no prohibition.
 // In a plan that acquires a recipe, its companion MCP item is judged by the recipe's entries (C81).
 const contracts = {
-  deriveChangeIdentity: ({ change }) => ({ status: 'ok', changeIdentity: 'change-' + change.id }),
+  deriveChangeIdentity: ({ change }) => ({
+    status: 'ok', changeIdentity: 'change-' + change.id + (change.operations[0].target.segments[1].literal ?? ''),
+  }),
   validateOrganizationPolicy: document => ({ status: 'ok', value: document }),
   previewAdmission({ organization, request }) {
     const client = request.target.client.id;
+    if (request.changes) {
+      const admitted = request.changes.every(({ change }) => organization.entries.some(entry =>
+        entry.obligation === 'permitted' && entry.change?.identity === contracts.deriveChangeIdentity({ change }).changeIdentity &&
+        (!entry.clients || entry.clients.includes(client))));
+      return { status: 'ok', value: { admitted } };
+    }
     const setups = request.plan.plan.map(step => inventory.find(item => item.id === step.item && item.framework === step.framework))
       .filter(item => item?.kind === 'ai-setup');
     const admitted = request.plan.plan.every(planned => {
@@ -156,4 +166,57 @@ test('extends a Core policy by explicit selectors without discarding unrelated e
   assert.ok(result.content.entries.some(row => row.content?.framework === 'tools' && !row.content.item));
   assert.ok(result.content.entries.some(row => row.content?.item === 'serena.mcp.serena' && row.obligation === 'prohibited'));
   assert.ok(result.content.entries.some(row => row.content?.kind === 'mcp' && row.obligation === 'prohibited'));
+});
+
+test('extending an imported policy preserves peers and reads back the ordinary draft choices', async () => {
+  const policy = policyWith(catalogSource({ hostPlansWithoutRecord: true }));
+  const existing = { name: 'existing.md', text: 'Original\n', allowUpdates: false };
+  const { content: prior } = await policy.buildPolicy({ ...choices, files: [existing], allowPersonal: true });
+  const peer = { id: 'peer-permission', obligation: 'permitted', scopes: ['project'], clients: ['codex'],
+    content: { item: 'tools.skill.notes', framework: 'tools' } };
+  const independent = { id: 'native-restriction', obligation: 'prohibited', scopes: ['user'], content: { kind: 'hook' } };
+  const replaced = 'tools.skill.review';
+  const base = { ...prior, entries: [...prior.entries.filter(entry => entry.change || entry.content?.item === replaced), peer, independent] };
+  const edited = { name: 'team.md', text: 'Reviewed setup\n', allowUpdates: true };
+  const revised = { ...existing, text: 'Reviewed update\n' };
+  const preview = await policy.reviewPolicy({ ...choices, clients: ['claude-code'], items: [qualified(replaced)],
+    files: [edited, revised], allowPersonal: false, policyAuthoring: { base, rules: [], mcp: 'inherit' } });
+  const { content, changes } = preview;
+  assert.deepEqual(content.entries.find(entry => entry.id === peer.id), peer);
+  assert.deepEqual(content.entries.find(entry => entry.id === independent.id), independent);
+  assert.ok(!changes.some(({ id }) => id === peer.id || id === independent.id));
+  assert.ok(!content.entries.some(entry => entry.content?.item === 'crg.mcp.code-review-graph'));
+  assert.ok(!content.entries.some(entry => entry.id === 'workbench-personal-file'));
+  assert.equal(preview.admission[0].value.admitted, true);
+  const opened = await policy.openPolicy(content);
+  assert.deepEqual(opened.itemClients[qualified(replaced)], ['claude-code']);
+  assert.deepEqual(opened.itemClients[qualified('tools.skill.notes')], ['codex']);
+  assert.equal(opened.allowPersonal, false);
+  assert.deepEqual(new Set(opened.files.map(file => file.name)), new Set([existing.name, edited.name]));
+  assert.equal(opened.files.find(file => file.name === existing.name)?.text, revised.text);
+  assert.deepEqual(opened.files.find(file => file.name === edited.name)?.clients, ['claude-code']);
+
+  const granted = await policy.buildPolicy({ ...choices, items: [qualified(replaced)], clients: ['codex'],
+    files: [], allowPersonal: true, policyAuthoring: { base: content, rules: [], mcp: 'inherit' } });
+  assert.deepEqual(granted.content.entries.find(entry => entry.id === 'workbench-personal-file')?.clients, ['codex']);
+  assert.equal((await policy.openPolicy(granted.content)).allowPersonal, true);
+});
+
+test('imported source limits and independently authored prohibitions still govern a selected item', async () => {
+  const policy = policyWith(catalogSource({ hostPlansWithoutRecord: true }));
+  const { content } = await policy.buildPolicy(choices);
+  const restricted = { ...content, sources: { ...content.sources, frameworks: [] } };
+  await assert.rejects(policy.buildPolicy({
+    ...choices, policyAuthoring: { base: restricted, rules: [], mcp: 'inherit' },
+  }), /outside the imported policy’s framework allowlist/);
+
+  const deny = { id: 'reviewed-project-restriction', obligation: 'prohibited', scopes: ['project'], clients: ['claude-code'],
+    content: { item: 'serena.ai-setup.serena', framework: 'tools' } };
+  const base = { ...content, entries: [...content.entries, deny] };
+  const edited = await policy.reviewPolicy({
+    ...choices, policyAuthoring: { base, rules: [], mcp: 'inherit' },
+  });
+  assert.deepEqual(edited.content.entries.find(entry => entry.id === deny.id), deny);
+  assert.equal(edited.admission[0].value.admitted, false);
+  assert.deepEqual((await policy.openPolicy(edited.content)).itemClients[choices.items[0]], ['codex']);
 });
