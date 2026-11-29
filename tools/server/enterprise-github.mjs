@@ -555,5 +555,5 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
     }
     return true;
   }
-  return { handle, readPolicy, readProfiles, readConfig, setPolicyHandlers, destination: problem ? null : destination };
+  return { handle, readPolicy, readProfiles, readConfig, setPolicyHandlers, hasDestination, destination: problem ? null : destination };
 }

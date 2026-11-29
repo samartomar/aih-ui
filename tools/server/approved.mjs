@@ -10,6 +10,12 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   if (!published.ok) throw new Error(`Catalog interface could not load: ${published.error}`);
   if (published.state === 'legacy') return null;
   const items = new Map(published.items.map(item => [item.id, item]));
+  const managedProject = enterpriseGithub?.hasDestination === true;
+  const personalStatus = {
+    status: 'unavailable',
+    code: 'MANAGED_PROJECT',
+    reason: 'This host uses an organization policy for project changes. Open the Enterprise User setup to review and apply changes.',
+  };
   const toolConsumer = process.env.AIH_APPROVED_CATALOG_INPUTS ?? process.env.AIH_APPROVED_TOOL_CONSUMER ?? consumerDir;
   const versions = Object.fromEntries((summary?.packages ?? []).map(pkg => [pkg.name, pkg.version]));
   let planner, assessmentCheck;
@@ -51,7 +57,13 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         return true;
       }
       if (request.method === 'GET' && projectRoute && !projectRoute[2]) {
-        reply(response, 200, projectApi.status());
+        reply(response, 200, personalPath && managedProject ? personalStatus : projectApi.status());
+        return true;
+      }
+      // Configuring a managed destination fixes the project's authority at startup,
+      // including when the destination or its policy cannot be read.
+      if (personalPath && managedProject && ['prepare', 'apply', 'cancel'].includes(projectRoute[2])) {
+        reply(response, 403, personalStatus);
         return true;
       }
       if (request.method === 'GET' && projectRoute?.[2] === 'inventory') {
