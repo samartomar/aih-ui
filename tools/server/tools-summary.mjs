@@ -13,6 +13,7 @@ export function toolsSummary(answer) {
   return {
     state: "published", source: "@aihq/core/harness listTools",
     tools: answer.tools.filter(row => text(row?.id)).map(row => ({ ...keep(row, ["id", "label", "surface"]), observed: row.observed === true,
+      ...(Array.isArray(row.aliases) && row.aliases.length ? { aliases: row.aliases.filter(alias => typeof alias === 'string') } : {}),
       ...(row.refusal ? { refusal: keep(row.refusal, ["code", "reason"]) } : {}) })),
   };
 }

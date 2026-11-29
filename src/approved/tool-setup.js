@@ -1,4 +1,6 @@
 import { action, checkbox, downloadJson, field, hint, input, link, node, section } from './dom.js';
+import { recipeDocuments } from './tool-documents.js';
+import { planResult } from './setup-plan.js';
 
 const platforms = {
   'windows-x64': 'Windows · x64', 'windows-arm64': 'Windows · Arm64',
@@ -29,28 +31,6 @@ async function previewSetup(ids, client, platform) {
   return { status: 'unavailable', reason: 'A pinned Catalog recipe source is required to preview tool setup.' };
 }
 
-function planResult(client, result) {
-  const operations = result.plan ?? [];
-  const state = { ok: 'Ready for local review', incomplete: 'Needs input' }[result.status] ?? 'Unavailable';
-  const box = node('details', null, 'ix-tool-card');
-  box.open = true;
-  box.append(node('summary', client.name + ' · ' + state + ' · ' + operations.length + ' proposed changes'));
-  if (result.reason) box.append(hint(result.reason));
-  for (const note of [...(result.unavailable ?? []), ...(result.messages ?? [])]) {
-    box.append(hint(note.detail ?? note.message ?? note.reason ?? note.code));
-  }
-  if (operations.length) {
-    const list = node('ol');
-    for (const operation of operations) {
-      const label = { acquire: 'Prepare tool', write: 'Write file', merge: 'Update configuration', 'tool-command': 'Set tool option' }[operation.op] ?? operation.op;
-      const detail = operation.path ?? operation.into ?? operation.argv?.join(' ') ?? operation.aiSetup ?? operation.item;
-      list.append(node('li', [label, detail].filter(Boolean).join(' · ')));
-    }
-    box.append(list);
-  }
-  return box;
-}
-
 export function renderToolSetup(host, api) {
   const { draft, data, change } = api;
   const guide = checkbox('Include AIH Guides', draft.guides !== 'excluded',
@@ -67,7 +47,7 @@ export function renderToolSetup(host, api) {
     const reason = forTargets ? 'The organization policy permits no Tool Setup recipes for the selected CLI targets.'
       : api.role === 'enterprise' ? 'The current organization selection offers no Tool Setup recipes.'
       : 'No Tool Setup recipes are available from the connected Catalog.';
-    host.append(section('Tool Setup', hint(reason), ...(forTargets ? [link('Choose CLI targets', api.route('clients'))] : [])));
+    host.append(section('Tool Setup', hint(reason), ...(forTargets ? [link('Choose CLI targets', api.route('clients'))] : [])), recipeDocuments(api));
     return;
   }
   const choices = node('fieldset', null, 'ix-tool-list');
@@ -125,7 +105,11 @@ export function renderToolSetup(host, api) {
       }));
       if (revision !== began || !host.isConnected) return;
       status.textContent = 'Review the proposed project changes for each CLI.';
-      for (const { client, result } of results) output.append(planResult(client, result));
+      for (const { client, result } of results) {
+        output.append(planResult(client, result));
+        const skipped = selected().filter(item => !recipePermitted(data, item, client.id));
+        if (skipped.length) output.append(hint(client.name + ' · omitted by policy: ' + skipped.map(item => item.title).join(', ')));
+      }
       if (results.some(({ result }) => result.source)) {
         output.append(action('Export tool setup preview', () => downloadJson('aih-tool-setup-preview.json', {
           format: 'aih-tool-setup-preview/1', platform: targetPlatform, execution: 'preview-only', recipeIds: ids, results,
@@ -149,5 +133,5 @@ export function renderToolSetup(host, api) {
   host.append(section('Tool Setup', choices,
     field('Target platform', platform),
     clients.length ? targetChoices : link('Choose CLI targets', api.route('clients')),
-    preview, status, output));
+    preview, status, output), recipeDocuments(api));
 }

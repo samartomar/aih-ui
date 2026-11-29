@@ -144,6 +144,10 @@ export function renderProfileSharing(host, { profile, choices, destination, sign
       renderPayload();
     }), profileText(label, profile[key]));
   }
+  if (Object.keys(profile.suggestedBases ?? {}).length) fields.append(checkbox('Include suggested starting frameworks', false, checked => {
+    inclusion.suggestedBases = checked;
+    renderPayload();
+  }));
   for (const [index, file] of (profile.files ?? []).entries()) {
     fields.append(checkbox('Include ' + file.name, false, checked => {
       if (checked) inclusion.files.add(index);

@@ -1,5 +1,5 @@
-import { action, link, readStored, store } from './dom.js';
-import { loadConfiguration, currentPolicy, managedMode, refreshPolicy } from './managed-policy.js';
+import { action, hint, link, readStored, store } from './dom.js';
+import { loadConfiguration, currentPolicy, managedMode, managedWorkspace, refreshPolicy } from './managed-policy.js';
 import { loadWorkbench } from './host.js';
 import { make as icon } from './icons.js';
 import { mount as mountScene } from './scene.js';
@@ -8,6 +8,7 @@ import { emptyDraft, renderJourney, stepsFor } from './journey.js';
 import { publishedSelection, restrictEnterprise } from './organization.js';
 import { renderProfiles } from './profiles.js';
 import { renderDiagnostics, renderReports } from './reports.js';
+import { initialInputState, inputHandling } from './setup-inputs.js';
 
 const roles = {
   admin: { label: 'Enterprise Admin', title: 'Organization policy', description: 'Choose what your team can install. Review the evidence and prepare a policy for their CLIs.', rail: 'Policy setup' },
@@ -31,6 +32,21 @@ const data = {
   gaps: { catalog: 'Connecting to Catalog…', clients: 'Connecting to Core…', tools: 'Connecting to Core…' },
 };
 let scene, current, mounted, paused = readStored(motionKey, false), toastTimeout;
+let workspaceReady = false, project;
+const viewStates = new Map();
+const inputsByWorkspace = new Map();
+
+function workspaceFor(role) {
+  const { status, destination, identity } = managedWorkspace();
+  const published = managedMode() ? currentPolicy() : publishedSelection();
+  const organization = role === 'individual' ? '' : published?.selection.organization ?? '';
+  const team = role === 'individual' ? ['personal']
+    : destination ? [destination.repository.toLowerCase(), destination.baseBranch, destination.policyPath]
+    : managedMode() ? [status] : ['local', role === 'admin' ? '' : organization];
+  const account = role === 'individual' ? '' : identity?.id ?? identity?.login ?? '';
+  const teamKey = JSON.stringify(team);
+  return { key: JSON.stringify([role, project ?? '', team, account]), teamKey, project, organization, local: !managedMode() };
+}
 
 function status(text) {
   $('ix-status').textContent = text;
@@ -54,18 +70,19 @@ function routeState() {
   const [prefix, roleInput, stepInput] = location.hash.slice(1).split('/');
   const storedRole = readStored(roleKey, 'admin');
   const role = [roleInput, storedRole, 'admin'].find(value => Object.hasOwn(roles, value));
+  const workspace = workspaceFor(role);
   const theme = prefix === 'light' ? 'light' : prefix === 'intake' ? 'dark' : readStored(editionKey, 'dark') === 'light' ? 'light' : 'dark';
   const steps = stepsFor(role);
-  const prior = steps.find(item => item.id === readStored('aih-workbench-step-' + role, null)) ?? steps[0];
+  const prior = steps.find(item => item.id === readStored('aih-workbench-step:' + workspace.key, null)) ?? steps[0];
   const special = Object.hasOwn(ancillary, stepInput);
   const step = special ? { id: stepInput, ...ancillary[stepInput] } : steps.find(item => item.id === stepInput) ?? prior;
-  return { role, theme, steps, prior, step, special };
+  return { role, theme, steps, prior, step, special, workspace };
 }
 
 function render(focus = false, refresh = false) {
   const next = routeState();
-  const { role, theme, steps, prior, step, special } = next;
-  const sameStep = current?.role === role && current?.step.id === step.id;
+  const { role, theme, steps, prior, step, special, workspace } = next;
+  const sameStep = current?.workspace.key === workspace.key && current?.step.id === step.id;
   const index = steps.findIndex(item => item.id === step.id);
   const route = id => path(theme, role, id);
   if (current?.theme !== theme) {
@@ -77,7 +94,7 @@ function render(focus = false, refresh = false) {
   current = next;
   store(editionKey, theme);
   store(roleKey, role);
-  if (!special) store('aih-workbench-step-' + role, step.id);
+  if (workspaceReady && !special) store('aih-workbench-step:' + workspace.key, step.id);
   const edition = $('ix-light');
   edition.href = path(theme === 'light' ? 'dark' : 'light', role, step.id);
   edition.replaceChildren(icon('light'), document.createTextNode(theme === 'light' ? 'Dark edition' : 'Light edition'));
@@ -134,21 +151,41 @@ function render(focus = false, refresh = false) {
   $('ix-step-description').textContent = step.description;
   document.title = step.title + ' · ' + definition.label + ' · AIHQ Workbench';
 
-  const draftKey = 'aih-workbench-draft-' + role;
-  const draft = { ...emptyDraft(), ...readStored(draftKey, {}) };
+  const draftKey = 'aih-workbench-draft:' + workspace.key;
+  const legacyKey = 'aih-workbench-draft-' + role;
+  const saved = readStored(draftKey, null);
+  const legacy = workspaceReady && workspace.local && !saved ? readStored(legacyKey, null) : null;
+  const draft = { ...emptyDraft(), ...(saved ?? legacy) };
+  if (legacy && store(draftKey, draft)) store(legacyKey, null);
   function saveDraft(value) {
     if (!store(draftKey, value)) status('This browser does not allow saving. Export the setup to keep it.');
   }
   const activePolicy = () => managedMode() ? currentPolicy() : publishedSelection();
   const published = activePolicy();
   const roleData = role === 'enterprise' ? restrictEnterprise(data, published) : data;
+  const viewKey = draftKey + '/' + step.id;
+  if (!viewStates.has(viewKey)) viewStates.set(viewKey, {});
+  if (!inputsByWorkspace.has(draftKey)) inputsByWorkspace.set(draftKey, initialInputState());
+  function change(key, value) { draft[key] = value; saveDraft(draft); }
   const api = {
-    role, route, status, data: roleData, fullData: data, published, draft,
+    role, route, status, data: roleData, fullData: data, published, draft, workspace,
+    viewState: viewStates.get(viewKey),
     currentData: () => role === 'enterprise' ? restrictEnterprise(data, activePolicy()) : data,
     refresh() { render(false, true); },
-    change(key, value) { draft[key] = value; saveDraft(draft); },
+    change,
+    ...inputHandling(draft, change, inputsByWorkspace.get(draftKey)),
+    itemsForClient(items, client) {
+      const available = api.currentData();
+      const requested = new Set([...items.map(item => item.id), ...(draft.baseItems[client] ?? [])]);
+      return available.items.filter(item => requested.has(item.id) &&
+        (!available.itemClients || available.itemClients[item.id]?.includes(client)));
+    },
     changeCatalogChoices(items, catalogChoices) { Object.assign(draft, { items, catalogChoices }); saveDraft(draft); },
-    replaceDraft(value) { saveDraft(value); render(false, true); },
+    replaceDraft(value) {
+      inputsByWorkspace.delete(draftKey);
+      saveDraft(value);
+      render(false, true);
+    },
     returnFromProfiles(message) { location.hash = resume.hash; status(message); },
   };
   if (!sameStep || refresh) {
@@ -156,18 +193,20 @@ function render(focus = false, refresh = false) {
     mounted = new AbortController();
     api.signal = mounted.signal;
     host.replaceChildren();
-    if (special) step.render(host, api);
+    if (!workspaceReady) host.append(hint('Opening this Workbench workspace…'));
+    else if (special) step.render(host, api);
     else renderJourney(host, step.id, api);
   }
   const footer = $('ix-footer');
   footer.replaceChildren();
-  if (!special) {
+  if (!special && workspaceReady) {
     const undoKey = draftKey + '-before-reset';
     footer.append(action('Reset draft', () => {
       if (!store(undoKey, readStored(draftKey, emptyDraft())) || !store(draftKey, emptyDraft())) {
         status('This browser could not reset the draft.');
         return;
       }
+      inputsByWorkspace.delete(draftKey);
       render(false, true);
       status('Draft reset. Use Undo reset to restore it.');
     }));
@@ -215,9 +254,13 @@ loadWorkbench().then(result => {
   else render(false, true);
 });
 
-loadConfiguration().then(refreshPolicy).finally(() => {
-  if (current.role === 'enterprise' || current.step.id === 'publish') {
-    if (current.step.id === 'reports') window.dispatchEvent(new Event('aih-workbench-data'));
-    else render(false, true);
-  }
+const openProject = fetch('/api/approved-personal', { cache: 'no-store' }).then(response => response.json()).then(value => {
+  if (value.status === 'configured' && typeof value.project === 'string') project = value.project;
+}).catch(() => {});
+Promise.all([openProject, loadConfiguration()]).finally(() => {
+  workspaceReady = true;
+  render(false, true);
+  void refreshPolicy().finally(() => {
+    if (current.role === 'enterprise' || current.step.id === 'publish') render(false, true);
+  });
 });
