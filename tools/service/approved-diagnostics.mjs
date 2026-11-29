@@ -4,6 +4,11 @@ import * as core from '@aihq/core';
 import * as contracts from '@aihq/core/contracts';
 import * as harness from '@aihq/core/harness';
 import * as runtime from '@aihq/core/harness/runtime';
+import { readPublicCaPem, withRepairCertificate } from './repair-certificate.mjs';
+
+function isRepairTarget(input) {
+  return harness.repairIndex?.find(record => record.id === input.repair)?.targets?.includes(input.target);
+}
 
 export async function approvedDiagnostics({ input, hostProject }) {
   switch (input?.action) {
@@ -28,14 +33,26 @@ export async function approvedDiagnostics({ input, hostProject }) {
         if (input.kind === 'snapshot') return contracts.validateSnapshot(value);
         return { status: 'invalid', reason: 'Choose the type of Core document.' };
       } catch { return { status: 'invalid', reason: 'The document could not be read as JSON.' }; }
+    case 'repair-inspect': {
+      if (!isRepairTarget(input)) return { status: 'invalid', reason: 'Choose a published repair and target.' };
+      if (!core.inspect) return { status: 'unavailable', reason: 'Core does not publish machine inspection.' };
+      const targets = [...new Set(['node', 'npm', input.target])];
+      const { status, reason, observation, checks, observations } = await core.inspect({ target: targets, offline: true }, { budgetMs: 5000 });
+      return { status, reason, observation, targets, checks, observations };
+    }
     case 'repair': {
-      const definition = harness.repairIndex?.find(record => record.id === input.repair);
-      if (!definition?.targets?.includes(input.target) || !['file', 'native'].includes(input.route)) {
+      if (!isRepairTarget(input) || !['file', 'native'].includes(input.route)) {
         return { status: 'invalid', reason: 'Choose a published repair, target, and route.' };
       }
       if (!core.prepare) return { status: 'unavailable', reason: 'Core does not publish repair preparation.' };
-      const result = await core.prepare({ schema: 'urn:aihq:core:repair-request:0.1.0', repair: input.repair,
-        targets: [input.target], route: input.route, network: 'off' }, { logging: 'off' });
+      const { certificate } = input;
+      const certificatePem = input.route === 'file' ? readPublicCaPem(certificate) : null;
+      if (certificate !== undefined && !certificatePem) {
+        return { status: 'invalid', code: 'CERTIFICATE_INPUT_INVALID', reason: 'Choose a PEM file containing only public CA certificates, up to 64 KiB, for the file trust route.' };
+      }
+      const prepare = sources => core.prepare({ schema: 'urn:aihq:core:repair-request:0.1.0', repair: input.repair,
+        targets: [input.target], route: input.route, network: 'off', ...(sources && { sources }) }, { logging: 'off' });
+      const result = certificatePem ? await withRepairCertificate(certificatePem, prepare) : await prepare();
       const { status, review, reason, code, problems } = result;
       const guidance = contracts.getGuidance?.({ kind: 'prepare', result, repair: { id: input.repair, targets: [input.target] } },
         { platform: process.platform });
