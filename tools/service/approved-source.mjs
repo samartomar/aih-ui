@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { open } from 'node:fs/promises';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { open, readdir, realpath } from 'node:fs/promises';
+import { delimiter, isAbsolute, join, relative, sep } from 'node:path';
 import * as catalogContracts from '@aihq/catalog/contracts';
 import * as catalog from '@aihq/catalog/reader';
 import * as scan from '@aihq/scan/read';
@@ -10,8 +10,9 @@ import { assessmentRows } from './assessment-rows.mjs';
 async function readBounded(path, limit) {
   const file = await open(path, 'r');
   try {
-    const { size } = await file.stat();
-    if (size > limit) throw new Error('Source exceeds its size limit.');
+    const stat = await file.stat();
+    const { size } = stat;
+    if (!stat.isFile() || size > limit) throw new Error('Source is not a file within the size limit.');
     const bytes = Buffer.alloc(size + 1);
     const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
     if (bytesRead !== size) throw new Error('Source changed while being read.');
@@ -69,73 +70,194 @@ export async function approvedCatalog() {
   return { state: 'read-only', frameworks: [...frameworks.values()], items, problems };
 }
 
-async function readSavedSummary(scanKey) {
-  const directory = process.env.AIH_APPROVED_SCAN_SUMMARIES;
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const scanDirectory = () => process.env.AIH_APPROVED_SCAN_SUMMARIES;
+const revisionDirectory = () => process.env.AIH_APPROVED_SCAN_REVISIONS;
+const summaryLimit = 2 * 1024 * 1024;
+const sarifLimit = 8 * 1024 * 1024;
+const sarifPath = /^sarif\/[a-f0-9]{64}\.sarif$/;
+
+async function readArtifact(directory, artifact, name, limit) {
+  const root = await realpath(directory);
+  const file = await realpath(join(directory, artifact, name));
+  const path = relative(root, file);
+  if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) throw new Error('The artifact is outside its configured source.');
+  return readBounded(file, limit);
+}
+
+async function readSavedSummary(scanKey, revision) {
+  const directory = revision == null ? scanDirectory() : revisionDirectory();
   if (!directory || !isAbsolute(directory)) return { status: 'unavailable', reason: 'No Scan summary source is configured.' };
   if (typeof scan.readSummary !== 'function') return { status: 'unavailable', reason: 'This Scan package does not publish a summary reader.' };
   if (typeof scanKey !== 'string' || !/^git-sha1:[a-f0-9]{40}$/.test(scanKey)) {
     return { status: 'no-key', reason: 'Catalog supplies no supported Scan key for this item.' };
   }
-  const artifact = join(directory, scanKey.replace(':', '-'));
+  const key = scanKey.replace(':', '-');
+  const artifact = revision == null ? key : join(key, String(revision));
   let bytes;
-  try { bytes = await readBounded(join(artifact, 'summary.json'), 2 * 1024 * 1024); }
+  try { bytes = await readArtifact(directory, artifact, 'summary.json', summaryLimit); }
   catch (error) {
     return error.code === 'ENOENT' ? { status: 'missing', reason: 'No saved Scan summary for this Catalog key.' }
       : { status: 'failed', reason: 'The saved Scan summary could not be read.' };
   }
   const checked = scan.readSummary(bytes);
   if (checked.status !== 'ok') return { status: 'invalid', reason: `Scan refused the saved summary (${checked.status}).` };
-  if (checked.summary.scanKey !== scanKey) return { status: 'invalid', reason: 'The saved Scan summary has a different key.' };
-  return { status: 'read', summary: checked.summary, artifact, bytes };
+  if (checked.summary.scanKey !== scanKey || (revision != null && checked.summary.revision !== revision)) {
+    return { status: 'invalid', reason: 'The saved Scan summary has a different key or revision.' };
+  }
+  return { status: 'read', summary: checked.summary, directory, artifact, bytes, key };
 }
 
 export async function approvedAssessments({ items }) {
-  const directory = process.env.AIH_APPROVED_SCAN_SUMMARIES;
+  const directory = scanDirectory();
   if (!directory || !isAbsolute(directory)) return { status: 'unavailable', reason: 'No Scan summary source is configured.' };
   if (typeof scan.readSummary !== 'function') return { status: 'unavailable', reason: 'This Scan package does not publish a summary reader.' };
   const assessments = await assessmentRows(items, readSavedSummary);
   return { status: 'read', checkedAt: new Date().toISOString(), assessments };
 }
 
-export async function approvedEvidence({ scanKey }) {
-  const selected = await readSavedSummary(scanKey);
-  if (selected.status !== 'read') return ['missing', 'no-key'].includes(selected.status)
-    ? { ...selected, status: 'unavailable' } : selected;
-  const { artifact, bytes, summary } = selected;
-  const [verification, findings] = await Promise.all([
-    verifySummary(artifact, bytes), readFindings(artifact, summary),
+async function savedRevisions(scanKey) {
+  if (!isAbsolute(revisionDirectory() ?? '') || !/^git-sha1:[a-f0-9]{40}$/.test(scanKey)) return [];
+  try {
+    const root = join(revisionDirectory(), scanKey.replace(':', '-'));
+    const entries = await readdir(root, { withFileTypes: true });
+    const revisions = entries.filter(entry => entry.isDirectory() && /^[1-9]\d{0,9}$/.test(entry.name))
+      .map(entry => Number(entry.name)).sort((a, b) => b - a).slice(0, 100);
+    return Promise.all(revisions.map(async revision => {
+      const result = await readSavedSummary(scanKey, revision);
+      return { revision, status: result.status, scannedAt: result.summary?.scannedAt, sha256: result.bytes && hash(result.bytes) };
+    }));
+  } catch { return []; }
+}
+
+export async function approvedEvidence({ scanKey, revision, original, action }) {
+  if (revision != null && (!Number.isSafeInteger(revision) || revision < 1)) return { status: 'invalid', reason: 'Choose a valid Scan revision.' };
+  const selected = await readSavedSummary(scanKey, revision);
+  if (selected.status !== 'read') return selected;
+  const { summary, bytes } = selected;
+  if (action) {
+    if (hash(bytes) !== action.sha256) return { status: 'failed', reason: 'Read the current assessment before using this action.' };
+    return evidenceAction(selected, action);
+  }
+  if (original) {
+    if (hash(bytes) !== original.sha256) return { status: 'failed', reason: 'The selected Scan summary changed. Read it again to download the exact bytes.' };
+    try {
+      let output = bytes;
+      if (original.file === 'summary.sigstore') output = await readArtifact(selected.directory, selected.artifact, original.file, summaryLimit);
+      else if (original.file !== 'summary.json') {
+        const record = summary.sarif.find(row => row.path === original.file);
+        if (!record || !sarifPath.test(record.path)) throw new Error('Unknown Scan artifact.');
+        output = await readArtifact(selected.directory, selected.artifact, record.path, sarifLimit);
+        if (hash(output) !== record.sha256) throw new Error('The exact SARIF digest does not match.');
+      }
+      if (hash(output) !== original.fileSha256) throw new Error('The exact artifact digest does not match.');
+      return { status: 'read', bytes: output.toString('base64') };
+    } catch { return { status: 'failed', reason: 'The exact original Scan artifact is unavailable.' }; }
+  }
+  const [verification, findings, revisions] = await Promise.all([
+    verifySummary(selected), readFindings(selected), savedRevisions(scanKey),
   ]);
+  const sha256 = hash(bytes);
   return {
-    status: 'read', authentication: verification.signer?.trusted === true ? 'verified' : 'not-verified', verification,
-    assessment: { summary, findings: findings.rows, findingsStatus: findings.status },
+    status: 'read', acquisition: 'supplied', authentication: verification.signer?.trusted === true ? 'verified' : 'not-verified', verification,
+    applicability: { status: 'not-checked', reason: 'The summary key matches the selected Catalog key. Source bytes and modes were not checked.' },
+    assessment: { summary, findings: findings.rows, findingsStatus: findings.status, findingProblems: findings.problems },
+    liveAdvisoriesAvailable: summary.origin === 'published' && !!summary.dependencies?.length && typeof scan.checkAdvisories === 'function',
+    revision, revisions, sha256, originals: [{ file: 'summary.json', sha256 },
+      ...(verification.bundleSha256 ? [{ file: 'summary.sigstore', sha256: verification.bundleSha256 }] : []), ...findings.originals],
   };
 }
 
-async function verifySummary(artifact, bytes) {
+async function withdrawalOptions(key) {
+  const directory = process.env.AIH_APPROVED_SCAN_WITHDRAWALS;
+  if (!isAbsolute(directory ?? '')) return;
+  let entries;
+  try { entries = await readdir(join(directory, key), { withFileTypes: true }); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  const withdrawn = [], withdrawnBundle = [];
+  for (const entry of entries.filter(row => row.isDirectory() && /^[a-z0-9-]{1,80}$/.test(row.name)).slice(0, 20)) {
+    const artifact = join(key, entry.name);
+    withdrawn.push(await readArtifact(directory, artifact, 'withdrawn.json', summaryLimit));
+    withdrawnBundle.push(await readArtifact(directory, artifact, 'withdrawn.sigstore', summaryLimit));
+  }
+  return withdrawn.length ? { withdrawn, withdrawnBundle } : undefined;
+}
+
+async function signedEvidence({ directory, artifact, bytes, key }) {
+  const signature = await readArtifact(directory, artifact, 'summary.sigstore', summaryLimit);
+  let options;
+  let withdrawalProblem;
+  try { options = await withdrawalOptions(key); }
+  catch { withdrawalProblem = 'A configured withdrawal artifact could not be read.'; }
+  const result = await scan.verifySummary(bytes, signature, undefined, options);
+  return { result, bundleSha256: hash(signature), withdrawalProblem };
+}
+
+async function verifySummary(selected) {
   if (typeof scan.verifySummary !== 'function') return { status: 'unavailable', reason: 'Scan signature verification is unavailable.' };
   try {
-    const signature = await readBounded(join(artifact, 'summary.sigstore'), 2 * 1024 * 1024);
-    const result = await scan.verifySummary(bytes, signature);
-    return result.status === 'ok' ? { status: 'ok', verified: result.verified, signer: result.signer }
-      : { status: result.status, reason: result.reason };
+    const { result, bundleSha256, withdrawalProblem } = await signedEvidence(selected);
+    return result.status === 'ok' ? { status: 'ok', verified: result.verified,
+      signer: withdrawalProblem ? { ...result.signer, trusted: false } : result.signer, signedAt: result.signedAt,
+      withdrawn: result.withdrawn, withdrawals: result.withdrawals, reason: withdrawalProblem, bundleSha256 }
+      : { status: result.status, reason: result.reason, bundleSha256 };
   } catch (error) {
     return error.code === 'ENOENT' ? { status: 'unavailable', reason: 'The Scan signature is missing.' }
       : { status: 'failed', reason: 'The Scan signature could not be checked.' };
   }
 }
 
-async function readFindings(artifact, summary) {
-  if (typeof scan.readFindings !== 'function' || !summary.sarif?.length) return { status: 'unavailable', rows: [] };
-  const rows = [];
-  let status = 'read';
-  for (const { path } of summary.sarif) {
-    if (!/^sarif\/[a-f0-9]{64}\.sarif$/.test(path)) { status = 'partial'; continue; }
-    try {
-      const bytes = await readBounded(join(artifact, path), 8 * 1024 * 1024);
-      const result = await scan.readFindings(summary, bytes, summary.scanKey);
-      if (result.status !== 'ok') status = 'partial';
-      else rows.push(...result.findings);
-    } catch { status = 'partial'; }
+async function evidenceAction(selected, action) {
+  if (action.kind === 'advisories') {
+    if (selected.summary.origin !== 'published' || action.confirmed !== true || typeof scan.checkAdvisories !== 'function') {
+      return { status: 'refused', reason: 'Live lookups require a published assessment and explicit consent.' };
+    }
+    const internalScopes = (process.env.AIH_APPROVED_INTERNAL_NPM_SCOPES ?? '').split(',').map(scope => scope.trim()).filter(Boolean);
+    return scan.checkAdvisories(selected.summary.dependencies ?? [], { internalScopes, signal: AbortSignal.timeout(10_000) });
   }
-  return { status, rows };
+  if (action.kind !== 'match') return { status: 'invalid', reason: 'Choose an evidence action.' };
+  let assessment = selected.summary;
+  if (typeof scan.verifySummary === 'function') {
+    const signed = await signedEvidence(selected).catch(() => null);
+    if (signed?.result?.status === 'ok' && !signed.withdrawalProblem) assessment = signed.result;
+  }
+  if (Array.isArray(action.files)) {
+    if (typeof scan.matchScan !== 'function') return { status: 'unavailable', reason: 'Scan does not publish byte-inventory matching.' };
+    const files = action.files.map(file => {
+      const bytes = typeof file?.bytes === 'string' ? Buffer.from(file.bytes, 'base64') : null;
+      if (!bytes || bytes.toString('base64') !== file.bytes) throw new Error('Manifest bytes must be base64.');
+      return { path: file.path, mode: file.mode, bytes };
+    });
+    return scan.matchScan(assessment, files);
+  }
+  if (!isAbsolute(action.folder ?? '') || (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(action.folder))) {
+    return { status: 'invalid', reason: 'Choose an absolute path on a local drive.' };
+  }
+  const folder = await realpath(action.folder).catch(() => null);
+  if (!folder || (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(folder))) {
+    return { status: 'invalid', reason: 'The local folder could not be opened.' };
+  }
+  const { matchScan } = await import('@aihq/scan/host');
+  if (typeof matchScan !== 'function') return { status: 'unavailable', reason: 'Scan does not publish folder matching.' };
+  return matchScan(assessment, folder);
+}
+
+async function readFindings({ directory, artifact, summary }) {
+  const rows = [];
+  const originals = [];
+  const problems = [];
+  if (typeof scan.readFindings !== 'function' || !summary.sarif?.length) return { status: 'unavailable', rows, originals, problems };
+  for (const { path, sha256 } of summary.sarif) {
+    if (!sarifPath.test(path)) { problems.push('Unsupported SARIF artifact name.'); continue; }
+    try {
+      const bytes = await readArtifact(directory, artifact, path, sarifLimit);
+      const result = await scan.readFindings(summary, bytes, summary.scanKey);
+      if (result.status !== 'ok') problems.push(result.reason ?? result.status);
+      else {
+        rows.push(...result.findings);
+        originals.push({ file: path, sha256 });
+      }
+    } catch { problems.push('A referenced SARIF file could not be read.'); }
+  }
+  return { status: problems.length ? 'partial' : 'read', rows, originals, problems };
 }

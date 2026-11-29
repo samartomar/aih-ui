@@ -19,12 +19,17 @@ export function toolsSummary(answer) {
 
 export function toolInspectionSummary(answer) {
   if (!answer?.ok) return { state: "failed", reason: text(answer?.error) ?? "Core's inspection could not run" };
+  if (answer.state === 'failed') return { state: 'failed', reason: text(answer.reason) };
   if (answer.method === 'read-only-host') return { state: 'inspected', source: '@aihq/core/harness/runtime inspectToolHost', method: answer.method, status: text(answer.status),
     tools: (answer.tools ?? []).map(row => ({ id: text(row.id), host: { status: text(row.host?.status), installedVersion: keep(row.host?.installedVersion, ['state', 'version', 'source', 'reason']) } })), observations: [], diagnostics: [] };
   return {
-    state: "inspected", source: "@aihq/core inspect", status: text(answer.status), package: keep(answer.package, ["name", "version"]),
-    tools: (answer.tools ?? []).map(row => keep(row, ["id", "label", "state", "selection"])).filter(row => row.id),
+    state: "inspected", source: "@aihq/core inspect", status: text(answer.observation ?? answer.status), package: keep(answer.package, ["name", "version"]),
+    tools: (answer.tools ?? []).map(row => keep(row, ["id", "label", "state", "selection", "version"])).filter(row => row.id),
     observations: (answer.observations ?? []).map(row => keep(row, ["id", "target", "detail"])),
+    checks: (answer.checks ?? []).map(row => keep(row, ['id', 'target', 'outcome', 'reason', 'detail'])),
+    guidance: (answer.guidance?.items ?? []).map(row => ({ ...keep(row, ['id', 'summary', 'target']),
+      steps: (row.steps ?? []).filter(step => typeof step === 'string') })),
+    ...(answer.support?.status === 'rendered' ? { supportMarkdown: text(answer.support.markdown) } : {}),
     diagnostics: (answer.diagnostics ?? []).slice(0, 20).map(row => keep(row, ["code", "reason", "message"])),
   };
 }

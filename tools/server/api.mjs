@@ -68,7 +68,7 @@ export function createApi({ summary, settingsPath, contractCheck, tools, toolIns
     };
 
     try {
-      if (pathname.startsWith("/api/workbench-settings")) {
+      if (pathname.startsWith("/api/workbench-settings") || pathname === '/api/tool-inspection') {
         const host = request.headers.host;
         const allowedHosts = [`127.0.0.1:${request.socket.localPort}`, `localhost:${request.socket.localPort}`];
         if (!allowedHosts.includes(host) || (request.headers.origin && request.headers.origin !== `http://${host}`) || request.headers["sec-fetch-site"] === "cross-site") {

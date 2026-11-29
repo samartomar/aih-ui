@@ -2,9 +2,14 @@
 // it with the installed @aihq/core/report and renders it with the Workbench's own renderer
 // (src/report/render.js), the same one tools/render-report.mjs uses. Rendering reads no file and
 // collects nothing; the snapshot is the only input.
-import { loadReportRenderer, renderSnapshotText, SNAPSHOT_MAX_BYTES } from '../report/core-report.mjs';
+import { captureSnapshot, coreCommandHelp, loadReportRenderer, projectReportClaims, renderSnapshotText, SNAPSHOT_MAX_BYTES } from '../report/core-report.mjs';
+import { callServiceAsync } from './service-client.mjs';
 
 const ROUTE = '/api/report-render';
+const CAPTURE = '/api/report-capture';
+const CLAIMS = '/api/report-claims';
+const DIAGNOSTICS = '/api/report-diagnostics';
+const ROUTES = new Set([ROUTE, CAPTURE, CLAIMS, DIAGNOSTICS]);
 const MODES = new Set(['report', 'demo']);
 const OVERAGE = 64 * 1024;
 
@@ -28,8 +33,8 @@ export function createReportAdapter(consumerDir) {
 
   return {
     async handle(request, response, pathname) {
-      if (pathname !== ROUTE) return false;
-      if (request.method !== 'POST') { refuse(response, 405, 'METHOD_NOT_ALLOWED', `${ROUTE} accepts POST only.`); return true; }
+      if (!ROUTES.has(pathname)) return false;
+      if (request.method !== 'POST') { refuse(response, 405, 'METHOD_NOT_ALLOWED', `${pathname} accepts POST only.`); return true; }
       const origin = `http://${request.headers.host}`, port = request.socket.localPort;
       if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(request.headers.host) || request.headers['sec-fetch-site'] === 'cross-site'
         || request.headers.origin !== origin) { refuse(response, 403, 'FORBIDDEN', 'Same-origin report request required.'); return true; }
@@ -42,15 +47,40 @@ export function createReportAdapter(consumerDir) {
         if (read.close) { response.setHeader('connection', 'close'); response.on('finish', () => request.destroy()); }
         refuse(response, 413, 'PAYLOAD_TOO_LARGE', `A snapshot is at most ${SNAPSHOT_MAX_BYTES} bytes.`); return true;
       }
-      const { text } = read;
+      let { text } = read;
+      if (pathname === CLAIMS) {
+        try {
+          const claims = await projectReportClaims(consumerDir, text);
+          reply(response, claims.status === 'ok' ? 200 : 422, claims);
+        } catch { refuse(response, 502, 'CLAIMS_UNAVAILABLE', 'Core could not project the supplied claims.'); }
+        return true;
+      }
+      if (pathname === DIAGNOSTICS) {
+        let input;
+        try { input = JSON.parse(text); }
+        catch { refuse(response, 400, 'INVALID_REQUEST', 'Choose a valid diagnostics request.'); return true; }
+        try {
+          const result = input?.action === 'help' ? await coreCommandHelp(consumerDir, input.command) :
+            await callServiceAsync(consumerDir, { op: 'approvedDiagnostics', input });
+          reply(response, result.ok === false ? 502 : 200, result.ok === false ?
+            { status: 'failed', reason: 'Core diagnostic operation unavailable.' } : result);
+        } catch { refuse(response, 502, 'DIAGNOSTICS_UNAVAILABLE', 'Core could not run this diagnostic operation.'); }
+        return true;
+      }
       try { renderer ??= await loadReportRenderer(consumerDir); } catch (error) {
         refuse(response, 502, 'REPORT_UNAVAILABLE', `The report data interface is unavailable: ${error.message}`); return true;
+      }
+      if (pathname === CAPTURE) {
+        if (text.trim() !== '{}') { refuse(response, 400, 'INVALID_REQUEST', 'Use the Workbench capture action.'); return true; }
+        try { text = await captureSnapshot(consumerDir, renderer); }
+        catch { refuse(response, 502, 'CAPTURE_UNAVAILABLE', 'Core could not capture offline diagnostics.'); return true; }
       }
       const result = renderSnapshotText(renderer, text, { mode });
       if (result.status !== 'ok') {
         reply(response, 422, { status: 'error', diagnostics: result.errors.map(message => ({ code: result.code, message })) }); return true;
       }
-      reply(response, 200, { status: 'ok', mode, coreVersion: renderer.version, html: result.html });
+      reply(response, 200, { status: 'ok', mode, coreVersion: renderer.version, html: result.html,
+        json: renderer.data.exportSnapshot(result.snapshot) });
       return true;
     },
   };

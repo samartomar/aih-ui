@@ -32,7 +32,7 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
   // Asked for when the page first loads and kept for this host's life: a restart reads Core again.
   const once = make => { let answer; return () => (answer ??= make()); };
   const tools = once(() => callServiceAsync(consumerDir, { op: 'tools' }).then(toolsSummary));
-  const toolInspection = once(() => callServiceAsync(consumerDir, { op: 'toolInspection' }).then(toolInspectionSummary));
+  const toolInspection = () => callServiceAsync(consumerDir, { op: 'toolInspection' }).then(toolInspectionSummary);
   const existingApi = createApi({ summary, settingsPath, contractCheck, tools, toolInspection });
   const server = createStaticServer(runDir, async (request, response, pathname) => {
     try { return await enterpriseGithub.handle(request, response, pathname) || await batch.handle(request, response, pathname) || await readiness.handle(request, response, pathname) || await report.handle(request, response, pathname) || await profiles(request, response, pathname) || await authoring.handle(request, response, pathname) || await existingApi(request, response, pathname); }

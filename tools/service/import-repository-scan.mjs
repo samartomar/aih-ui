@@ -42,11 +42,11 @@ async function readEntry(entry) {
     if (result.status !== 'ok') throw new Error('Scan declined a saved SARIF file.');
     for (const finding of result.findings) {
       const path = entry.item === '.' ? finding.path : entry.item + '/' + finding.path;
-      findings.push({ rule: finding.ruleId, severity: finding.severity, text: finding.text, path, line: finding.line });
+      findings.push({ ...finding, path });
     }
   }
-  return { name: entry.item === '.' ? summary.scanKey : entry.item, status: 'assessed', label: summary.label,
-    coverage: summary.coverage, findings,
+  return { name: cleanText(entry.label) ? entry.label : entry.item === '.' ? summary.scanKey : entry.item, status: 'assessed', label: summary.label,
+    coverage: summary.coverage, findings, summary,
     ...(remaining.size ? { reason: `${remaining.size} referenced SARIF file(s) missing.` } : {}) };
 }
 
@@ -61,7 +61,7 @@ export async function importRepositoryScan({ files }) {
     const results = [];
     for (const entry of archive.entries) results.push(await readEntry(entry));
     for (const { item, reason } of unscanned) results.push({ name: item, status: 'unavailable', reason });
-    return { status: 'read', authentication: 'not-verified', results };
+    return { status: 'read', authentication: 'not-verified', results, archive: { format: archiveFormat, entries: archive.entries, unscanned } };
   } catch (error) {
     return { status: 'invalid', reason: error instanceof SyntaxError ? 'A selected report is not valid JSON.' : error.message };
   }

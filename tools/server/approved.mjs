@@ -29,11 +29,12 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
     close() { void enterprise.close(); },
     async handle(request, response, pathname) {
       const importing = pathname === '/api/repository-scan-import';
+      const evidenceAction = pathname === '/api/approved-evidence-action';
       const personalPath = ['/api/approved-personal', '/api/approved-personal-prepare', '/api/approved-personal-apply'].includes(pathname);
       const enterpriseImpact = pathname === '/api/approved-enterprise-impact';
       const enterprisePath = ['/api/approved-enterprise', '/api/approved-enterprise-prepare', '/api/approved-enterprise-apply'].includes(pathname);
       if (pathname !== '/api/repository-scan' && pathname !== '/api/approved-evidence' && pathname !== '/api/approved-assessments' &&
-        pathname !== '/api/approved-tool-plan' && !importing && !personalPath && !enterprisePath && !enterpriseImpact && !pathname.startsWith('/api/authoring-')) return false;
+        pathname !== '/api/approved-tool-plan' && !importing && !evidenceAction && !personalPath && !enterprisePath && !enterpriseImpact && !pathname.startsWith('/api/authoring-')) return false;
       const host = request.headers.host;
       if (![`127.0.0.1:${request.socket.localPort}`, `localhost:${request.socket.localPort}`].includes(host) ||
         request.headers['sec-fetch-site'] === 'cross-site' ||
@@ -49,7 +50,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         reply(response, 200, (enterprisePath ? enterprise : personal).status());
         return true;
       }
-      if (pathname === '/api/repository-scan' || importing || personalPath || enterprisePath) {
+      if (pathname === '/api/repository-scan' || importing || evidenceAction || personalPath || enterprisePath) {
         if (request.method !== 'POST' || request.headers['content-type'] !== 'application/json') {
           reply(response, 405, { reason: 'Submit a JSON request from the Workbench.' });
           return true;
@@ -77,6 +78,16 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
           const result = await callServiceAsync(consumerDir, { op: 'importRepositoryScan', files: input?.files });
           reply(response, result.ok && result.status === 'read' ? 200 : 422,
             result.ok ? result : { reason: 'The public Scan reader could not open this report.' });
+          return true;
+        }
+        if (evidenceAction) {
+          const item = items.get(input?.item);
+          if (!item || !input?.action) reply(response, 400, { status: 'invalid', reason: 'Choose an exact assessment action.' });
+          else {
+            const result = await callServiceAsync(consumerDir, { op: 'approvedEvidence', scanKey: item.scanKey,
+              revision: input.revision, action: input.action });
+            reply(response, result.ok ? 200 : 422, result.ok ? result : { status: 'failed', reason: 'The evidence action was refused.' });
+          }
           return true;
         }
         if (personalPath || enterprisePath) {
@@ -112,11 +123,10 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
           } else reply(response, 405, { status: 'invalid', reason: 'Choose a personal setup operation.' });
           return true;
         }
-        const folder = input?.folder;
-        if (typeof folder !== 'string' || !folder.trim()) reply(response, 400, {reason:'Enter a folder path.'});
+        if (!input || typeof input !== 'object') reply(response, 400, {reason:'Choose a Scan source.'});
         else {
-          const result = await callServiceAsync(consumerDir, {op:'repositoryScan', folder});
-          reply(response, result.ok ? 200 : 422, result.ok ? result : {reason:'The local folder could not be scanned.'});
+          const result = await callServiceAsync(consumerDir, { ...input, op: 'repositoryScan' });
+          reply(response, result.ok ? 200 : 422, result.ok ? result : {reason:'The Scan host could not assess this source.'});
         }
         return true;
       }
@@ -149,12 +159,18 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         if (!result.ok) assessmentCheck = undefined;
         reply(response, 200, result.ok ? result : { status: 'unavailable', reason: 'The public Scan reader could not summarize these assessments.' });
       } else if (request.method === 'GET' && pathname === '/api/approved-evidence') {
-        const id = new URL(request.url, `http://${host}`).searchParams.get('item');
-        const item = items.get(id);
+        const params = new URL(request.url, `http://${host}`).searchParams;
+        const item = items.get(params.get('item'));
         if (!item) reply(response, 404, { status: 'unavailable', reason: 'This exact Catalog item is unavailable.' });
         else {
-          const result = await callServiceAsync(consumerDir, { op: 'approvedEvidence', scanKey: item.scanKey });
-          reply(response, 200, result.ok ? result : { status: 'failed', reason: 'The Scan reader could not run.' });
+          const file = params.get('file');
+          const revision = params.has('revision') ? Number(params.get('revision')) : undefined;
+          const original = file ? { file, sha256: params.get('sha256'), fileSha256: params.get('fileSha256') } : undefined;
+          const result = await callServiceAsync(consumerDir, { op: 'approvedEvidence', scanKey: item.scanKey, revision, original });
+          if (file && result.status === 'read') {
+            response.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store',
+              'content-disposition': 'attachment', 'x-content-type-options': 'nosniff' }).end(Buffer.from(result.bytes, 'base64'));
+          } else reply(response, file ? 409 : 200, result.ok ? result : { status: 'failed', reason: 'The Scan reader could not run.' });
         }
       } else reply(response, 409, { status: 'unavailable', reason: 'This Workbench host exposes read-only Catalog and evidence.' });
       return true;

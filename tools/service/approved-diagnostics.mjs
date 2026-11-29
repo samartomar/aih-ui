@@ -1,0 +1,48 @@
+import { arch, platform, release } from 'node:os';
+import { isAbsolute } from 'node:path';
+import * as core from '@aihq/core';
+import * as contracts from '@aihq/core/contracts';
+import * as harness from '@aihq/core/harness';
+import * as runtime from '@aihq/core/harness/runtime';
+
+export async function approvedDiagnostics({ input }) {
+  switch (input?.action) {
+    case 'definitions':
+      return {
+        status: 'ok', platform: { os: platform(), release: release(), architecture: arch() },
+        repairs: harness.repairIndex?.map(({ id, description, targets }) => ({ id, description, targets })) ?? [],
+        capabilities: (harness.trustCapabilities?.cells ?? []).filter(cell => cell.network === 'off' && cell.platform?.os === platform())
+          .map(({ id, definitionId, route, target, platform, projection }) => ({ id, definitionId, route, target, platform, projection })),
+      };
+    case 'project': {
+      const project = process.env.AIH_CONSUMER_PROJECT;
+      if (!isAbsolute(project ?? '')) return { status: 'unavailable', reason: 'No project folder is connected to this host.' };
+      if (!runtime.detectProjectFacts) return { status: 'unavailable', reason: 'Core does not publish project detection.' };
+      const { facts, diagnostics, status } = await runtime.detectProjectFacts({ project });
+      return { status, facts, diagnostics };
+    }
+    case 'document':
+      if (typeof input.text !== 'string') return { status: 'invalid', reason: 'Choose a Core document.' };
+      try {
+        const value = JSON.parse(input.text);
+        if (input.kind === 'organization') return contracts.validateOrganizationPolicy(value);
+        if (input.kind === 'snapshot') return contracts.validateSnapshot(value);
+        return { status: 'invalid', reason: 'Choose the type of Core document.' };
+      } catch { return { status: 'invalid', reason: 'The document could not be read as JSON.' }; }
+    case 'repair': {
+      const definition = harness.repairIndex?.find(record => record.id === input.repair);
+      if (!definition?.targets?.includes(input.target) || !['file', 'native'].includes(input.route)) {
+        return { status: 'invalid', reason: 'Choose a published repair, target, and route.' };
+      }
+      if (!core.prepare) return { status: 'unavailable', reason: 'Core does not publish repair preparation.' };
+      const result = await core.prepare({ schema: 'urn:aihq:core:repair-request:0.1.0', repair: input.repair,
+        targets: [input.target], route: input.route, network: 'off' }, { logging: 'off' });
+      const { status, review, reason, code, problems } = result;
+      const guidance = contracts.getGuidance?.({ kind: 'prepare', result, repair: { id: input.repair, targets: [input.target] } },
+        { platform: process.platform });
+      return { status, review, reason, code, problems, guidance };
+    }
+    default:
+      return { status: 'invalid', reason: 'Choose a diagnostic operation.' };
+  }
+}

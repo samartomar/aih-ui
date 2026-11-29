@@ -52,6 +52,10 @@ const OPS = {
     const { toolInspection } = await import("./tools.mjs");
     return toolInspection();
   },
+  async approvedDiagnostics(request) {
+    const { approvedDiagnostics } = await import('./approved-diagnostics.mjs');
+    return approvedDiagnostics(request);
+  },
   /** The start-up contract check: Core's checkContracts over the installed declarations, or why it cannot run. */
   async contractCheck() {
     const { contractCheck } = await import("./contract-check.mjs");

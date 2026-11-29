@@ -48,7 +48,13 @@ export async function toolInspection() {
   if (registry?.status === 'ok') {
     const { inspect } = await import('@aihq/core');
     const answer = await inspect({ target: ['node', 'git'], offline: true }, { budgetMs: 5000 });
-    return { ...answer, tools: answer.tools?.map(({ tool, target, ...row }) => ({ id: tool ?? target, ...row })) };
+    if (answer.status !== 'ok') return { state: 'failed', reason: answer.reason ?? 'Core refused this inspection.' };
+    const contracts = await import('@aihq/core/contracts');
+    const input = { kind: 'inspect', result: answer };
+    const options = { platform: process.platform };
+    const support = contracts.renderSupportMarkdown?.(input, options);
+    const guidance = contracts.getGuidance?.(input, options);
+    return { ...answer, support, guidance, tools: answer.tools?.map(({ tool, target, ...row }) => ({ id: tool ?? target, ...row })) };
   }
   const { inspectToolHost } = await import('@aihq/core/harness/runtime');
   const observations = [];

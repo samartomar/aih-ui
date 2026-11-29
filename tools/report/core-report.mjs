@@ -2,8 +2,12 @@
 // public snapshot data interface and binds it to the Workbench renderer.
 // Only the package's own export map is followed; no private dist path is named here.
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { createReportRenderer } from '../../src/report/render.js';
 
 /** The installed @aihq/core package root, searched like Node does: node_modules upward from `fromDir`. */
@@ -12,7 +16,7 @@ export function findCorePackage(fromDir) {
     const manifest = join(dir, 'node_modules', '@aihq', 'core', 'package.json');
     if (existsSync(manifest)) {
       const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
-      if (pkg.name === '@aihq/core') return { root: dirname(manifest), version: pkg.version, exports: pkg.exports ?? {} };
+      if (pkg.name === '@aihq/core') return { root: dirname(manifest), version: pkg.version, exports: pkg.exports ?? {}, cli: pkg.bin?.aih };
     }
     if (dirname(dir) === dir) return null;
   }
@@ -44,11 +48,38 @@ export async function loadCoreReport(fromDir) {
     if (typeof data[name] !== 'function') throw new Error(`@aihq/core ${core.version} does not publish ${name}.`);
   }
   const snapshotData = legacy ? data : {
+    createReport: typeof data.createReport === 'function' ? input => unwrapSnapshot(data.createReport(input), 'snapshot') : null,
     importSnapshot: input => unwrapSnapshot(data.importSnapshot(input), 'snapshot'),
     exportSnapshot: snapshot => unwrapSnapshot(data.exportSnapshot(snapshot), 'json'),
     validateSnapshot: value => data.validateSnapshot(value),
   };
   return { data: snapshotData, version: core.version, root: core.root };
+}
+
+export async function projectReportClaims(fromDir, text) {
+  const core = findCorePackage(fromDir);
+  const entry = core && (exportedModule(core, './report') ?? exportedModule(core, './contracts'));
+  if (!entry) throw new Error('The installed Core does not publish a claim-set reader.');
+  const { readClaimSet, projectClaims } = await import(entry);
+  if (typeof readClaimSet !== 'function' || typeof projectClaims !== 'function') throw new Error('The installed Core does not publish claim projection.');
+  const read = readClaimSet(text);
+  if (read.status === 'ok') return projectClaims(read.claimSet);
+  if (read.valid === true) return { status: 'ok', projection: projectClaims(read.value ?? read.claimSet) };
+  return { status: read.status ?? 'invalid', problems: read.problems, supported: read.supported };
+}
+
+const helpCommands = new Set(['inspect', 'validate', 'report', 'repair', 'export-ca', 'check-files', 'verify-client']);
+export async function coreCommandHelp(fromDir, command) {
+  if (!helpCommands.has(command)) return { status: 'invalid', reason: 'Choose a Core command from the list.' };
+  const core = findCorePackage(fromDir);
+  if (!core || typeof core.cli !== 'string') return { status: 'unavailable', reason: 'The installed Core has no aih command.' };
+  const entry = resolve(core.root, core.cli);
+  const path = relative(core.root, entry);
+  if (!path || path.startsWith('..') || isAbsolute(path)) return { status: 'unavailable', reason: 'The Core command entry is unavailable.' };
+  const { stdout } = await promisify(execFile)(process.execPath, [entry, command, '--help'], {
+    cwd: fromDir, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024,
+  });
+  return { status: 'ok', command, version: core.version, help: stdout.trim() };
 }
 
 /**
@@ -65,6 +96,23 @@ export async function loadCoreRendererForComparison(fromDir) {
 export async function loadReportRenderer(fromDir) {
   const report = await loadCoreReport(fromDir);
   return { ...report, renderReport: createReportRenderer(report.data) };
+}
+
+/** Acquire an offline Harness diagnostic for Core's report contract. */
+export async function captureSnapshot(fromDir, renderer) {
+  const core = findCorePackage(fromDir);
+  const runtime = core && exportedModule(core, './harness/runtime');
+  if (!runtime || typeof renderer.data.createReport !== 'function') throw new Error('Core does not publish diagnostic snapshot capture.');
+  const { diagnose } = await import(runtime);
+  if (typeof diagnose !== 'function') throw new Error('Core does not publish the report diagnostic.');
+  const diagnostic = await diagnose({ requestId: randomUUID(), targets: ['node', 'git'], network: 'off' },
+    { budgetMs: 5000 });
+  const snapshot = renderer.data.createReport({
+    diagnostic, producer: { name: '@aihq/core', version: renderer.version, revision: null },
+    observedAt: new Date().toISOString(), acquisition: 'newly-acquired',
+    redaction: { homePaths: [homedir()] },
+  });
+  return renderer.data.exportSnapshot(snapshot);
 }
 
 /** Core's limit on one snapshot document, in UTF-8 bytes (`importSnapshot` refuses anything larger). */
