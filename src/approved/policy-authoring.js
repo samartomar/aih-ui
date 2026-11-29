@@ -208,12 +208,16 @@ export function renderPolicyWorkspace(api, selection, normalizeSelection) {
   };
   const fail = message => { if (!api.signal.aborted) status.textContent = message; };
   const save = action('Export review workspace', () => downloadJson('workbench-policy-review.json', {
+    personalFilePermission: selection.allowPersonal,
     format: workspaceFormat, selection, queue, notes: exportFindingNotes(selection.items, api.workspace),
   }));
   const open = fileField('Open a review workspace', '.json,application/json', async file => {
     if (file.size > 4 * 1024 * 1024) throw new Error('Choose a Workbench review workspace up to 4 MB.');
     const value = JSON.parse(await file.text());
     if (value?.format !== workspaceFormat || !validQueue(value.queue)) throw new Error('Choose a supported Workbench review workspace.');
+    if (value.personalFilePermission !== undefined && typeof value.personalFilePermission !== 'boolean') {
+      throw new Error('The review workspace has an invalid personal-file permission.');
+    }
     const candidate = normalizeSelection(value.selection);
     for (const row of value.queue) {
       const bytes = Uint8Array.from(atob(row.bytes), character => character.charCodeAt(0));
@@ -222,6 +226,7 @@ export function renderPolicyWorkspace(api, selection, normalizeSelection) {
     if (api.signal.aborted) return;
     restoreFindingNotes(value.notes ?? [], api.workspace);
     api.replaceDraft({ ...api.draft, ...candidate, format: api.draft.format,
+      allowPersonal: undefined, personalFilePermission: value.personalFilePermission ?? (candidate.allowPersonal === true ? true : undefined),
       policyAuthoring: candidate.policyAuthoring ?? emptyPolicyAuthoring(), policyQueue: value.queue, reviewed: '' });
   }, fail);
   const active = node('div', null, 'ix-stack');

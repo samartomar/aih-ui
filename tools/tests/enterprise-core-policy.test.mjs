@@ -179,8 +179,27 @@ test('extending an imported policy preserves peers and reads back the ordinary d
   const base = { ...prior, entries: [...prior.entries.filter(entry => entry.change || entry.content?.item === replaced), peer, independent] };
   const edited = { name: 'team.md', text: 'Reviewed setup\n', allowUpdates: true };
   const revised = { ...existing, text: 'Reviewed update\n' };
+  const priorGrant = base.entries.find(entry => entry.id === 'workbench-personal-file');
+  const previousLocation = globalThis.location;
+  globalThis.location = { search: '' };
+  let selectionFor;
+  try {
+    ({ selectionFor } = await import('../../src/approved/organization.js'));
+  } finally {
+    globalThis.location = previousLocation;
+  }
+  const browserDraft = { ...choices, clients: ['claude-code'], items: [qualified(replaced)],
+    files: [edited, revised], allowPersonal: false, policyAuthoring: { base, rules: [], mcp: 'inherit' } };
+  const untouched = selectionFor(browserDraft);
+  assert.equal(Object.hasOwn(untouched, 'allowPersonal'), false);
+  const retained = await policy.reviewPolicy(untouched);
+  assert.equal(Object.hasOwn(retained.selection, 'allowPersonal'), false);
+  assert.deepEqual(retained.content.entries.find(entry => entry.id === priorGrant.id), priorGrant);
+  assert.deepEqual((await policy.openPolicy(retained.content)).personalClients, priorGrant.clients);
+  assert.ok(!retained.changes.some(entry => entry.id === priorGrant.id));
+
   const preview = await policy.reviewPolicy({ ...choices, clients: ['claude-code'], items: [qualified(replaced)],
-    files: [edited, revised], allowPersonal: false, policyAuthoring: { base, rules: [], mcp: 'inherit' } });
+    ...selectionFor({ ...browserDraft, personalFilePermission: false }) });
   const { content, changes } = preview;
   assert.deepEqual(content.entries.find(entry => entry.id === peer.id), peer);
   assert.deepEqual(content.entries.find(entry => entry.id === independent.id), independent);
@@ -196,8 +215,8 @@ test('extending an imported policy preserves peers and reads back the ordinary d
   assert.equal(opened.files.find(file => file.name === existing.name)?.text, revised.text);
   assert.deepEqual(opened.files.find(file => file.name === edited.name)?.clients, ['claude-code']);
 
-  const granted = await policy.buildPolicy({ ...choices, items: [qualified(replaced)], clients: ['codex'],
-    files: [], allowPersonal: true, policyAuthoring: { base: content, rules: [], mcp: 'inherit' } });
+  const granted = await policy.buildPolicy(selectionFor({ ...browserDraft, files: [], clients: ['codex'],
+    personalFilePermission: true, policyAuthoring: { base: content, rules: [], mcp: 'inherit' } }));
   assert.deepEqual(granted.content.entries.find(entry => entry.id === 'workbench-personal-file')?.clients, ['codex']);
   assert.equal((await policy.openPolicy(granted.content)).allowPersonal, true);
 });

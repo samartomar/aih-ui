@@ -51,7 +51,8 @@ export function normalizeSelection(value) {
   const policyAuthoring = readPolicyAuthoring(value.policyAuthoring);
   return {
     format, organization: value.organization.trim(),
-    allowPersonal:value.allowPersonal === true, source: value.source.trim(), files: checkedFiles(value.files), clients: [...new Set(value.clients)],
+    ...(typeof value.allowPersonal === 'boolean' && { allowPersonal: value.allowPersonal }),
+    source: value.source.trim(), files: checkedFiles(value.files), clients: [...new Set(value.clients)],
     items: [...new Set(value.items)], versions: { ...value.versions },
     ...(Object.keys(versionInputs).length && { versionInputs }),
     ...(policyAuthoring.base || policyAuthoring.rules.length || policyAuthoring.mcp !== 'inherit' ? { policyAuthoring } : {}),
@@ -73,8 +74,15 @@ export function toolSetupCompanions(selection, data) {
   });
 }
 
+export function personalFilePermission(draft) {
+  if (typeof draft.personalFilePermission === 'boolean') return draft.personalFilePermission;
+  // Earlier drafts always saved false. Only true represented a deliberate action.
+  return draft.allowPersonal === true ? true : undefined;
+}
+
 export function selectionFor(draft) {
-  return normalizeSelection({ format, organization: draft.organization, source: draft.source, files: draft.files, allowPersonal:draft.allowPersonal === true,
+  return normalizeSelection({ format, organization: draft.organization, source: draft.source, files: draft.files,
+    allowPersonal: personalFilePermission(draft),
     clients: draft.clients, items: draft.items, versions: draft.versions, versionInputs: draft.versionInputs, policyAuthoring: draft.policyAuthoring });
 }
 

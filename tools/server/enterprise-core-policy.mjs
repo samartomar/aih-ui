@@ -274,7 +274,8 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     return {content, companions, selection: {format:selectionFormat, organization:selection.organization.trim(),
       source:selection.source.trim(), clients:selection.clients, items:selection.items, versions, files:selection.files,
       ...(selection.policyAuthoring && { policyAuthoring: edits }), ...(Object.keys(versionInputs).length && { versionInputs }),
-      allowPersonal:selection.allowPersonal === true}, changes: compareEntries(base?.entries ?? entries, content.entries)};
+      ...(selection.allowPersonal !== undefined && { allowPersonal: selection.allowPersonal })},
+      changes: compareEntries(base?.entries ?? entries, content.entries)};
   }
 
   async function reviewPolicy(selection) {

@@ -5,7 +5,7 @@ import { renderVersionSets, versionUnavailable } from './versions.js';
 import { readVersionInputs } from './version-inputs.js';
 import { renderCatalog, verifyCatalogDocument } from './catalog.js';
 import { savedCatalogChoices } from './catalog-choices.js';
-import { showEnterprisePolicy, reviewTeamSelection } from './organization.js';
+import { personalFilePermission, showEnterprisePolicy, reviewTeamSelection } from './organization.js';
 import { renderPolicyAuthoring } from './policy-authoring.js';
 import { renderToolSetup } from './tool-setup.js';
 import { checkedOwnSources, ownSources, ownSourceSummary } from './own-sources.js';
@@ -49,7 +49,7 @@ export function stepsFor(role) {
 
 const draftFormat = 'aih-workbench-setup/1';
 export const emptyDraft = () => ({
-  format: draftFormat, allowPersonal:false, clients: [], items: [], catalogChoices: {}, organization: '', source: '', instructions: '', instructionUpdates: 'review', firstTask: '', files: [], tools: [], bases: {}, toolExclusions: [], toolClientExclusions: [], guides: 'included', toolPlatform: 'windows-x64', versions: {}, versionSet: '', reviewed: '',
+  format: draftFormat, personalFilePermission: undefined, clients: [], items: [], catalogChoices: {}, organization: '', source: '', instructions: '', instructionUpdates: 'review', firstTask: '', files: [], tools: [], bases: {}, toolExclusions: [], toolClientExclusions: [], guides: 'included', toolPlatform: 'windows-x64', versions: {}, versionSet: '', reviewed: '',
   versionInputs: {},
   registrySurface: 'cli', scope: 'project', goal: '', assistance: 'direct',
   ownSources: [], baseItems: {}, inputValues: {},
@@ -60,9 +60,9 @@ function cleanDraft(value, items) {
   const draft = emptyDraft();
   for (const key of Object.keys(draft)) {
     const field = value[key] ?? draft[key];
-    if (key === 'allowPersonal') {
-      if (typeof field !== 'boolean') throw Error('Invalid personal file permission.');
-      draft.allowPersonal = field;
+    if (key === 'personalFilePermission') {
+      if (field !== undefined && typeof field !== 'boolean') throw Error('Invalid personal file permission.');
+      draft.personalFilePermission = personalFilePermission(value);
     } else if (key === 'files') {
       draft.files = checkedFiles(field);
     } else if (key === 'ownSources') {
@@ -392,7 +392,16 @@ export function renderJourney(host, step, api) {
   } else if (step === 'byo') {
     sourceFiles(host, api);
     host.append(ownSources(api));
-    host.append(checkbox('Permit members to add a personal instruction file', draft.allowPersonal, value=>change('allowPersonal',value)));
+    const importedGrant = draft.policyAuthoring?.base?.entries?.some(entry =>
+      entry.id === 'workbench-personal-file' && entry.obligation === 'permitted' && entry.change);
+    const permission = personalFilePermission(draft);
+    const inherited = hint('Using the imported policy’s personal-file permission.');
+    host.append(checkbox('Permit members to add a personal instruction file', permission ?? importedGrant ?? false,
+      value => {
+        change('personalFilePermission', value);
+        inherited.remove();
+      }));
+    if (importedGrant && permission === undefined) host.append(inherited);
   } else if (step === 'tools') {
     renderToolSetup(host, api);
     if (data.hostMode === 'read-only') host.append(setupInputsPanel(api,
