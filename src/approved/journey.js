@@ -131,7 +131,7 @@ function clients(api, onChange = () => {}) {
     if (!choices.childElementCount) choices.append(hint(api.data.gaps.clients ?? 'No tools match this filter.'));
     aliases.replaceChildren(new Option('Choose an alias', ''));
     for (const [alias, tool] of byAlias) {
-      if (!surface.value || tool.surface === surface.value) aliases.append(new Option(`${alias} Ã‚Â· ${tool.label ?? tool.id}`, alias));
+      if (!surface.value || tool.surface === surface.value) aliases.append(new Option(`${alias} · ${tool.label ?? tool.id}`, alias));
     }
     aliasField.hidden = aliases.options.length === 1;
   }
@@ -187,7 +187,7 @@ function targets(api) {
   }
   const panel = section('Choose CLI targets', clients(api, refresh));
   const scope = node('select');
-  scope.append(new Option('Project folder', 'project'), new Option('User Ã‚Â· across projects', 'user'));
+  scope.append(new Option('Project folder', 'project'), new Option('User · across projects', 'user'));
   scope.value = api.draft.scope;
   scope.addEventListener('change', () => {
     api.change('scope', scope.value);
@@ -212,7 +212,7 @@ function baseReview(api, client, select) {
       return;
     }
     check.disabled = true;
-    output.replaceChildren(hint('Checking members with the published Catalog tool profileÃ¢â‚¬Â¦'));
+    output.replaceChildren(hint('Checking members with the published Catalog tool profile…'));
     try {
       const result = await setupRequest('inspect-fit', { ids: candidates.map(item => item.id), client: client.id, scope: api.draft.scope }, api.signal);
       if (api.signal.aborted || began !== attempt || !output.isConnected) return;
@@ -232,7 +232,7 @@ function baseReview(api, client, select) {
       }));
       const missing = node('details');
       const list = node('ul');
-      for (const item of omitted) list.append(node('li', item.title + ' Ã‚Â· ' + (result.fits[item.id]?.reason ?? 'Unavailable')));
+      for (const item of omitted) list.append(node('li', item.title + ' · ' + (result.fits[item.id]?.reason ?? 'Unavailable')));
       missing.append(node('summary', omitted.length + ' unavailable members'), list);
       output.replaceChildren(hint(`${complete.length} of ${candidates.length} members have complete individual placement plans. Whole-framework routes require a published recipe.`),
         ...(complete.length ? [choices] : []), ...(omitted.length ? [missing] : []));
@@ -282,7 +282,7 @@ function plan(host, api) {
   const eligibleClients = data.clients.filter(client => draft.clients.includes(client.id));
   const details = section('Draft selections', facts([
     ['CLI targets', eligibleClients.map(client => client.name).join(', ') || 'None'],
-    ['Scope', draft.scope === 'user' ? 'User Ã‚Â· across projects' : 'Project folder'],
+    ['Scope', draft.scope === 'user' ? 'User · across projects' : 'Project folder'],
     ['Starting frameworks', eligibleClients.flatMap(client => {
       const saved = draft.bases[client.id];
       if (!saved) return [];
@@ -291,7 +291,7 @@ function plan(host, api) {
     ['Starting framework members', eligibleClients.flatMap(client => {
       const ids = draft.baseItems[client.id] ?? [];
       return ids.length ? [client.name + ': ' + ids.map(id => data.items.find(item => item.id === id)?.title ?? id + ' (unavailable)').join(', ')] : [];
-    }).join(' Ã‚Â· ') || null],
+    }).join(' · ') || null],
     ['Catalog items', selected.map(item => item.title).join(', ') || 'None'],
     ['Guides', draft.guides === 'included' ? 'Included in draft' : 'Omitted from draft'],
     ['Tool Setup platform', draft.toolPlatform],
@@ -327,12 +327,12 @@ function plan(host, api) {
   output.setAttribute('role', 'status');
   const preview = action('Check Catalog selection', async () => {
     preview.disabled = true;
-    output.replaceChildren(hint('Checking the Catalog selections with the authoring hostÃ¢â‚¬Â¦'));
+    output.replaceChildren(hint('Checking the Catalog selections with the authoring host…'));
     try {
       output.replaceChildren();
       for (const client of eligibleClients) {
         const row = section(client.name);
-        row.append(hint('CheckingÃ¢â‚¬Â¦'));
+        row.append(hint('Checking…'));
         output.append(row);
         const result = await data.previewPlan(selected, { tool: client.id, enterprise: role !== 'individual' });
         const diagnostics = [...(result.diagnostics ?? []), ...(result.value?.diagnostics ?? [])];
