@@ -1,7 +1,8 @@
-import { managedMode, managedNotice, publishPolicy } from './managed-policy.js';
+import { managedMode, managedNotice, previewPolicyDraft, publishPolicy } from './managed-policy.js';
 import {checkedFiles} from './source-files.js';
 import { findingDecisionExports } from './scan-decisions.js';
 import { action, downloadJson, facts, fileField, hint, node, readStored, section, store } from './dom.js';
+import { pinnedInputsUnavailable, readVersionInputs } from './version-inputs.js';
 
 const format = 'aih-workbench-team-selection/1';
 const key = 'aih-workbench-local-policy-v1';
@@ -28,6 +29,7 @@ export function checkSelection(selection, data, managed = false) {
   for (const [name, version] of Object.entries(selection.versions)) {
     if (!matchingVersion(data.packages?.[name]?.version, version)) issues.push('The installed ' + name + ' version does not match this selection.');
   }
+  for (const name of pinnedInputsUnavailable(selection.versionInputs, data)) issues.push('This host cannot open the pinned ' + name + '.');
   const available = Object.entries(data.packages ?? {}).filter(([name, info]) =>
     ['core', 'catalog', 'scan'].includes(name) && typeof info?.version === 'string');
   if (!available.length || available.some(([name]) => !selection.versions[name])) issues.push('Pin the installed package versions.');
@@ -44,10 +46,12 @@ export function normalizeSelection(value) {
     throw new Error('Open a team selection exported by this Workbench.');
   }
   // Earlier selections carried a typed owner. It still opens but is no longer kept.
+  const versionInputs = readVersionInputs(value.versionInputs ?? {});
   return {
     format, organization: value.organization.trim(),
     allowPersonal:value.allowPersonal === true, source: value.source.trim(), files: checkedFiles(value.files), clients: [...new Set(value.clients)],
     items: [...new Set(value.items)], versions: { ...value.versions },
+    ...(Object.keys(versionInputs).length && { versionInputs }),
   };
 }
 
@@ -68,7 +72,7 @@ export function toolSetupCompanions(selection, data) {
 
 export function selectionFor(draft) {
   return normalizeSelection({ format, organization: draft.organization, source: draft.source, files: draft.files, allowPersonal:draft.allowPersonal === true,
-    clients: draft.clients, items: draft.items, versions: draft.versions });
+    clients: draft.clients, items: draft.items, versions: draft.versions, versionInputs: draft.versionInputs });
 }
 
 export function publishedSelection() {
@@ -98,6 +102,38 @@ export function restrictEnterprise(data, published) {
       catalog: checked ? data.gaps.catalog : 'Open a local organization selection to see its Catalog items.',
     },
   };
+}
+
+function coreDraftPreview(api, selection, problems) {
+  const output = node('div');
+  const status = node('p', null, 'ix-hint');
+  status.setAttribute('role', 'status');
+  const preview = action('Preview exact policy with Core', async () => {
+    preview.disabled = true;
+    output.replaceChildren();
+    status.textContent = '';
+    try {
+      const result = await previewPolicyDraft(selection, api.signal);
+      if (api.signal.aborted) return;
+      const details = node('details');
+      details.append(node('summary', 'Complete Core policy'), node('pre', JSON.stringify(result.content, null, 2)));
+      const decisions = node('div');
+      for (const row of result.admission) {
+        const name = api.data.clients.find(client => client.id === row.client)?.name ?? row.client;
+        const decision = row.status === 'ok' ? row.value.admitted ? 'Admitted' : 'Denied' : row.reason ?? 'Preview unavailable';
+        decisions.append(facts([[name, decision]]));
+        for (const denial of row.value?.denials ?? []) decisions.append(hint(denial.message));
+        for (const advisory of row.value?.advisory ?? []) decisions.append(hint(advisory.entry + ' · ' + advisory.status));
+        for (const requirement of row.value?.fulfilment ?? []) decisions.append(hint(requirement.entry + ' · ' + requirement.status));
+      }
+      output.append(decisions, details, action('Export Core policy', () => downloadJson('organization.json', result.content)));
+      status.textContent = 'Core policy preview is ready.';
+    } catch (error) {
+      if (!api.signal.aborted) status.textContent = error.message;
+    } finally { preview.disabled = false; }
+  });
+  preview.disabled = problems.length > 0;
+  return section('Core policy preview', preview, status, output);
 }
 
 export function reviewTeamSelection(host, api, publish = false) {
@@ -148,6 +184,7 @@ export function reviewTeamSelection(host, api, publish = false) {
     if (reviewed) output.textContent = 'Review recorded for this draft.';
   }
   const managed = managedMode();
+  if (!publish && api.data.hostMode === 'read-only') host.append(coreDraftPreview(api, current, problems));
   if (!publish || !managed) buttons.append(save);
   buttons.append(action('Export selection', () => downloadJson('workbench-team-selection.json', current)));
   host.append(section(publish ? managed ? 'Organization selection draft' : 'Local organization selection' : 'Review the organization selection', info,
@@ -197,6 +234,17 @@ export function showEnterprisePolicy(host, api) {
       ['Catalog items', String(published.selection.items.length)],
     ]));
     if (publisher?.note) output.append(hint(publisher.note));
+    if (published.source) {
+      const names = new Map(fullData.items.map(item => [item.id, item.title ?? item.itemId]));
+      for (const [label, ids] of [['Eligible Catalog choices', published.selection.items],
+        ['Choices excluded by policy', published.selection.excludedItems ?? []]]) {
+        const details = node('details');
+        const list = node('ul');
+        for (const id of ids) list.append(node('li', names.get(id) ?? id.split('/').at(-1)));
+        details.append(node('summary', label + ' (' + ids.length + ')'), list);
+        output.append(details);
+      }
+    }
     for (const file of published.selection.files) {
       const details = node('details');
       details.append(node('summary', file.name), node('pre', file.text),

@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
+import { pinnedInputsUnavailable, readVersionInputs } from '../../src/approved/version-inputs.js';
 
 const schema = 'urn:aihq:core:organization:0.1.0';
 const selectionFormat = 'aih-workbench-team-selection/1';
 const selectionError = message => Object.assign(Error(message), {enterpriseStatus:422});
+const inputsUnavailable = message => Object.assign(Error(message), { policyState: 'inputs-unavailable' });
 // A Tool Setup recipe's plan also configures its companion MCP item. Core judges that item
 // by the recipe's entries inside the recipe's plan, so an unselected companion is prohibited
 // like any other item. Policies published earlier carry a separate companion entry; members
@@ -51,12 +53,13 @@ export function validPersonalFile(file) {
 // `core` can supply the public Core contracts and harness modules; the default loads them from the consumer.
 export function createEnterprisePolicy({ consumer, published, summary, catalog, core }) {
   const items = new Map(published.items.map(item => [item.id, item]));
-  const versions = Object.fromEntries((summary?.packages ?? []).filter(pkg => ['core','catalog','scan'].includes(pkg.name))
-    .map(pkg => [pkg.name, pkg.version]));
+  const packages = Object.fromEntries((summary?.packages ?? []).filter(pkg => ['core','catalog','scan'].includes(pkg.name))
+    .map(pkg => [pkg.name, pkg]));
+  const versions = Object.fromEntries(Object.entries(packages).map(([name, pkg]) => [name, pkg.version]));
   let loaded;
   const modules = core ?? (() => Promise.all([
-    loadPublic(consumer, '@aihq/core', './contracts'),
-    loadPublic(consumer, '@aihq/core', './harness'),
+    loadPublic(consumer, '@aihq/core', './contracts', versions.core),
+    loadPublic(consumer, '@aihq/core', './harness', versions.core),
   ]).then(([{api:contracts}, {api:harness}]) => ({contracts, harness})));
   const load = () => loaded ??= modules().then(async ({contracts, harness}) => {
     const change = await contracts.deriveChangeIdentity({ change: personalFileChange });
@@ -93,6 +96,11 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     const source = await catalog();
     if (!source) throw selectionError('The prepared Catalog data is unavailable.');
     const inventory = source.catalog;
+    let versionInputs;
+    try { versionInputs = readVersionInputs(selection.versionInputs ?? {}); }
+    catch (error) { throw selectionError(error.message); }
+    const mismatches = pinnedInputsUnavailable(versionInputs, { packages, catalogPin: inventory.data });
+    if (mismatches.length) throw selectionError('Unavailable inputs: ' + mismatches.join(', ') + '. Choose the exact saved host inputs.');
     const clientIds = [...new Set(inventory.clients.map(({id}) => selectedClientTarget(harness, id)).filter(tool => tool?.surface === 'cli').map(tool => tool.id))];
     const cli = selection.clients.map(id => selectedClientTarget(harness, id));
     if (cli.some(tool => tool?.surface !== 'cli' || !clientIds.includes(tool.id)) || new Set(cli.map(tool => tool.id)).size !== cli.length) {
@@ -143,17 +151,37 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     validate(contracts, content);
     return {content, companions, selection: {format:selectionFormat, organization:selection.organization.trim(),
       source:selection.source.trim(), clients:selection.clients, items:selection.items, versions, files:selection.files,
-      allowPersonal:selection.allowPersonal === true}};
+      ...(Object.keys(versionInputs).length && { versionInputs }), allowPersonal:selection.allowPersonal === true}};
+  }
+
+  async function reviewPolicy(selection) {
+    const draft = await buildPolicy(selection);
+    const { contracts, harness } = await load();
+    const source = await catalog();
+    const itemsToPlan = draft.selection.items.map(id => items.get(id));
+    const admission = await Promise.all(draft.selection.clients.map(async client => {
+      if (!itemsToPlan.length) return { client, status: 'unavailable', reason: 'The draft selects supporting files only.' };
+      const { requestParts, response } = source.prepareSelection(itemsToPlan, client);
+      if (!requestParts) return { client, status: 'unavailable', reason: response.plan.reason ?? 'Catalog could not produce a complete plan.',
+        problems: response.plan.problems ?? [] };
+      const target = { project: null, client: selectedClientTarget(harness, client) };
+      return { client, ...await contracts.previewAdmission({ organization: draft.content,
+        request: { ...requestParts, schema: 'urn:aihq:core:plan-request:0.1.0', mode: 'enterprise', scope: 'project', target } }) };
+    }));
+    return { status: 'preview', ...draft, admission };
   }
 
   async function openPolicy(content) {
-    const { contracts, harness, personalIdentity } = await load();
+    const { contracts, harness, personalIdentity } = await load().catch(() => {
+      throw inputsUnavailable('The installed Core policy interfaces are unavailable.');
+    });
     const document = validate(contracts, content);
     const source = await catalog();
+    if (!source) throw inputsUnavailable('The prepared Catalog data is unavailable.');
     const data = source?.catalog.data;
     const catalogPin = document.sources?.published?.find(pin =>
       pin.repository === data?.repository && pin.commit === data?.commit);
-    if (!catalogPin) throw Error('The managed policy does not pin this prepared Catalog revision.');
+    if (!catalogPin) throw inputsUnavailable('The prepared Catalog revision differs from the managed policy pin.');
 
     const permits = document.entries.filter(entry => ['permitted','required','recommended'].includes(entry.obligation) &&
       (!entry.scopes || entry.scopes.includes('project')) && !entry.repositories);
@@ -162,7 +190,11 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     const canUse = (entry, target) => !entry.clients || entry.clients.includes(target.id);
     const accepted = async request => {
       const result = await contracts.previewAdmission({organization:document, request});
-      return result.status === 'ok' && result.value.admitted;
+      if (result.status !== 'ok') {
+        const path = result.problems?.[0]?.path;
+        throw inputsUnavailable('Core could not preview the prepared policy inputs.' + (path ? ' Rejected field: ' + path : ''));
+      }
+      return result.value.admitted;
     };
     const requestFor = (name, target) => ({
       schema:'urn:aihq:core:' + name + '-request:0.1.0',mode:'enterprise',scope:'project',target:{project:null,client:target},
@@ -178,13 +210,19 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     }));
     const companionEntry = entry => entry.id.startsWith(companionPrefix) &&
       configured.has(contentKey(entry.content?.framework, entry.content?.item));
-    const itemClients = new Map();
+    const itemClients = new Map(), excludedItems = [];
     for (const item of published.items) {
       const framework = source.catalog.frameworks.find(framework => framework.sha256 === item.framework);
       if (!framework) continue;
-      const matching = permits.filter(entry => !companionEntry(entry) && entry.content?.item === item.itemId && entry.content.framework === framework.id &&
-        !entry.content.recipe && (!entry.content.kind || entry.content.kind === item.kind));
-      if (!matching.length) continue;
+      const matches = entry => entry.content && (!entry.content.item || entry.content.item === item.itemId) &&
+        (!entry.content.framework || entry.content.framework === framework.id) &&
+        !entry.content.recipe && (!entry.content.kind || entry.content.kind === item.kind);
+      const matching = permits.filter(entry => !companionEntry(entry) && matches(entry));
+      if (!matching.length) {
+        if (document.entries.some(entry => entry.obligation === 'prohibited' && matches(entry) &&
+            (!entry.scopes || entry.scopes.includes('project')) && !entry.repositories)) excludedItems.push(item.id);
+        continue;
+      }
       // A Tool Setup recipe is planned for this host's platform first, then for each other
       // platform Catalog qualifies it on, so members receive it whatever their host's platform.
       // A recipe without a qualified platform is not offered. Core admits each plan.
@@ -237,8 +275,8 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     }
     const clients = [...new Set([...itemClients.values()].flat().concat(personalClients, files.flatMap(file => file.clients)))];
     return { format:selectionFormat, organization:document.id, catalogPin, items:[...itemClients.keys()],
-      clients, itemClients:Object.fromEntries(itemClients), personalClients, files, allowPersonal:personalClients.length > 0 };
+      clients, itemClients:Object.fromEntries(itemClients), excludedItems, personalClients, files, allowPersonal:personalClients.length > 0 };
   }
 
-  return { buildPolicy, openPolicy };
+  return { buildPolicy, openPolicy, reviewPolicy };
 }

@@ -22,6 +22,8 @@ const blobOf = bytes => createHash('sha1').update('blob ' + bytes.length + '\0')
 const checked = (condition, message, status = 409) => {
   if (!condition) throw Object.assign(new Error(message), { enterpriseStatus: status });
 };
+const policyError = (message, status, policyState, policySource) =>
+  Object.assign(Error(message), { enterpriseStatus: status, policyState, policySource });
 
 function hostConfig(env) {
   return {
@@ -200,20 +202,36 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
     checked(exactKeys(input, ['content']) && typeof input.content === 'string' && Buffer.byteLength(input.content) <= MAX_FILE,
       'Supply an organization policy JSON file smaller than 1 MB.', 400);
     try { return { status: 'preview', selection: await policy.openPolicy(JSON.parse(input.content)) }; }
-    catch { checked(false, 'This Workbench could not validate the policy against the prepared Catalog.', 422); }
+    catch (error) {
+      if (error.policyState === 'inputs-unavailable') throw policyError(error.message, 503, error.policyState);
+      throw policyError('Core could not validate this organization policy file.', 422, 'invalid');
+    }
+  }
+  async function reviewPolicy(input) {
+    checked(typeof policy?.reviewPolicy === 'function', 'This Workbench host cannot review an organization draft.', 503);
+    checked(exactKeys(input, ['selection']), 'Supply only the organization policy selection.', 400);
+    return policy.reviewPolicy(input.selection);
   }
   async function readPolicy() {
     configured();
     checked(policy, 'This Workbench host cannot open a published organization policy.', 503);
     const [commitSha] = await Promise.all([ref(destination.baseBranch), repositoryMetadata()]);
     const path = destination.policyPath;
-    const { bytes, blobSha } = await readFileAt(commitSha, path);
-    const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-    let selection;
-    try { selection = await policy.openPolicy(JSON.parse(content)); } catch {
-      checked(false, 'The configured branch contains a policy this Workbench could not validate.', 422);
+    const location = { repository: destination.repository, baseBranch: destination.baseBranch, path, commitSha };
+    const entry = await entryAt((await gitCommit(commitSha)).tree.sha, path);
+    if (!entry) throw policyError('The configured revision has no organization policy at this path.', 404, 'missing', location);
+    if (!plainFile(entry)) throw policyError('The configured policy path must be an ordinary committed file.', 404, 'invalid', location);
+    const source = sourceOf(commitSha, path, entry.sha);
+    const bytes = await readBlob(entry.sha);
+    let content, selection;
+    try {
+      content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+      selection = await policy.openPolicy(JSON.parse(content));
+    } catch (error) {
+      if (error.policyState === 'inputs-unavailable') throw policyError(error.message, 503, error.policyState, source);
+      throw policyError('Core could not validate the organization policy at the configured revision.', 422, 'invalid', source);
     }
-    return { status: 'ready', content, text: content, selection, source: sourceOf(commitSha, path, blobSha) };
+    return { status: 'ready', content, text: content, selection, source };
   }
   // The publisher is the account that merged a pull request containing the active
   // policy commit into the configured base. A commit author alone is unverified.
@@ -510,7 +528,7 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
       return { status, content, selection, source, publisher: await publisherOf(source.commitSha, source.path) };
     }]], ['profiles', ['GET', readProfiles]],
     ['preview', ['POST', preview]], ['propose', ['POST', propose]], ['status', ['POST', statusOf]],
-    ['inspect', ['POST', inspectPolicy]], ['recovery', ['GET', readRecoveries]],
+    ['inspect', ['POST', inspectPolicy]], ['draft', ['POST', reviewPolicy]], ['recovery', ['GET', readRecoveries]],
   ]);
   async function handle(request, response, pathname) {
     if (!pathname.startsWith(PREFIX)) return false;
@@ -530,8 +548,9 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
       const result = await run(method === 'POST' ? await requestBody(request) : undefined);
       send(response, 200, result);
     } catch (error) {
-      send(response, error?.enterpriseStatus ?? 502, { status: 'unavailable',
+      send(response, error?.enterpriseStatus ?? 502, { status: error?.policyState ?? 'unavailable',
         error: error?.enterpriseStatus ? error.message : 'GitHub handoff could not be verified. Check the signed-in CLI account and repository access.',
+        ...(error?.policySource ? { source: error.policySource } : {}),
         ...(error?.recovery ? { recovery: error.recovery } : {}) });
     }
     return true;

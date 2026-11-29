@@ -4,20 +4,23 @@ import { companionNotice } from './organization.js';
 
 const endpoint = '/api/enterprise/github/';
 let configuration = {status:'loading'};
-let policy, difference, message = '', pending;
+let policy, difference, readStatus, message = '', pending;
 const restored = new URLSearchParams(location.search);
 let handoff = restored.has('policy-repo') ? {
   repository:restored.get('policy-repo'), branch:restored.get('policy-branch'), path:restored.get('policy-path'), commit:restored.get('policy-commit'),
 } : null;
 
-async function request(route, body) {
+async function request(route, body, signal) {
   const options = body === undefined ? {cache:'no-store'} :
     {method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
-  const response = await fetch(endpoint + route, options);
+  const response = await fetch(endpoint + route, { ...options, signal });
   const data = await response.json();
-  if (!response.ok) throw Error(data.reason || data.error || 'The organization repository could not be read.');
+  if (!response.ok) throw Object.assign(Error(data.reason || data.error || 'The organization repository could not be read.'),
+    { policyState: data.status, policySource: data.source });
   return data;
 }
+
+export const previewPolicyDraft = (selection, signal) => request('draft', { selection }, signal);
 
 function sameDestination(dest) {
   return !handoff || (dest?.repository.toLowerCase() === handoff.repository?.toLowerCase() &&
@@ -47,6 +50,7 @@ export function refreshPolicy() {
       const historyKey='aih-member-policy-seen:'+JSON.stringify(configuration.destination);
       const old=policy || readStored(historyKey,null);
       policy = {selection:result.selection,revision:result.source.commitSha,source:result.source,publisher:result.publisher,origin:'Administrator-configured GitHub branch'};
+      readStatus = { status:'ready', source:result.source };
       store(historyKey,{revision:policy.revision,selection:{items:policy.selection.items,clients:policy.selection.clients}});
       if (old && Array.isArray(old.selection?.items) && Array.isArray(old.selection.clients) && old.revision !== policy.revision) {
         const before = new Set(old.selection.items), after = new Set(policy.selection.items);
@@ -54,7 +58,12 @@ export function refreshPolicy() {
           previousClients:old.selection.clients.join(', '), currentClients:policy.selection.clients.join(', ')};
       }
       message = handoff && handoff.commit !== policy.revision ? 'The configured branch currently points to a different commit than this handoff. Review the current policy.' : '';
-    } catch (error) {policy = undefined;difference = undefined;message = error.message;}
+    } catch (error) {
+      policy = undefined;
+      difference = undefined;
+      readStatus = { status:error.policyState ?? 'unavailable', source:error.policySource };
+      message = error.message;
+    }
     finally {pending = undefined;}
   })();
   return pending;
@@ -76,12 +85,18 @@ export function managedNotice(host, api) {
   } else if (configuration.status !== 'ready') notice.append(hint(configuration.error || 'Waiting for a trusted organization source.'),
     action('Retry connection',async event=>{event.currentTarget.disabled=true;await loadConfiguration();await refreshPolicy();api.refresh();}));
   else {
+    const statusText = {
+      ready:'Active policy read', missing:'Policy file missing', invalid:'Invalid policy file',
+      'inputs-unavailable':'Policy inputs unavailable', unavailable:'Policy source unavailable',
+    };
+    if (readStatus) notice.append(facts([['Policy status', statusText[readStatus.status]],
+      ['Branch commit read', readStatus.source?.commitSha], ['Policy file blob', readStatus.source?.blobSha]]));
     if (message) notice.append(hint(message));
     if (difference) notice.append(facts([['Previous revision',difference.before],['Added selections',difference.added.join(', ') || 'None'],
       ['Removed selections',difference.removed.join(', ') || 'None'],['Previous clients',difference.previousClients],['Current clients',difference.currentClients]]));
     notice.append(action('Check for a newer revision',async event=>{
       event.currentTarget.disabled=true;
-      await refreshPolicy();api.refresh();
+      await refreshPolicy();api.refresh();api.status(message || 'Current organization revision checked.');
     }));
   }
   if (policy) {
@@ -107,6 +122,7 @@ export function managedNotice(host, api) {
     if(ref?.format!=='aih-member-handoff/1' || ![ref.repository,ref.branch,ref.path,ref.commit].every(value=>typeof value==='string')) throw Error('Choose a Workbench member handoff.');
     handoff=ref;
     policy=undefined;
+    readStatus=undefined;
     difference=undefined;
     await refreshPolicy();
     api.refresh();
