@@ -10,10 +10,11 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   if (!published.ok) throw new Error(`Catalog interface could not load: ${published.error}`);
   if (published.state === 'legacy') return null;
   const items = new Map(published.items.map(item => [item.id, item]));
-  const toolConsumer = process.env.AIH_APPROVED_TOOL_CONSUMER ?? consumerDir;
+  const toolConsumer = process.env.AIH_APPROVED_CATALOG_INPUTS ?? process.env.AIH_APPROVED_TOOL_CONSUMER ?? consumerDir;
+  const versions = Object.fromEntries((summary?.packages ?? []).map(pkg => [pkg.name, pkg.version]));
   let planner, assessmentCheck;
   const catalogPlanner = () => planner ??= isAbsolute(toolConsumer)
-    ? createLocalCatalog(consumerDir, undefined, toolConsumer).catch(() => null) : Promise.resolve(null);
+    ? createLocalCatalog(consumerDir, undefined, toolConsumer, versions).catch(() => null) : Promise.resolve(null);
   const personal = createApprovedPersonal({ consumer: consumerDir, catalog: catalogPlanner,
     sourceConsumer: toolConsumer, project: process.env.AIH_CONSUMER_PROJECT });
   const enterprise = createEnterpriseExecution({ consumer:consumerDir, catalog:catalogPlanner,
@@ -34,7 +35,8 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
       const enterpriseImpact = pathname === '/api/approved-enterprise-impact';
       const enterprisePath = ['/api/approved-enterprise', '/api/approved-enterprise-prepare', '/api/approved-enterprise-apply'].includes(pathname);
       if (pathname !== '/api/repository-scan' && pathname !== '/api/approved-evidence' && pathname !== '/api/approved-assessments' &&
-        pathname !== '/api/approved-tool-plan' && !importing && !evidenceAction && !personalPath && !enterprisePath && !enterpriseImpact && !pathname.startsWith('/api/authoring-')) return false;
+        pathname !== '/api/approved-tool-plan' && pathname !== '/api/approved-catalog-plan' &&
+        !importing && !evidenceAction && !personalPath && !enterprisePath && !enterpriseImpact && !pathname.startsWith('/api/authoring-')) return false;
       const host = request.headers.host;
       if (![`127.0.0.1:${request.socket.localPort}`, `localhost:${request.socket.localPort}`].includes(host) ||
         request.headers['sec-fetch-site'] === 'cross-site' ||
@@ -132,6 +134,27 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
       }
       if (request.method === 'GET' && pathname === '/api/authoring-catalog') {
         reply(response, 200, catalog);
+      } else if (request.method === 'GET' && pathname === '/api/approved-catalog-plan') {
+        const params = new URL(request.url, `http://${host}`).searchParams;
+        const ids = params.getAll('item');
+        const selected = ids.map(id => items.get(id));
+        if (!ids.length || ids.length > 64 || new Set(ids).size !== ids.length || selected.some(item => !item)) {
+          reply(response, 400, { status: 'unavailable', reason: 'Choose exact items from the current Catalog.' });
+          return true;
+        }
+        const source = await catalogPlanner();
+        if (!source) {
+          reply(response, 409, { status: 'unavailable', reason: 'A prepared consumer with pinned Catalog inputs is required.' });
+          return true;
+        }
+        try {
+          const { response: result } = source.prepareSelection(selected, params.get('client'));
+          const { repository, commit } = source.catalog.data;
+          reply(response, 200, { status: result.plan.status, source: { repository, commit }, ...result });
+        } catch (error) {
+          const invalid = error.code === 'CATALOG_INPUT_INVALID';
+          reply(response, invalid ? 400 : 500, { status: 'unavailable', reason: invalid ? error.message : 'Catalog could not preview this setup.' });
+        }
       } else if (request.method === 'GET' && pathname === '/api/approved-tool-plan') {
         const params = new URL(request.url, `http://${host}`).searchParams;
         const ids = params.getAll('item');

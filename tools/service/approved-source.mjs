@@ -6,6 +6,7 @@ import * as catalog from '@aihq/catalog/reader';
 import * as scan from '@aihq/scan/read';
 import { stable } from '../consumer/primitives.mjs';
 import { assessmentRows } from './assessment-rows.mjs';
+import { readCatalogSnapshot } from './catalog-snapshot.mjs';
 
 async function readBounded(path, limit) {
   const file = await open(path, 'r');
@@ -66,8 +67,20 @@ export async function approvedCatalog() {
     catch { problems.push(`Configured Catalog source ${index + 1} could not be read.`); continue; }
     record(bytes);
   }
+  const inputRoot = process.env.AIH_APPROVED_CATALOG_INPUTS;
+  let catalogPin;
+  if (inputRoot) {
+    try {
+      if (!isAbsolute(inputRoot)) throw new Error('Configure an absolute Catalog inputs directory.');
+      const snapshot = await readCatalogSnapshot(inputRoot, catalog.readContent);
+      catalogPin = { repository: snapshot.data.repository, commit: snapshot.data.commit };
+      for (const { bytes } of snapshot.records) record(bytes);
+    } catch (error) {
+      problems.push(error.code === 'CATALOG_INPUT_INVALID' ? error.message : 'The prepared Catalog data could not be read.');
+    }
+  }
   record(Buffer.from(JSON.stringify(catalog.aihContent.content)), true);
-  return { state: 'read-only', frameworks: [...frameworks.values()], items, problems };
+  return { state: 'read-only', frameworks: [...frameworks.values()], items, problems, catalogPin };
 }
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
