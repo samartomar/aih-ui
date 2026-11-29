@@ -130,7 +130,24 @@ async function savedRevisions(scanKey) {
   } catch { return []; }
 }
 
-export async function approvedEvidence({ scanKey, revision, original, action }) {
+async function releaseBaseline(itemId, scanKey, current, revisions) {
+  const path = process.env.AIH_APPROVED_SCAN_BASELINES;
+  if (!isAbsolute(path ?? '')) return { status: 'not-supplied' };
+  try {
+    const pins = JSON.parse(await readBounded(path, 2 * 1024 * 1024));
+    const pin = Object.hasOwn(pins, itemId) ? pins[itemId] : null;
+    if (!pin) return { status: 'not-supplied' };
+    if (pin.scanKey !== scanKey || !Number.isSafeInteger(pin.revision) || pin.revision < 1 || !/^[a-f0-9]{64}$/.test(pin.sha256)) {
+      return { status: 'invalid', reason: 'The configured baseline does not bind the selected Catalog item.' };
+    }
+    const saved = revisions.find(entry => entry.revision === pin.revision);
+    const matching = saved?.sha256 === pin.sha256 || (current.revision === pin.revision && current.sha256 === pin.sha256);
+    return { revision: pin.revision, sha256: pin.sha256, status: matching ? 'available' : 'unavailable',
+      ...(matching ? {} : { reason: 'The configured baseline bytes could not be verified against the retained summary.' }) };
+  } catch { return { status: 'unavailable', reason: 'The configured baseline source could not be read.' }; }
+}
+
+export async function approvedEvidence({ itemId, scanKey, revision, original, action }) {
   if (revision != null && (!Number.isSafeInteger(revision) || revision < 1)) return { status: 'invalid', reason: 'Choose a valid Scan revision.' };
   const selected = await readSavedSummary(scanKey, revision);
   if (selected.status !== 'read') return selected;
@@ -158,12 +175,13 @@ export async function approvedEvidence({ scanKey, revision, original, action }) 
     verifySummary(selected), readFindings(selected), savedRevisions(scanKey),
   ]);
   const sha256 = hash(bytes);
+  const baseline = await releaseBaseline(itemId, scanKey, { revision: summary.revision, sha256 }, revisions);
   return {
     status: 'read', acquisition: 'supplied', authentication: verification.signer?.trusted === true ? 'verified' : 'not-verified', verification,
     applicability: { status: 'not-checked', reason: 'The summary key matches the selected Catalog key. Source bytes and modes were not checked.' },
     assessment: { summary, findings: findings.rows, findingsStatus: findings.status, findingProblems: findings.problems },
     liveAdvisoriesAvailable: summary.origin === 'published' && !!summary.dependencies?.length && typeof scan.checkAdvisories === 'function',
-    revision, revisions, sha256, originals: [{ file: 'summary.json', sha256 },
+    revision, revisions, baseline, sha256, originals: [{ file: 'summary.json', sha256 },
       ...(verification.bundleSha256 ? [{ file: 'summary.sigstore', sha256: verification.bundleSha256 }] : []), ...findings.originals],
   };
 }

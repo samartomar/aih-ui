@@ -166,7 +166,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
           const file = params.get('file');
           const revision = params.has('revision') ? Number(params.get('revision')) : undefined;
           const original = file ? { file, sha256: params.get('sha256'), fileSha256: params.get('fileSha256') } : undefined;
-          const result = await callServiceAsync(consumerDir, { op: 'approvedEvidence', scanKey: item.scanKey, revision, original });
+          const result = await callServiceAsync(consumerDir, { op: 'approvedEvidence', itemId: item.id, scanKey: item.scanKey, revision, original });
           if (file && result.status === 'read') {
             response.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store',
               'content-disposition': 'attachment', 'x-content-type-options': 'nosniff' }).end(Buffer.from(result.bytes, 'base64'));
