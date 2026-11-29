@@ -98,6 +98,35 @@ try {
       await page.getByText(new RegExp(`Catalog reader result.*${result}`, 'i')).waitFor();
     }
     console.log('Catalog filtered on a complete Claude plan, verified exact publisher text, and distinguished reader outcomes from disk and bytes.');
+    await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
+    const category = page.getByRole('combobox', { name: 'Category', exact: true });
+    await category.selectOption('domain-skills');
+    await page.getByRole('combobox', { name: 'Type', exact: true }).selectOption('skill');
+    const results = page.locator('.ix-catalog-list .ix-picker-row');
+    const selection = results.first().getByRole('checkbox');
+    await selection.check();
+    for (const index of [0, 1]) {
+      await results.nth(index).getByRole('button', { name: /^Pin for comparison:/ }).click();
+    }
+    const summary = page.getByText('Compare Catalog items (2)', { exact: true });
+    const open = () => summary.evaluate(element => element.parentElement.open);
+    assert.equal(await open(), false);
+    for (const keyboard of [false, true]) {
+      await summary.scrollIntoViewIfNeeded();
+      if (keyboard) await summary.focus();
+      const before = await page.evaluate(() => scrollY);
+      const activate = () => keyboard ? summary.press('Enter') : summary.click();
+      await activate();
+      assert.equal(await open(), true);
+      await activate();
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.equal(await open(), false);
+      assert.equal(await page.evaluate(() => scrollY), before);
+      assert.equal(await summary.evaluate(element => document.activeElement === element), true);
+      assert.equal(await selection.isChecked(), true);
+      assert.equal(await category.inputValue(), 'domain-skills');
+    }
+    console.log('Comparison returned to the same scroll, focus, filter and selection with a pointer and keyboard.');
   }
   if (fixture?.source) {
     await page.getByRole('link', { name: 'Catalog and your files', exact: true }).click();
