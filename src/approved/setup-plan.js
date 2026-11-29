@@ -24,7 +24,7 @@ export function planResult(client, result) {
     for (const operation of operations) {
       const label = { acquire: 'Prepare tool', write: 'Write file', merge: 'Update configuration',
         'tool-command': 'Set tool option', 'upstream-installer': 'Run upstream installer' }[operation.op] ?? operation.op;
-      const location = operation.path ?? operation.into;
+      const location = operation.path ?? operation.file ?? operation.into;
       const summary = node('summary', [label, operation.root, typeof location === 'string' ? location : operation.aiSetup ?? operation.item]
         .filter(Boolean).join(' · '));
       const details = node('details');
