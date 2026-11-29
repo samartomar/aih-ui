@@ -1,3 +1,4 @@
+import { permittedPublicGit, publicGitReason } from './public-git.mjs';
 import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -46,6 +47,7 @@ async function scanRequest({ folder, source, items, kinds, tools }, parent) {
       selected = { type: supplied.type, path: await localPath(supplied.path, parent, supplied.type === 'folder') };
       break;
     case 'git':
+      if (!permittedPublicGit(supplied.repo)) throw Error(publicGitReason);
       selected = { type: 'git', repo: supplied.repo,
         ...(supplied.ref ? { ref: supplied.ref } : {}), ...(supplied.path ? { path: supplied.path } : {}),
         ...(supplied.kind ? { kind: supplied.kind } : {}) };

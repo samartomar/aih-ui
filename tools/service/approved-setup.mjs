@@ -1,3 +1,4 @@
+import { permittedPublicGit, publicGitReason } from './public-git.mjs';
 import { createHash } from 'node:crypto';
 import { mkdtemp, open, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -323,11 +324,7 @@ async function acquireSource(request) {
   if (request.acquire !== true || !['git', 'npm'].includes(candidate.kind)) {
     return refused('Confirm the specific Git or npm acquisition first.');
   }
-  if (candidate.kind === 'git') {
-    let remote;
-    try { remote = new URL(candidate.repository); } catch { return refused('Use an HTTPS Git URL for remote acquisition.'); }
-    if (remote.protocol !== 'https:' || remote.username || remote.password) return refused('Use an HTTPS Git URL without credentials.');
-  }
+  if (candidate.kind === 'git' && !permittedPublicGit(candidate.repository)) return refused(publicGitReason);
   const registry = process.env.AIH_WORKBENCH_NPM_REGISTRY;
   const integrity = request.integrity;
   if (integrity !== undefined && !boundedText(integrity, 300)) return refused('Supply an npm SHA-512 integrity string.');
