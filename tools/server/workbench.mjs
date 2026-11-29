@@ -16,6 +16,7 @@ import { toolInspectionSummary, toolsSummary } from './tools-summary.mjs';
 
 // The ordinary preview and its regression share this composition boundary.
 export async function createWorkbench({ consumerDir, runDir, summary, settingsPath, coreState, frameworkFixtureInventories, enterpriseGithubOptions }) {
+  const project = process.env.AIH_CONSUMER_PROJECT;
   // The readiness journal is the friction input for what the person ran here. The readiness adapter is created first because the authoring host's journal provider closes over it
   // and reads it afresh on each improvements check; its child is forked lazily, on the first readiness request.
   const readiness = createReadinessAdapter(consumerDir);
@@ -23,12 +24,12 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
     recoveryDirectory: join(dirname(settingsPath ?? SETTINGS_PATH), 'enterprise-github-recovery'),
     ...enterpriseGithubOptions,
   });
-  const authoring = await createApprovedAdapter(consumerDir, { enterpriseGithub, summary }) ??
+  const authoring = await createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project }) ??
     await createAuthoringAdapter(consumerDir, { coreState, frameworkFixtureInventories, frictionEvidence: await journalFrictionEvidence(consumerDir, () => readiness.records()) });
   const batch = createBatchAdapter(consumerDir);
-  const report = createReportAdapter(consumerDir);
+  const report = createReportAdapter(consumerDir, { project });
   const profiles = createPortableProfiles();
-  const approvedSetup = createApprovedSetup(consumerDir);
+  const approvedSetup = createApprovedSetup(consumerDir, { project });
   // Started now and answered when done, so the page can show it loading; it never delays the server.
   const contractCheck = callServiceAsync(consumerDir, { op: 'contractCheck' }).then(contractCheckSummary);
   // Asked for when the page first loads and kept for this host's life: a restart reads Core again.

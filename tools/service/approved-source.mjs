@@ -50,7 +50,7 @@ export async function loadApprovedCatalog() {
       return;
     }
     const sha256 = createHash('sha256').update(bytes).digest('hex');
-    if (frameworks.has(sha256)) return;
+    if (frameworks.has(sha256)) return sha256;
     const framework = checked.content.framework;
     if (bundled && [...frameworks.values()].some(value => value.frameworkId === framework.id)) return;
     frameworks.set(sha256, { id: sha256, frameworkId: framework.id, sha256, name: framework.name,
@@ -63,6 +63,7 @@ export async function loadApprovedCatalog() {
         ...(item.requirements?.inputs ? { inputDefinitions: inputDefinitions(item) } : {}),
         ...(item.kind === 'ai-setup' && typeof item.aiSetup?.mcpItem === 'string' ? { mcpItem: item.aiSetup.mcpItem } : {}) });
     }
+    return sha256;
   }
   for (const [index, path] of paths.entries()) {
     let bytes;
@@ -72,18 +73,22 @@ export async function loadApprovedCatalog() {
   }
   const inputRoot = process.env.AIH_APPROVED_CATALOG_INPUTS;
   let catalogPin;
+  const pinnedDocuments = new Set();
   if (inputRoot) {
     try {
       if (!isAbsolute(inputRoot)) throw new Error('Configure an absolute Catalog inputs directory.');
       const snapshot = await readCatalogSnapshot(inputRoot, catalog.readContent);
       catalogPin = { repository: snapshot.data.repository, commit: snapshot.data.commit };
-      for (const { bytes } of snapshot.records) record(bytes);
+      for (const { bytes } of snapshot.records) {
+        const digest = record(bytes);
+        if (digest) pinnedDocuments.add(digest);
+      }
     } catch (error) {
       problems.push(error.code === 'CATALOG_INPUT_INVALID' ? error.message : 'The prepared Catalog data could not be read.');
     }
   }
   record(Buffer.from(JSON.stringify(catalog.aihContent.content)), true);
-  return { state: 'read-only', frameworks: [...frameworks.values()], items, problems, catalogPin, records };
+  return { state: 'read-only', frameworks: [...frameworks.values()], items, problems, catalogPin, records, pinnedDocuments };
 }
 
 export function inputDefinitions(item) {
@@ -94,7 +99,7 @@ export function inputDefinitions(item) {
 }
 
 export async function approvedCatalog() {
-  const { records, ...published } = await loadApprovedCatalog();
+  const { records, pinnedDocuments, ...published } = await loadApprovedCatalog();
   return published;
 }
 

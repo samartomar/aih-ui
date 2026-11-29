@@ -5,7 +5,7 @@ import { createEnterprisePolicy } from './enterprise-core-policy.mjs';
 import { createEnterpriseExecution } from './enterprise-core-execution.mjs';
 import { callServiceAsync } from './service-client.mjs';
 
-export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary } = {}) {
+export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT } = {}) {
   const published = await callServiceAsync(consumerDir, { op: 'approvedCatalog' });
   if (!published.ok) throw new Error(`Catalog interface could not load: ${published.error}`);
   if (published.state === 'legacy') return null;
@@ -16,9 +16,9 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   const catalogPlanner = () => planner ??= isAbsolute(toolConsumer)
     ? createLocalCatalog(consumerDir, undefined, toolConsumer, versions).catch(() => null) : Promise.resolve(null);
   const personal = createApprovedPersonal({ consumer: consumerDir, catalog: catalogPlanner,
-    sourceConsumer: toolConsumer, project: process.env.AIH_CONSUMER_PROJECT });
+    sourceConsumer: toolConsumer, project });
   const enterprise = createEnterpriseExecution({ consumer:consumerDir, catalog:catalogPlanner,
-    sourceConsumer:toolConsumer, project:process.env.AIH_CONSUMER_PROJECT,
+    sourceConsumer:toolConsumer, project,
     readPolicy:enterpriseGithub && (() => enterpriseGithub.readPolicy()) });
   enterpriseGithub?.setPolicyHandlers(createEnterprisePolicy({consumer:consumerDir, published, summary, catalog:catalogPlanner}));
   const catalog = { ...published, items: published.items.map(({ scanKey, ...item }) => item) };

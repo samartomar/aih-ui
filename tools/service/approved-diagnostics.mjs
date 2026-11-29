@@ -5,7 +5,7 @@ import * as contracts from '@aihq/core/contracts';
 import * as harness from '@aihq/core/harness';
 import * as runtime from '@aihq/core/harness/runtime';
 
-export async function approvedDiagnostics({ input }) {
+export async function approvedDiagnostics({ input, hostProject }) {
   switch (input?.action) {
     case 'definitions':
       return {
@@ -15,10 +15,9 @@ export async function approvedDiagnostics({ input }) {
           .map(({ id, definitionId, route, target, platform, projection }) => ({ id, definitionId, route, target, platform, projection })),
       };
     case 'project': {
-      const project = process.env.AIH_CONSUMER_PROJECT;
-      if (!isAbsolute(project ?? '')) return { status: 'unavailable', reason: 'No project folder is connected to this host.' };
+      if (!isAbsolute(hostProject ?? '')) return { status: 'unavailable', reason: 'No project folder is connected to this host.' };
       if (!runtime.detectProjectFacts) return { status: 'unavailable', reason: 'Core does not publish project detection.' };
-      const { facts, diagnostics, status } = await runtime.detectProjectFacts({ project });
+      const { facts, diagnostics, status } = await runtime.detectProjectFacts({ project: hostProject });
       return { status, facts, diagnostics };
     }
     case 'document':

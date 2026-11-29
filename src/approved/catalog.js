@@ -25,6 +25,8 @@ function itemDetails(checked, data) {
   const { item, sources, derived, fits } = checked;
   const children = [facts([
     ['Catalog document SHA-256', checked.digest],
+    ['Catalog data repository', checked.data?.repository],
+    ['Catalog data revision', checked.data?.commit],
     ['Content SHA-256', item.contentSha256],
     ['Behavior SHA-256', item.behaviourSha256],
     ['Source IDs', derived.sourceIds.join(', ')],

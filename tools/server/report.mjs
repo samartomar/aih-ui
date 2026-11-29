@@ -13,7 +13,7 @@ const ROUTES = new Set([ROUTE, CAPTURE, CLAIMS, DIAGNOSTICS]);
 const MODES = new Set(['report', 'demo']);
 const OVERAGE = 64 * 1024;
 
-export function createReportAdapter(consumerDir) {
+export function createReportAdapter(consumerDir, { project } = {}) {
   let renderer = null;
   const reply = (response, code, payload) => response.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
     .end(JSON.stringify(payload));
@@ -61,7 +61,7 @@ export function createReportAdapter(consumerDir) {
         catch { refuse(response, 400, 'INVALID_REQUEST', 'Choose a valid diagnostics request.'); return true; }
         try {
           const result = input?.action === 'help' ? await coreCommandHelp(consumerDir, input.command) :
-            await callServiceAsync(consumerDir, { op: 'approvedDiagnostics', input });
+            await callServiceAsync(consumerDir, { op: 'approvedDiagnostics', input, hostProject: project });
           reply(response, result.ok === false ? 502 : 200, result.ok === false ?
             { status: 'failed', reason: 'Core diagnostic operation unavailable.' } : result);
         } catch { refuse(response, 502, 'DIAGNOSTICS_UNAVAILABLE', 'Core could not run this diagnostic operation.'); }
