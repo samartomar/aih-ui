@@ -37,10 +37,10 @@ export function repositoryScan(host, api) {
   const settings = node('details');
   settings.append(node('summary', 'Scan source and coverage options'), field('Source type', source), extra);
   const kindGroup = node('fieldset');
-  kindGroup.append(node('legend', 'Content kinds Â· all when empty'),
+  kindGroup.append(node('legend', 'Content kinds · all when empty'),
     ...kinds.map(kind => checkbox(kind, false, checked => checked ? selectedKinds.add(kind) : selectedKinds.delete(kind))));
   const toolGroup = node('fieldset');
-  toolGroup.append(node('legend', 'Static analyzers Â· Scan defaults when empty'),
+  toolGroup.append(node('legend', 'Static analyzers · Scan defaults when empty'),
     ...tools.map(tool => checkbox(tool, false, checked => checked ? selectedTools.add(tool) : selectedTools.delete(tool))));
   settings.append(kindGroup, toolGroup);
   function updateSource() {
@@ -80,12 +80,12 @@ export function repositoryScan(host, api) {
   function show(report, imported) {
     results?.abort();
     results = new AbortController();
-    status.textContent = [report.results.length + ' items reported', report.status, report.reason].filter(Boolean).join(' Â· ');
+    status.textContent = [report.results.length + ' items reported', report.status, report.reason].filter(Boolean).join(' · ');
     output.replaceChildren(node('h3', 'Scan results'));
     if (imported === 'native') output.append(hint('Scan checked the saved summaries and matched the supplied SARIF. Publisher identity is unverified.'));
-    else if (imported) output.append(hint('Imported Workbench export Â· original Scan artifacts were not verified.'));
+    else if (imported) output.append(hint('Imported Workbench export · original Scan artifacts were not verified.'));
     else output.append(facts([['Mode', report.mode], ['Origin', report.origin],
-      ['Acquisition', report.acquisition ? report.acquisition.type + (report.acquisition.fetched ? ' Â· fetched' : ' Â· local input') : null]]));
+      ['Acquisition', report.acquisition ? report.acquisition.type + (report.acquisition.fetched ? ' · fetched' : ' · local input') : null]]));
     if (report.rollup) {
       const rollup = report.rollup;
       const counts = values => Object.entries(values ?? {}).map(([kind, count]) => kind + ' ' + count).join(', ') || 'None';
@@ -94,7 +94,7 @@ export function repositoryScan(host, api) {
     }
     for (const item of report.results) {
       const details = node('details');
-      details.append(node('summary', item.name + ' Â· ' + (item.label ?? item.status)));
+      details.append(node('summary', item.name + ' · ' + (item.label ?? item.status)));
       if (item.source) details.append(facts([['Source', item.source.repo ?? item.source.package ?? item.source.url], ['Requested ref', item.source.ref],
         ['Resolved commit', item.source.commit], ['Source path', item.source.item], ['Package version', item.source.version],
         ['Tarball SHA-256', item.source.tarballSha256], ['Content kind', item.kind]]));
@@ -115,7 +115,7 @@ export function repositoryScan(host, api) {
   const submit = action('Scan repository', async () => {
     submit.disabled = true;
     submit.dataset.running = 'true';
-    status.textContent = 'Scanning the selected sourceâ€¦';
+    status.textContent = 'Scanning the selected source…';
     try {
       const response = await fetch('/api/repository-scan', {
         method: 'POST',
@@ -154,7 +154,7 @@ export function repositoryScan(host, api) {
     submit.dataset.running = 'true';
     submit.disabled = true;
     native.disabled = true;
-    status.textContent = 'Checking saved Scan evidenceâ€¦';
+    status.textContent = 'Checking saved Scan evidence…';
     try {
       if (files.reduce((total, file) => total + file.size, 0) > 16 * 1024 * 1024) {
         throw new Error('Choose a Scan archive or files totaling no more than 16 MB.');
