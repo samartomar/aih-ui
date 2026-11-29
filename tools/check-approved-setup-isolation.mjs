@@ -16,7 +16,7 @@ const request = async (origin, endpoint, body) => {
   return response.json();
 };
 const parties = await Promise.all([admin, member].map(async origin => {
-  const configured = await request(origin, '/api/approved-personal');
+  const configured = await request(origin, '/api/approved-enterprise');
   assert.equal(configured.status, 'configured');
   const project = await realpath(configured.project);
   const rel = relative(root, project);

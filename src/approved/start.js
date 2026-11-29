@@ -254,10 +254,11 @@ loadWorkbench().then(result => {
   else render(false, true);
 });
 
-const openProject = fetch('/api/approved-personal', { cache: 'no-store' }).then(response => response.json()).then(value => {
-  if (value.status === 'configured' && typeof value.project === 'string') project = value.project;
-}).catch(() => {});
-Promise.all([openProject, loadConfiguration()]).finally(() => {
+const openProject = () => fetch(managedMode() ? '/api/approved-enterprise' : '/api/approved-personal', { cache: 'no-store' })
+  .then(response => response.json()).then(value => {
+    if (value.status === 'configured' && typeof value.project === 'string') project = value.project;
+  }).catch(() => {});
+loadConfiguration().then(openProject).finally(() => {
   workspaceReady = true;
   render(false, true);
   void refreshPolicy().finally(() => {
