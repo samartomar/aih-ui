@@ -115,8 +115,7 @@ export function findingDecisions(item, evidence, api) {
         throw new Error('A finding review note in the file is unreadable.');
       }
       if (api.signal.aborted) return;
-      const merged = new Map([...notes(key), ...value.records].map(record => [record.id, record]));
-      if (!store(key, [...merged.values()].slice(-200))) throw new Error('The browser could not store these notes.');
+      restoreFindingNotes(value.records, api.workspace);
       show();
       status.textContent = 'Opened review notes. Any note shown applies only to its recorded scope.';
     }, message => { if (!api.signal.aborted) status.textContent = message; }));
