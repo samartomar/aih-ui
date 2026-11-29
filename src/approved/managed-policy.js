@@ -21,6 +21,8 @@ async function request(route, body, signal) {
 }
 
 export const previewPolicyDraft = (selection, signal) => request('draft', { selection }, signal);
+export const inspectPolicyDraft = (content, signal) => request('inspect', { content }, signal);
+export const readManagedPolicy = signal => request('policy', undefined, signal);
 
 function sameDestination(dest) {
   return !handoff || (dest?.repository.toLowerCase() === handoff.repository?.toLowerCase() &&

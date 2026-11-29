@@ -6,6 +6,7 @@ import { readVersionInputs } from './version-inputs.js';
 import { renderCatalog, verifyCatalogDocument } from './catalog.js';
 import { savedCatalogChoices } from './catalog-choices.js';
 import { showEnterprisePolicy, reviewTeamSelection } from './organization.js';
+import { renderPolicyAuthoring } from './policy-authoring.js';
 import { renderToolSetup } from './tool-setup.js';
 import { checkedOwnSources, ownSources, ownSourceSummary } from './own-sources.js';
 import { guidedSetup } from './guided-setup.js';
@@ -130,7 +131,7 @@ function clients(api, onChange = () => {}) {
     if (!choices.childElementCount) choices.append(hint(api.data.gaps.clients ?? 'No tools match this filter.'));
     aliases.replaceChildren(new Option('Choose an alias', ''));
     for (const [alias, tool] of byAlias) {
-      if (!surface.value || tool.surface === surface.value) aliases.append(new Option(`${alias} Â· ${tool.label ?? tool.id}`, alias));
+      if (!surface.value || tool.surface === surface.value) aliases.append(new Option(`${alias} Ã‚Â· ${tool.label ?? tool.id}`, alias));
     }
     aliasField.hidden = aliases.options.length === 1;
   }
@@ -186,7 +187,7 @@ function targets(api) {
   }
   const panel = section('Choose CLI targets', clients(api, refresh));
   const scope = node('select');
-  scope.append(new Option('Project folder', 'project'), new Option('User Â· across projects', 'user'));
+  scope.append(new Option('Project folder', 'project'), new Option('User Ã‚Â· across projects', 'user'));
   scope.value = api.draft.scope;
   scope.addEventListener('change', () => {
     api.change('scope', scope.value);
@@ -211,7 +212,7 @@ function baseReview(api, client, select) {
       return;
     }
     check.disabled = true;
-    output.replaceChildren(hint('Checking members with the published Catalog tool profileâ€¦'));
+    output.replaceChildren(hint('Checking members with the published Catalog tool profileÃ¢â‚¬Â¦'));
     try {
       const result = await setupRequest('inspect-fit', { ids: candidates.map(item => item.id), client: client.id, scope: api.draft.scope }, api.signal);
       if (api.signal.aborted || began !== attempt || !output.isConnected) return;
@@ -231,7 +232,7 @@ function baseReview(api, client, select) {
       }));
       const missing = node('details');
       const list = node('ul');
-      for (const item of omitted) list.append(node('li', item.title + ' Â· ' + (result.fits[item.id]?.reason ?? 'Unavailable')));
+      for (const item of omitted) list.append(node('li', item.title + ' Ã‚Â· ' + (result.fits[item.id]?.reason ?? 'Unavailable')));
       missing.append(node('summary', omitted.length + ' unavailable members'), list);
       output.replaceChildren(hint(`${complete.length} of ${candidates.length} members have complete individual placement plans. Whole-framework routes require a published recipe.`),
         ...(complete.length ? [choices] : []), ...(omitted.length ? [missing] : []));
@@ -281,7 +282,7 @@ function plan(host, api) {
   const eligibleClients = data.clients.filter(client => draft.clients.includes(client.id));
   const details = section('Draft selections', facts([
     ['CLI targets', eligibleClients.map(client => client.name).join(', ') || 'None'],
-    ['Scope', draft.scope === 'user' ? 'User Â· across projects' : 'Project folder'],
+    ['Scope', draft.scope === 'user' ? 'User Ã‚Â· across projects' : 'Project folder'],
     ['Starting frameworks', eligibleClients.flatMap(client => {
       const saved = draft.bases[client.id];
       if (!saved) return [];
@@ -290,7 +291,7 @@ function plan(host, api) {
     ['Starting framework members', eligibleClients.flatMap(client => {
       const ids = draft.baseItems[client.id] ?? [];
       return ids.length ? [client.name + ': ' + ids.map(id => data.items.find(item => item.id === id)?.title ?? id + ' (unavailable)').join(', ')] : [];
-    }).join(' Â· ') || null],
+    }).join(' Ã‚Â· ') || null],
     ['Catalog items', selected.map(item => item.title).join(', ') || 'None'],
     ['Guides', draft.guides === 'included' ? 'Included in draft' : 'Omitted from draft'],
     ['Tool Setup platform', draft.toolPlatform],
@@ -326,12 +327,12 @@ function plan(host, api) {
   output.setAttribute('role', 'status');
   const preview = action('Check Catalog selection', async () => {
     preview.disabled = true;
-    output.replaceChildren(hint('Checking the Catalog selections with the authoring hostâ€¦'));
+    output.replaceChildren(hint('Checking the Catalog selections with the authoring hostÃ¢â‚¬Â¦'));
     try {
       output.replaceChildren();
       for (const client of eligibleClients) {
         const row = section(client.name);
-        row.append(hint('Checkingâ€¦'));
+        row.append(hint('CheckingÃ¢â‚¬Â¦'));
         output.append(row);
         const result = await data.previewPlan(selected, { tool: client.id, enterprise: role !== 'individual' });
         const diagnostics = [...(result.diagnostics ?? []), ...(result.value?.diagnostics ?? [])];
@@ -371,6 +372,7 @@ export function renderJourney(host, step, api) {
     host.append(section('Organization details',
       field('Organization name', input(draft.organization, value => change('organization', value))),
       section('CLI targets', clients(api))), ...guidedSetup(api));
+    host.append(renderPolicyAuthoring(api));
   } else if (step === 'versions') {
     renderVersionSets(host, api);
   } else if (step === 'clients') {
