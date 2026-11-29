@@ -3,9 +3,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createLocalCatalog } from '../workbench/local-catalog.mjs';
 
 const PIN = '7c525bd7d8b6e8a0c756d79f7e29f44ec38bff26', REPO = 'https://github.com/samartomar/aih-catalog';
@@ -17,10 +19,10 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const key = c => 'git-sha1:' + c.repeat(40);
 const SKILL = Buffer.from('# Demo\n');
 
-async function writePackage(consumer, name, exports, files) {
+async function writePackage(consumer, name, exports, files, version = '0.0.0-dev.1') {
   const root = join(consumer, 'node_modules', ...name.split('/'));
   await mkdir(root, { recursive: true });
-  await writeFile(join(root, 'package.json'), JSON.stringify({ name, version: '0.0.0-dev.1', type: 'module', exports }));
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name, version, type: 'module', exports }));
   for (const [file, text] of Object.entries(files)) await writeFile(join(root, file), text);
 }
 
@@ -59,12 +61,13 @@ const summary = (scanKey, revision, extra = {}) => ({ format: 'aih-scan-summary/
   tools: [{ tool: 'skillspector', version: '2.13.6', mode: 'static', result: 'pass', counts: {} }], sarif: [], ...extra });
 
 // items: [{ id, scanKey, revisions: [{ revision, trusted, summary? }], legacy? }]
-async function fixture(t, items, { cached = true, pin = PIN, indexPin = pin, toolPin = pin, recipeDigest = LEGACY_RECIPE } = {}) {
+async function fixture(t, items, { cached = true, pin = PIN, indexPin = pin, toolPin = pin, recipeDigest = LEGACY_RECIPE,
+  withEvidence = true, withToolSetup = true, scanVersion = '0.0.0-dev.1' } = {}) {
   const consumer = await mkdtemp(join(tmpdir(), 'aih-ui-revisions-'));
   t.after(() => rm(consumer, { recursive: true, force: true }));
   await writePackage(consumer, '@aihq/catalog', { './reader': './reader.js', './contracts': './contracts.js' },
     { 'reader.js': fakeReader(recipeDigest), 'contracts.js': "export const toolProfiles = { 'claude-code': '{}' };" });
-  await writePackage(consumer, '@aihq/scan', { './read': './read.js' }, { 'read.js': fakeScan });
+  await writePackage(consumer, '@aihq/scan', { './read': './read.js' }, { 'read.js': fakeScan }, scanVersion);
   const file = { sourceId: SOURCE.id, sourcePath: 'skills/demo/SKILL.md', sha256: sha(SKILL), executable: false, bytes: SKILL.length };
   const content = { framework: { id: 'demo', name: 'Demo' }, sources: [SOURCE],
     items: items.map(item => ({ id: item.id, kind: 'skill', name: item.id, description: '', scanKey: item.scanKey, files: [file] })) };
@@ -72,7 +75,7 @@ async function fixture(t, items, { cached = true, pin = PIN, indexPin = pin, too
   await mkdir(join(consumer, 'public', 'scan'), { recursive: true });
   await mkdir(join(consumer, 'public', 'workbench'), { recursive: true });
   await writeFile(join(consumer, 'public', 'catalog.json'), JSON.stringify({ data: { repository: REPO, commit: pin, files: [{ path: 'data/demo/content.json', sha256: sha(text) }] }, documents: [text] }));
-  await writeFile(join(consumer, 'public', 'workbench', 'tool-setup-data.json'), JSON.stringify({ source: { repository: REPO, commit: toolPin }, recipe: {}, qualifications: {} }));
+  if (withToolSetup) await writeFile(join(consumer, 'public', 'workbench', 'tool-setup-data.json'), JSON.stringify({ source: { repository: REPO, commit: toolPin }, recipe: {}, qualifications: {} }));
   const records = {}, summaries = {};
   const put = async (name, value) => {
     const bytes = Buffer.from(typeof value === 'string' ? value : JSON.stringify(value));
@@ -89,7 +92,7 @@ async function fixture(t, items, { cached = true, pin = PIN, indexPin = pin, too
     }
     records[item.scanKey] = item.legacy ? listed[0] : { revisions: listed };
   }
-  await writeFile(join(consumer, 'public', 'scan', 'index.json'), JSON.stringify({ catalogCommit: indexPin, release: 'fixture', records }));
+  if (withEvidence) await writeFile(join(consumer, 'public', 'scan', 'index.json'), JSON.stringify({ catalogCommit: indexPin, release: 'fixture', records }));
   let cache;
   if (cached) {
     cache = join(consumer, 'source-cache.json');
@@ -98,6 +101,57 @@ async function fixture(t, items, { cached = true, pin = PIN, indexPin = pin, too
   return { local: await createLocalCatalog(consumer, cache), summaries };
 }
 
+test('an ordinary selection uses its exact Catalog pin without a Scan index or Tool Setup inputs', async t => {
+  const pin = 'd'.repeat(40);
+  const itemId = 'demo.skill';
+  const { local } = await fixture(t, [{ id: itemId, scanKey: key('a'), revisions: [] }],
+    { pin, scanVersion: '0.1.0', withEvidence: false, withToolSetup: false });
+  const id = `${local.catalog.frameworks[0].sha256}/${itemId}`;
+  const selected = local.prepareSelection([{ id, itemId }], 'claude-code');
+  assert.equal(local.catalog.data.commit, pin);
+  assert.equal(selected.response.plan.status, 'ok');
+  assert.ok(selected.requestParts);
+  assert.equal((await local.evidence(itemId)).status, 'missing');
+  assert.throws(() => local.prepareSelection([{ id: `${'a'.repeat(64)}/${itemId}`, itemId }], 'claude-code'), /exact item/);
+});
+
+test('preparing host inputs uses the exact Git commit and source bytes without a Scan or recipe package', async t => {
+  const consumer = await mkdtemp(join(tmpdir(), 'aih-ui-pinned-inputs-'));
+  t.after(() => rm(consumer, { recursive: true, force: true }));
+  const pin = 'd'.repeat(40);
+  const itemId = 'demo.skill';
+  const source = { ...SOURCE, kind: 'git' };
+  const material = { path: 'skills/demo/SKILL.md', sha256: sha(SKILL) };
+  const text = JSON.stringify({ framework: { id: 'demo' }, sources: [source], items: [
+    { id: itemId, kind: 'skill', scanKey: key('a'), files: [{ sourceId: source.id, sourcePath: material.path, sha256: material.sha256 }] },
+  ] });
+  const catalogGit = { kind: 'git', repository: REPO, commit: pin, subpath: 'data' };
+  const node = [
+    'export function fetchSource({repository,ref,subpath}) {',
+    "const status = 'ok';",
+    'const bytes = (text) => new TextEncoder().encode(text);',
+    'if (repository === ' + JSON.stringify(REPO) + ' && ref === ' + JSON.stringify(pin) + ' && subpath === "data")',
+    'return {status,source:' + JSON.stringify(catalogGit) + ',files:[{path:"demo/content.json",sha256:' +
+      JSON.stringify(sha(text)) + ',bytes:bytes(' + JSON.stringify(text) + ')}]};',
+    'if (repository === ' + JSON.stringify(source.repository) + ' && ref === ' + JSON.stringify(source.commit) + ' && subpath === undefined)',
+    'return {status,source:' + JSON.stringify(source) + ',files:[{...' + JSON.stringify(material) + ',bytes:bytes(' +
+      JSON.stringify(SKILL.toString()) + ')}]};',
+    'throw new Error("Unexpected Git pin");',
+    '}',
+  ].join('\n');
+  await writePackage(consumer, '@aihq/catalog', { './reader': './reader.js', './node': './node.js', './contracts': './contracts.js' }, {
+    'reader.js': fakeReader(LEGACY_RECIPE), 'node.js': node, 'contracts.js': "export const toolProfiles = { 'claude-code': '{}' };",
+  });
+  const output = join(consumer, 'inputs');
+  const prepare = fileURLToPath(new URL('../workbench/prepare-inputs.mjs', import.meta.url));
+  execFileSync(process.execPath, [prepare, consumer, output, '--catalog-commit', pin, '--source-item', itemId]);
+  const local = await createLocalCatalog(consumer, join(output, 'source-cache.json'), output);
+  const exact = { id: sha(text) + '/' + itemId, itemId };
+  assert.equal(local.catalog.data.commit, pin);
+  assert.equal(local.prepareSelection([exact], 'claude-code').response.plan.status, 'ok');
+  assert.equal((await local.evidence(itemId)).status, 'missing');
+});
+
 test('a legacy one-record index stays ready', async t => {
   const { local } = await fixture(t, [{ id: 'demo.legacy', scanKey: key('a'), legacy: true, revisions: [{ revision: 1, trusted: true }] }]);
   const read = await local.evidence('demo.legacy');
@@ -105,16 +159,22 @@ test('a legacy one-record index stays ready', async t => {
   assert.equal(read.summary.revision, 1);
 });
 
-test('only the matching Catalog, Scan index, and Tool Setup recipe are accepted', async t => {
+test('a mismatched optional input is refused by its own capability', async t => {
   const items = [{ id: 'demo.current', scanKey: key('a'), revisions: [{ revision: 1, trusted: true }] }];
   const current = { pin: CURRENT_PIN, recipeDigest: CURRENT_RECIPE };
   const { local } = await fixture(t, items, current);
   assert.equal((await local.evidence('demo.current')).status, 'ready');
-  const inputError = message => error => error.status === 400 && error.code === 'CATALOG_INPUT_INVALID' && error.message.includes(message);
-  await assert.rejects(fixture(t, items, { ...current, indexPin: PIN }), inputError('Catalog and Scan index'));
-  await assert.rejects(fixture(t, items, { ...current, toolPin: PIN }), inputError('Tool setup data'));
-  await assert.rejects(fixture(t, items, { ...current, recipeDigest: LEGACY_RECIPE }), inputError('pinned combination'));
-  await assert.rejects(fixture(t, items, { recipeDigest: CURRENT_RECIPE }), inputError('pinned combination'));
+  const staleScan = (await fixture(t, items, { ...current, indexPin: PIN })).local;
+  assert.equal(staleScan.plan(['demo.current'], 'claude-code').plan.status, 'ok');
+  const assessment = await staleScan.evidence('demo.current');
+  assert.equal(assessment.status, 'unavailable');
+  assert.match(assessment.reason, /differs from the pinned Catalog revision/);
+  for (const options of [{ ...current, toolPin: PIN }, { ...current, recipeDigest: LEGACY_RECIPE },
+    { recipeDigest: CURRENT_RECIPE }]) {
+    const staleSetup = (await fixture(t, items, options)).local;
+    assert.equal((await staleSetup.evidence('demo.current')).status, 'ready');
+    assert.equal(staleSetup.catalog.toolCombination, undefined);
+  }
 });
 
 test('a chosen revision is returned beside the newest trusted default', async t => {

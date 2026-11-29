@@ -44,7 +44,13 @@ The merged Core document carries the organization ID and Catalog source pin. Pac
 
 Set `AIH_WORKBENCH_PROFILES` to an absolute JSON file containing portable Profiles to offer them through the host's read-only Profile library. Individuals can also share Profiles in this browser or export them.
 
-For an Individual User project installation, configure `AIH_CONSUMER_PROJECT` with the intended local folder and supply the prepared Catalog consumer with its verified source cache. The user confirms the target, reviews the Core plan, and approves the exact reviewed changes. The result includes the subsequent Core file check. The host can run a disposable acceptance check with `node tools/check-approved-personal.mjs <prepared-consumer>`.
+For a project installation, configure `AIH_CONSUMER_PROJECT` with the intended local folder. Prepare the Catalog data with the same installed Catalog package the host will use, an exact Git commit and the source item to cache.
+
+```sh
+node tools/workbench/prepare-inputs.mjs /path/to/installed-consumer /path/to/new-inputs --catalog-commit <40-character-commit> --source-item <catalog-item-id>
+```
+
+Set `AIH_APPROVED_CATALOG_INPUTS` to the absolute output directory and run `npm run preview` with the selected Core, Catalog and Scan tarballs. This setting supplies the browsable inventory and the exact inputs for planning. The cache covers the source revision of the named item. A plan requiring another source or changed bytes remains unavailable until prepared material is supplied. Pass `--tool-setup` to include Catalog's published recipe and qualification files. Ordinary plans can be prepared without Tool Setup or Scan assessment files. The user confirms the target, reviews the Core plan, and approves the exact reviewed changes. The result includes the subsequent Core file check. The host can run a disposable acceptance check with `node tools/check-approved-personal.mjs <prepared-consumer>`.
 
 ## What this repo owns
 

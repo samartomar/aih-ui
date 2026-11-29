@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { join, resolve, relative } from 'node:path';
 import { createHash } from 'node:crypto';
+import { catalogInputError as invalid, readCatalogSnapshot } from '../service/catalog-snapshot.mjs';
 import { loadPublic } from './local-packages.mjs';
 import { readProfile } from './profile-reader.mjs';
 import { indexedAssets, itemRoot, readRevisions, selectionNote } from './scan-revisions.mjs';
@@ -9,9 +10,36 @@ const platformCell = /^(windows|darwin|linux)-(x64|arm64)$/;
 const recipeDigests = new Map([
   ['7c525bd7d8b6e8a0c756d79f7e29f44ec38bff26', '7bdb820e826980a8ad94c4d847f42db0cca2bc0e065f38317811adc83da5848a'],
   ['a6495fc3d9a34dedc58f8e53e385a8661e209aed', '38cc0a0666a9ceabdfadf9439811e32357437df96917885470f3f3eb53519b96'],
+  ['cd794085a9ed45518c556dc78093e9f9cd4cad98', '7de177e653b0ea835446e5fa2bf03a3bd5280f8e4c23e62039b831f6dd549da8'],
 ]);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const invalid = message => Object.assign(Error(message), { code: 'CATALOG_INPUT_INVALID', status: 400 });
+
+async function optionalInput(read, missing, unavailable) {
+  try { return { status: 'ready', value: await read() }; }
+  catch (error) {
+    if (error.code === 'ENOENT') return { status: 'missing', reason: missing };
+    return { status: 'unavailable', reason: error.code === 'CATALOG_INPUT_INVALID' ? error.message : unavailable };
+  }
+}
+
+async function readToolSetup(root, reader, data) {
+  const toolData = JSON.parse(await readFile(join(root, 'workbench', 'tool-setup-data.json'), 'utf8'));
+  if (toolData.source?.commit !== data.commit || toolData.source.repository !== data.repository) {
+    throw invalid('Tool setup data does not match the Catalog pin.');
+  }
+  const permittedDigest = recipeDigests.get(data.commit);
+  if (!permittedDigest) throw invalid('This Catalog pin has no supported Tool Setup combination.');
+  const metadata = { name: toolData.recipe.id, version: '1.0.0', description: 'Catalog tool combination', author: 'Workbench', license: 'Apache-2.0', keywords: [] };
+  const trio = reader.readRecipe(Buffer.from(JSON.stringify(metadata)), Buffer.from(JSON.stringify(toolData.recipe)));
+  if (trio.status !== 'ok' || trio.sha256 !== permittedDigest) throw invalid('The Catalog tool recipe differs from the pinned combination.');
+  const qualifications = Object.entries(toolData.qualifications).map(([digest, record]) => {
+    const read = reader.readQualification(Buffer.from(JSON.stringify(record, null, 2) + '\n'));
+    if (read.status !== 'ok' || read.sha256 !== digest) throw invalid('Invalid pinned tool qualification.');
+    return read.qualification;
+  });
+  const combination = { id: trio.recipe.id, members: trio.recipe.members.map(member => member.item), overrides: trio.recipe.aiSetup };
+  return { source: toolData.source, recipe: trio.recipe, qualifications, combination };
+}
 
 // Only attribute a title when the public SARIF drivers agree on it.
 function reportedRuleTitles(bytes) {
@@ -60,29 +88,18 @@ function findingSource(finding, selected, cache, texts, root) {
 }
 
 // This input root is chosen by the host at startup. Requests select known IDs only.
-export async function createLocalCatalog(consumer, sourceCache, inputConsumer = consumer) {
+export async function createLocalCatalog(consumer, sourceCache, inputConsumer = consumer, versions = {}) {
   const root = resolve(inputConsumer, 'public');
   const cache = sourceCache ? JSON.parse(await readFile(sourceCache, 'utf8')) : null;
-  const { api: reader } = await loadPublic(consumer, '@aihq/catalog', './reader');
-  const { api: contracts } = await loadPublic(consumer, '@aihq/catalog', './contracts');
-  const { api: scan } = await loadPublic(consumer, '@aihq/scan', './read');
-  const snapshot = JSON.parse(await readFile(join(root, 'catalog.json'), 'utf8'));
-  const index = JSON.parse(await readFile(join(root, 'scan', 'index.json'), 'utf8'));
+  const { api: reader } = await loadPublic(consumer, '@aihq/catalog', './reader', versions.catalog);
+  const { api: contracts } = await loadPublic(consumer, '@aihq/catalog', './contracts', versions.catalog);
+  const snapshot = await readCatalogSnapshot(inputConsumer, reader.readContent);
   const pin = snapshot.data?.commit;
-  if (!recipeDigests.has(pin) || snapshot.data?.repository !== 'https://github.com/samartomar/aih-catalog' || index.catalogCommit !== pin) throw invalid('Catalog and Scan index must match the pinned data commit');
-  // Pinned Catalog port-report/ai-setup.json and data/qualifications/*.json.
-  const toolData = JSON.parse(await readFile(join(root, 'workbench', 'tool-setup-data.json'), 'utf8'));
-  if (toolData.source.commit !== pin || toolData.source.repository !== snapshot.data.repository) throw invalid('Tool setup data does not match the Catalog pin');
-  const metadata = { name: toolData.recipe.id, version: '1.0.0', description: 'Catalog tool combination', author: 'Workbench', license: 'Apache-2.0', keywords: [] };
-  const trio = reader.readRecipe(Buffer.from(JSON.stringify(metadata)), Buffer.from(JSON.stringify(toolData.recipe)));
-  if (trio.status !== 'ok' || trio.sha256 !== recipeDigests.get(pin)) throw invalid('The Catalog tool recipe differs from the pinned combination');
-  const qualifications = Object.entries(toolData.qualifications).map(([digest, record]) => {
-    const read = reader.readQualification(Buffer.from(JSON.stringify(record, null, 2) + '\n'));
-    if (read.status !== 'ok' || read.sha256 !== digest) throw invalid('Invalid pinned tool qualification');
-    return read.qualification;
-  });
   const platform = (process.platform === 'win32' ? 'windows' : process.platform) + '-' + process.arch;
-  const toolCombination = { id: trio.recipe.id, members: trio.recipe.members.map(member => member.item), overrides: trio.recipe.aiSetup };
+  const toolState = await optionalInput(() => readToolSetup(root, reader, snapshot.data),
+    'No pinned Tool Setup inputs are configured.', 'The pinned Tool Setup inputs could not be read.');
+  const tools = toolState.value;
+  const qualifications = tools?.qualifications ?? [];
   const profiles = new Map();
   for (const [id, text] of Object.entries(contracts.toolProfiles)) {
     const read = reader.readToolProfile(Buffer.from(text));
@@ -95,29 +112,39 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
     const file = resolve(root, '.' + asset.url);
     if (relative(root, file).startsWith('..')) throw invalid('Evidence outside configured snapshot');
     const url = '/catalog-assets' + asset.url;
+    const existing = assets.get(url);
+    if (existing && (existing.sha256 !== asset.sha256 || existing.bytes !== asset.bytes)) {
+      throw invalid('Evidence assets disagree about their exact bytes.');
+    }
     assets.set(url, { ...asset, file }); return url;
   }
-  for (const text of snapshot.documents) {
-    const read = reader.readContent(Buffer.from(text));
-    if (read.status !== 'ok') throw invalid('A Catalog content document did not read');
-    const content = read.content, framework = content.framework;
-    const manifest = snapshot.data.files.find(file => file.path === `data/${framework.id}/content.json`);
-    if (!manifest || hash(Buffer.from(text)) !== manifest.sha256) throw invalid('Content bytes differ from the pinned Catalog manifest');
-    contents.push(content);frameworks.push({ ...framework, count: reader.listItems(content).length, sha256: manifest.sha256 });
+  const scanState = await optionalInput(async () => {
+    const index = JSON.parse(await readFile(join(root, 'scan', 'index.json'), 'utf8'));
+    if (index.catalogCommit !== pin) throw invalid('The Scan index differs from the pinned Catalog revision.');
+    if (!index.records || typeof index.records !== 'object' || Array.isArray(index.records)) throw invalid('Invalid Scan index records.');
+    const { api: scan } = await loadPublic(consumer, '@aihq/scan', './read', versions.scan).catch(() => {
+      throw invalid('The installed Scan reader could not be opened at the selected package version.');
+    });
+    for (const record of Object.values(index.records)) for (const asset of indexedAssets(record)) assetPath(asset);
+    return { scan, index };
+  }, 'No Scan index is configured for this Catalog revision.', 'The Scan index could not be read.');
+  if (!scanState.value) assets.clear();
+  const { scan, index } = scanState.value ?? {};
+  for (const { content, sha256 } of snapshot.records) {
+    const { framework } = content;
+    contents.push(content);frameworks.push({ ...framework, count: reader.listItems(content).length, sha256 });
     for (const item of reader.listItems(content)) {
       if (byId.has(item.id)) throw invalid('Duplicate Catalog item');
-      const derived = reader.derive(item, content), indexed = index.records[item.scanKey];
+      const derived = reader.derive(item, content), indexed = index?.records[item.scanKey];
       const entry = { id: item.id, title: item.name || item.id, kind: item.kind, description: item.description || '', framework: framework.id, frameworkName: framework.name, scanKey: item.scanKey, paths: derived.packagePath, bytes: derived.size, sources: content.sources.filter(source => derived.sourceIds.includes(source.id)), availability: Object.fromEntries([...profiles].map(([id, profile]) => [id, reader.availability(item, profile)])), status: indexed ? 'indexed' : 'missing' };
       if (item.kind === 'ai-setup') {
         const { version, executable, launch, settings, mcpItem } = item.aiSetup;
         const server = content.items.find(member => member.id === mcpItem);
         entry.setup = { version, executable, launch, settings, mcpItem, platform, runtime:item.aiSetup.runtime, doNotRun:item.aiSetup.doNotRun, qualifications:qualifications.filter(record => record.subject.aiSetup === item.id).map(record => ({platform:record.subject.cell,status:record.result.status,reason:record.result.reason})), env: server?.env, enabledTools: server?.enabledTools, disabledTools: server?.disabledTools, startupSeconds: server?.startupSeconds, callSeconds: server?.callSeconds };
       }
-      if (indexed) for (const asset of indexedAssets(indexed)) assetPath(asset);
       byId.set(item.id, { item, content, entry });items.push(entry);
     }
   }
-  if (frameworks.length !== snapshot.data.files.length) throw invalid('Catalog document/manifest count differs');
   // The pinned reader can reject an isolated item that references shared files.
   // Include its framework document and consult the full Catalog for missing dependencies.
   for (const entry of items) {
@@ -142,8 +169,8 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
       entry.availability[client] = { available: result.status === 'ok', label };
     }
   }
-  const catalog = { data: snapshot.data, frameworks, items, clients: [...profiles].map(([id, profile]) => ({ id, name: profile.name || id, version: profile.version })), coverage: { indexed: items.filter(item => item.status === 'indexed').length, missing: items.filter(item => item.status === 'missing').length }, scanRelease: index.release };
-  catalog.toolCombination = toolCombination;
+  const catalog = { data: snapshot.data, frameworks, items, clients: [...profiles].map(([id, profile]) => ({ id, name: profile.name || id, version: profile.version })), coverage: { indexed: items.filter(item => item.status === 'indexed').length, missing: items.filter(item => item.status === 'missing').length }, scanRelease: index?.release };
+  if (tools) catalog.toolCombination = tools.combination;
   async function readAsset(url) {
     const asset = assets.get(url);if (!asset) throw Object.assign(invalid('Unknown evidence asset'), { status: 404 });
     if ((await stat(asset.file)).size !== asset.bytes) throw invalid('Evidence size changed');
@@ -168,7 +195,8 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
   async function evidence(id, revision) {
     const selected = byId.get(id);if (!selected) throw invalid('Unknown Catalog item');
     if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1)) throw invalid('Choose a recorded Scan revision');
-    const { entry } = selected, record = index.records[entry.scanKey];
+    const { entry } = selected, record = index?.records[entry.scanKey];
+    if (!index) return { id, scanKey: entry.scanKey, status: scanState.status, reason: scanState.reason, findings: [] };
     if (!record) return { id, scanKey: entry.scanKey, status: 'missing', reason: 'No assessment indexed for this exact item identity', findings: [] };
     const read = revisionCache.get(id) ?? await readRevisions({ scan, scanKey: entry.scanKey, entry: record, readAsset, assetPath, files: pinnedFiles(selected) });
     if (read.revisions.every(value => value.verification.status === 'ok')) revisionCache.set(id, read);
@@ -233,10 +261,11 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
     return {plan:result, profiles:[profiles.get(client)], contents:contents.filter(content => content.items.some(item => ids.has(item.id))), files:[]};
   }
   function planTools(ids, client, cell = platform) {
-    const options = { scope: 'project', data: toolData.source, cell, qualifications };
+    if (!tools) return { status: 'unavailable', reason: toolState.reason };
+    const options = { scope: 'project', data: tools.source, cell, qualifications };
     const selected = [profiles.get(client)];
-    if (ids.length === toolCombination.members.length && toolCombination.members.every(id => ids.includes(id))) {
-      return reader.planRecipe(trio.recipe, contents, selected, {}, { ...options, source: toolData.source });
+    if (isToolCombination(ids)) {
+      return reader.planRecipe(tools.recipe, contents, selected, {}, { ...options, source: tools.source });
     }
     return reader.planInstall(ids, contents, selected, options);
   }
@@ -293,8 +322,12 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
       }
       return itemId;
     });
-    return { ...planTools(ids, client, cell), source: toolData.source,
-      recipe: ids.length === toolCombination.members.length && toolCombination.members.every(id => ids.includes(id)) ? toolCombination.id : null };
+    return { ...planTools(ids, client, cell), source: tools?.source ?? null,
+      recipe: isToolCombination(ids) ? tools.combination.id : null };
+  }
+  function isToolCombination(ids) {
+    const members = tools?.combination.members;
+    return !!members && ids.length === members.length && members.every(id => ids.includes(id));
   }
   // A Tool Setup recipe can be planned for another qualified platform cell than this host's.
   function prepareSelection(items, client, cell) {
