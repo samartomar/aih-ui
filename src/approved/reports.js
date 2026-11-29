@@ -306,40 +306,106 @@ function repairControls(api, run) {
   const status = hint('');
   status.setAttribute('role', 'status');
   const output = node('div', null, 'ix-stack');
+  const inspection = node('div', null, 'ix-stack');
+  const inspectStatus = hint('');
+  inspectStatus.setAttribute('role', 'status');
   const repair = node('select');
   const target = node('select');
   const route = node('select');
   route.append(new Option('File', 'file'), new Option('Native', 'native'));
+  const certificate = node('input');
+  certificate.type = 'file';
+  certificate.accept = '.pem,.cer,.crt,application/x-pem-file';
+  const certificateHint = hint('Optional PEM file containing only public CA certificates, up to 64 KiB. Without a file, Core uses OS trust.');
+  certificateHint.id = 'ix-repair-certificate-hint';
+  certificate.setAttribute('aria-describedby', certificateHint.id);
+  const certificateGroup = node('div', null, 'ix-stack');
+  const clearCertificate = action('Clear certificate', () => { certificate.value = ''; resetPreview(); });
+  clearCertificate.hidden = true;
+  certificateGroup.append(field('Public CA certificate (PEM)', certificate), certificateHint, clearCertificate);
   let definitions = [];
-  const preview = action('Preview repair', async () => {
-    preview.disabled = true;
+  const inspect = action('Inspect effective trust', async () => {
+    controlsFieldset.disabled = true;
+    inspectStatus.textContent = 'Inspecting Node.js, npm and the selected target offline…';
+    inspection.replaceChildren();
     try {
-      const answer = await run({ action: 'repair', repair: repair.value, target: target.value, route: route.value });
+      const answer = await run({ action: 'repair-inspect', repair: repair.value, target: target.value });
+      if (answer.status !== 'ok') throw new Error(answer.reason ?? 'Core could not inspect effective trust.');
+      inspectStatus.textContent = 'Offline trust inspection · ' + answer.observation;
+      const items = node('ul');
+      for (const check of answer.checks ?? []) items.append(node('li', [check.id, check.outcome, check.reason, check.detail].filter(Boolean).join(' · ')));
+      for (const text of diagnosticLines(answer)) items.append(node('li', text));
+      inspection.append(items);
+    } catch (error) { if (!api.signal.aborted) inspectStatus.textContent = error.message; }
+    finally { controlsFieldset.disabled = false; }
+  });
+  const preview = action('Preview repair', async () => {
+    controlsFieldset.disabled = true;
+    status.textContent = 'Preparing the offline repair review…';
+    output.replaceChildren();
+    try {
+      const file = route.value === 'file' ? certificate.files[0] : undefined;
+      if (file && file.size > 64 * 1024) {
+        certificate.setAttribute('aria-invalid', 'true');
+        status.textContent = 'Choose a public CA certificate file up to 64 KiB.';
+        controlsFieldset.disabled = false;
+        certificate.focus();
+        return;
+      }
+      const answer = await run({ action: 'repair', repair: repair.value, target: target.value, route: route.value,
+        ...(file && { certificate: await file.text() }) });
+      if (api.signal.aborted) return;
       const review = answer.review;
       status.textContent = ['Core preparation', answer.status, answer.reason ?? answer.code, 'Preview only'].filter(Boolean).join(' · ');
-      output.replaceChildren();
+      if (answer.code === 'CERTIFICATE_INPUT_INVALID') {
+        certificate.setAttribute('aria-invalid', 'true');
+        controlsFieldset.disabled = false;
+        certificate.focus();
+      }
       if (review) {
         output.append(facts([['Repair', review.environment?.repair], ['Targets', review.environment?.targets?.join(', ')],
           ['Route', review.environment?.route], ['Network', review.environment?.network], ['Review digest', review.reviewDigest]]));
         const trust = review.environment?.facts?.trust;
         if (trust) output.append(disclosure('Trust sources and target admission', node('pre', JSON.stringify({ targets: trust.targets, sources: trust.sources }, null, 2))));
+        if (trust?.certificates?.length || trust?.outputs?.length) output.append(disclosure('Proposed certificate changes',
+          node('pre', JSON.stringify({ certificates: trust.certificates, outputs: trust.outputs }, null, 2))));
         if (review.steps?.length) output.append(disclosure('Proposed changes and checks', node('pre', JSON.stringify(review.steps, null, 2))));
       }
       for (const problem of answer.problems ?? []) output.append(hint(problem.message ?? problem.reason));
       for (const guidance of answer.guidance?.items ?? []) output.append(hint(guidance.summary));
     } catch (error) { if (!api.signal.aborted) status.textContent = error.message; }
-    finally { preview.disabled = false; }
+    finally { controlsFieldset.disabled = false; }
   });
+  function resetPreview() {
+    certificateGroup.hidden = route.value !== 'file';
+    clearCertificate.hidden = !certificate.files.length;
+    certificate.removeAttribute('aria-invalid');
+    status.textContent = '';
+    output.replaceChildren();
+  }
+  function resetInspection() {
+    inspectStatus.textContent = '';
+    inspection.replaceChildren();
+    resetPreview();
+  }
   function pickTargets() {
     const selected = definitions.find(entry => entry.id === repair.value);
     target.replaceChildren(...(selected?.targets ?? []).map(id => new Option(id)));
     preview.disabled = !target.value;
+    inspect.disabled = !target.value;
+    resetInspection();
   }
   repair.addEventListener('change', pickTargets);
+  target.addEventListener('change', resetInspection);
+  route.addEventListener('change', resetPreview);
+  certificate.addEventListener('change', resetPreview);
   preview.disabled = true;
+  inspect.disabled = true;
   const platform = node('div', null, 'ix-stack');
-  const controls = disclosure('Trust repair preview', platform, field('Repair', repair), field('Target', target),
-    field('Trust route', route), preview, status, output);
+  const controlsFieldset = node('fieldset', null, 'ix-stack');
+  controlsFieldset.append(node('legend', 'Repair inputs'), field('Repair', repair), field('Target', target), field('Trust route', route), certificateGroup,
+    inspect, inspectStatus, inspection, preview, status, output);
+  const controls = disclosure('Trust repair preview', platform, controlsFieldset);
   controls.addEventListener('toggle', async () => {
     if (!controls.open || definitions.length) return;
     try {
