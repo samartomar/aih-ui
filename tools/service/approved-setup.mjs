@@ -134,7 +134,7 @@ async function previewSelections({ ids, client, scope }) {
   const result = reader.planInstall(context.selected, context.contents, [profile], { scope: scopeOf(scope), data: null });
   const selectedDocs = new Set(context.contents);
   const bindings = (result.plan ?? []).flatMap(operation => (operation.inputs ?? []).map(binding => ({
-    ...binding, path: operation.path ?? operation.into, root: operation.root,
+    ...binding, path: operation.path ?? operation.file ?? operation.into, root: operation.root,
   })));
   const active = new Set([...context.selected, ...bindings.map(binding => binding.item)]);
   const inputRequirements = [...records.entries()].flatMap(([digest, { content, bundled }]) => {
