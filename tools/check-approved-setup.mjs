@@ -127,6 +127,32 @@ try {
       assert.equal(await category.inputValue(), 'domain-skills');
     }
     console.log('Comparison returned to the same scroll, focus, filter and selection with a pointer and keyboard.');
+
+    await page.setViewportSize({ width: 1160, height: 620 });
+    await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Framework', exact: true }).selectOption({ label: 'Superpowers' });
+    await search.fill('superpowers.skill');
+    const brainstorm = page.getByRole('checkbox', { name: 'brainstorming', exact: true });
+    const trigger = page.locator('.ix-picker-row').filter({ has: brainstorm }).getByRole('button', { name: 'Inspect', exact: true });
+    const closedLimit = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+    await brainstorm.hover();
+    await page.getByText('Published source', { exact: true }).waitFor();
+    const hoverPosition = await page.evaluate(() => scrollY);
+    await page.mouse.move(1, 1);
+    await trigger.evaluate((element, limit) => {
+      const bounds = element.getBoundingClientRect();
+      scrollTo({ top: Math.min(limit, Math.round(scrollY + bounds.top - innerHeight / 3)), behavior: 'instant' });
+    }, closedLimit);
+    await trigger.focus();
+    const position = await page.evaluate(() => scrollY);
+    assert.notEqual(hoverPosition, position);
+    await trigger.press('Enter');
+    await page.getByRole('button', { name: 'Return to Catalog results', exact: true }).click();
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.equal(await page.evaluate(() => scrollY), position);
+    assert.equal(await trigger.evaluate(element => document.activeElement === element), true);
+    await page.setViewportSize({ width: 1200, height: 820 });
+    console.log('Explicit Quick Look reopened at the current scroll after a passive hover.');
   }
   if (fixture?.source) {
     await page.getByRole('link', { name: 'Catalog and your files', exact: true }).click();

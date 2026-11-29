@@ -136,7 +136,7 @@ export function renderCatalog(host, api) {
   differences.querySelector('input').checked = Boolean(view.differences);
   let page = view.page ?? 0;
   let request = 0;
-  let currentItem, skipFocus;
+  let currentItem, skipFocus, inspectionTop;
   const selected = new Set(api.draft.items);
   const available = new Set(data.items.map(item => item.id));
   const visibleChoices = new Map();
@@ -178,16 +178,17 @@ export function renderCatalog(host, api) {
       [...former].some(([id, old]) => projection.replacements.get(id) !== old);
   }
 
-  async function inspect(item, trigger) {
-    if (skipFocus === trigger || currentItem === item.id) return;
+  async function inspect(item, trigger, explicit = false) {
+    if (skipFocus === trigger) return;
+    if (explicit || currentItem !== item.id) inspectionTop = window.scrollY;
+    if (currentItem === item.id) return;
     currentItem = item.id;
     const id = ++request;
-    const position = window.scrollY;
     const back = action('Return to Catalog results', () => {
       currentItem = undefined;
       request++;
       placeholder();
-      returnToResults(inspectButtons.get(item.id) ?? trigger, position);
+      returnToResults(inspectButtons.get(item.id) ?? trigger, inspectionTop);
     });
     const loading = hint('Checking this item…');
     loading.setAttribute('role', 'status');
@@ -383,7 +384,7 @@ export function renderCatalog(host, api) {
       const inspectButton = action('Inspect', () => {
         view.focus = item.id;
         view.scroll = window.scrollY;
-        void inspect(item, inspectButton);
+        void inspect(item, inspectButton, true);
         if (matchMedia('(max-width: 700px)').matches) {
           inspector.querySelector('button')?.focus();
         }
@@ -393,7 +394,7 @@ export function renderCatalog(host, api) {
         if (skipFocus === inspectButton) return;
         view.focus = item.id;
         view.scroll = window.scrollY;
-        void inspect(item, inspectButton);
+        void inspect(item, inspectButton, true);
       });
       row.addEventListener('pointerenter', event => {
         if (event.pointerType === 'mouse') void inspect(item, inspectButton);
