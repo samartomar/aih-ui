@@ -1,0 +1,48 @@
+export const reviewMatches = (review, { id, reviewDigest, session }) =>
+  review && review.id === id && review.digest === reviewDigest && review.session === session;
+
+export function preparedReview(result) {
+  const review = result.review;
+  const status = result.status === 'ok' && result.handle
+    ? result.entries?.some(entry => entry.status === 'partial') ? 'partial' : 'ready'
+    : result.status;
+  return {
+    status,
+    ...(review && { review }),
+    ...(result.entries && { entries: result.entries }),
+    ...(result.code && { code: result.code }),
+    ...(result.reason && { reason: result.reason }),
+    diagnostics: result.diagnostics ?? result.problems ?? review?.organization?.denials ?? [],
+  };
+}
+
+export async function projectInventory(core, project, scope = 'project') {
+  if (typeof core.list !== 'function') return { status: 'unavailable', reason: 'Core does not publish inventory.' };
+  const result = await core.list({ target: { project }, scope });
+  if (result.status !== 'ok') {
+    return { status: 'unavailable', reason: result.reason ?? 'Core could not read installed ownership.', diagnostics: result.diagnostics ?? [] };
+  }
+  return { status: 'ready', project, scope, observation: result.observation, entries: result.entries };
+}
+
+export async function currentClaim(core, project, client, managementId) {
+  if (typeof managementId !== 'string' || !managementId) return false;
+  const inventory = await projectInventory(core, project);
+  return inventory.entries?.find(entry => entry.managementId === managementId &&
+    entry.claims?.some(claim => claim.cli === client && claim.project === project));
+}
+
+export function reviewOutcome(result) {
+  return {
+    status: result.completion === 'complete' ? 'applied' : result.completion ?? 'incomplete',
+    completion: result.completion,
+    code: result.code,
+    reason: result.reason,
+    changed: result.changed,
+    diagnostics: result.diagnostics ?? result.problems ?? [],
+    members: result.members,
+    operations: result.operations,
+    reviewDigest: result.reviewDigest,
+    runId: result.runId,
+  };
+}

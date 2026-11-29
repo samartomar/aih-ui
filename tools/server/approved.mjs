@@ -31,9 +31,11 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
     async handle(request, response, pathname) {
       const importing = pathname === '/api/repository-scan-import';
       const evidenceAction = pathname === '/api/approved-evidence-action';
-      const personalPath = ['/api/approved-personal', '/api/approved-personal-prepare', '/api/approved-personal-apply'].includes(pathname);
+      const projectRoute = /^\/api\/approved-(personal|enterprise)(?:-(prepare|apply|cancel|inventory))?$/.exec(pathname);
+      const personalPath = projectRoute?.[1] === 'personal';
       const enterpriseImpact = pathname === '/api/approved-enterprise-impact';
-      const enterprisePath = ['/api/approved-enterprise', '/api/approved-enterprise-prepare', '/api/approved-enterprise-apply'].includes(pathname);
+      const enterprisePath = projectRoute?.[1] === 'enterprise';
+      const projectApi = enterprisePath ? enterprise : personal;
       if (pathname !== '/api/repository-scan' && pathname !== '/api/approved-evidence' && pathname !== '/api/approved-assessments' &&
         pathname !== '/api/approved-tool-plan' && pathname !== '/api/approved-catalog-plan' &&
         !importing && !evidenceAction && !personalPath && !enterprisePath && !enterpriseImpact && !pathname.startsWith('/api/authoring-')) return false;
@@ -48,8 +50,14 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         reply(response, 200, await enterprise.impact());
         return true;
       }
-      if (request.method === 'GET' && ['/api/approved-personal', '/api/approved-enterprise'].includes(pathname)) {
-        reply(response, 200, (enterprisePath ? enterprise : personal).status());
+      if (request.method === 'GET' && projectRoute && !projectRoute[2]) {
+        reply(response, 200, projectApi.status());
+        return true;
+      }
+      if (request.method === 'GET' && projectRoute?.[2] === 'inventory') {
+        const scope = new URL(request.url, `http://${host}`).searchParams.get('scope') ?? 'project';
+        if (scope !== 'project' && scope !== 'user') reply(response, 400, { status:'invalid', reason:'Choose a project or user scope.' });
+        else reply(response, 200, await projectApi.inventory(scope));
         return true;
       }
       if (pathname === '/api/repository-scan' || importing || evidenceAction || personalPath || enterprisePath) {
@@ -98,31 +106,28 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
             reply(response, 400, { status: 'invalid', reason: 'Open a current Workbench review session.' });
             return true;
           }
-          if (enterprisePath) {
-            if (pathname === '/api/approved-enterprise-prepare') {
-              const ids = input?.items;
-              const files = input?.files;
-              const organizationFiles = input?.organizationFiles === true;
-              const selection = Array.isArray(ids) ? ids.map(id => items.get(id)) : [];
-              if (!Array.isArray(ids) || !Array.isArray(files) || selection.length > 64 ||
-                (!selection.length && !files.length && !organizationFiles) || new Set(ids).size !== ids.length || selection.some(item => !item)) {
-                reply(response, 400, {status:'invalid', reason:'Choose exact Catalog items or supporting files for review.'});
-              } else reply(response, 200, await enterprise.prepare({items:selection, files, organizationFiles, client:input.client,
-                binding:input.binding, source:input.source, session}));
-            } else if (pathname === '/api/approved-enterprise-apply') {
-              reply(response, 200, await enterprise.apply({id:input?.id,reviewDigest:input?.reviewDigest,confirmed:input?.confirmed,session}));
-            } else reply(response, 405, {status:'invalid', reason:'Choose an Enterprise setup operation.'});
-            return true;
-          }
-          if (pathname === '/api/approved-personal-prepare') {
+          if (projectRoute[2] === 'prepare') {
             const ids = input?.items;
+            const files = enterprisePath ? input?.files : [];
+            const organizationFiles = enterprisePath && input?.organizationFiles === true;
             const selection = Array.isArray(ids) ? ids.map(id => items.get(id)) : [];
-            if (!selection.length || selection.length > 64 || new Set(ids).size !== ids.length || selection.some(item => !item)) {
-              reply(response, 400, { status: 'invalid', reason: 'Choose exact items from the current Catalog.' });
-            } else reply(response, 200, await personal.prepare({ items: selection, client: input.client, binding: input.binding, session }));
-          } else if (pathname === '/api/approved-personal-apply') {
-            reply(response, 200, await personal.apply({ id: input?.id, reviewDigest: input?.reviewDigest, confirmed: input?.confirmed, session }));
-          } else reply(response, 405, { status: 'invalid', reason: 'Choose a personal setup operation.' });
+            const { operation = 'install', managementId, scope, inputs, privateInputs, resolutions } = input ?? {};
+            const validOperation = operation === 'install' ||
+              (['remove', 'update'].includes(operation) && typeof managementId === 'string' && managementId.length <= 128 &&
+                !organizationFiles && files?.length === 0);
+            const validSelection = Array.isArray(ids) && Array.isArray(files) && selection.length <= 64 &&
+              new Set(ids).size === ids.length && selection.every(Boolean) &&
+              (operation === 'remove' ? !selection.length : Boolean(selection.length || files.length || organizationFiles));
+            if (!validOperation || !validSelection) {
+              reply(response, 400, { status:'invalid', reason:'Choose exact Catalog items, supporting files, or a managed claim to review.' });
+            } else reply(response, 200, await projectApi.prepare({ items:selection, files, organizationFiles, operation, managementId,
+              client:input.client, binding:input.binding, source:input.source, session, scope, inputs, privateInputs, resolutions }));
+          } else if (projectRoute[2] === 'apply') {
+            reply(response, 200, await projectApi.apply({ id:input?.id, reviewDigest:input?.reviewDigest,
+              confirmed:input?.confirmed, allowPartial:input?.allowPartial, session }));
+          } else if (projectRoute[2] === 'cancel') {
+            reply(response, 200, await projectApi.cancel({ id:input?.id, reviewDigest:input?.reviewDigest, session }));
+          } else reply(response, 405, { status:'invalid', reason:'Choose a project setup operation.' });
           return true;
         }
         if (!input || typeof input !== 'object') reply(response, 400, {reason:'Choose a Scan source.'});

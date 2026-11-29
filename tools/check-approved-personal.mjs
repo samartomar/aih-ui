@@ -44,6 +44,13 @@ if (!project) {
   await rmdir(original);
   assert.equal((await native.prepare({ ...selection, binding: '' })).status, 'unavailable');
   assert.equal((await native.prepare({ ...selection, items: [{ ...items[0], id: 'wrong-release/' + itemId }] })).status, 'unavailable');
+  const cancelled = await native.prepare(selection);
+  assert.equal(cancelled.status, 'ready', JSON.stringify(cancelled));
+  const cancellation = { id: cancelled.id, reviewDigest: cancelled.review.reviewDigest, session };
+  assert.equal((await native.cancel({ ...cancellation, session: 'another-session' })).status, 'unavailable');
+  assert.equal((await native.cancel(cancellation)).status, 'cancelled');
+  assert.equal((await native.apply({ ...cancellation, confirmed: true })).status, 'unavailable');
+  assert.deepEqual(await readdir(project), []);
   const prepared = await native.prepare(selection);
   assert.equal(prepared.status, 'ready', JSON.stringify(prepared));
   assert.deepEqual(await readdir(project), []);
