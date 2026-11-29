@@ -52,6 +52,8 @@ node tools/workbench/prepare-inputs.mjs /path/to/installed-consumer /path/to/new
 
 Set `AIH_APPROVED_CATALOG_INPUTS` to the absolute output directory and run `npm run preview` with the selected Core, Catalog and Scan tarballs. This setting supplies the browsable inventory and the exact inputs for planning. The cache covers the source revision of the named item. A plan requiring another source or changed bytes remains unavailable until prepared material is supplied. Pass `--tool-setup` to include Catalog's published recipe and qualification files. Ordinary plans can be prepared without Tool Setup or Scan assessment files. The user confirms the target, reviews the Core plan, and approves the exact reviewed changes. The result includes the subsequent Core file check. The host can run a disposable acceptance check with `node tools/check-approved-personal.mjs <prepared-consumer>`.
 
+In **Preview and verify**, Core checks installed files and lists their recorded client claims. Select a CLI to review removing only its claim. A project update reviews the current exact selection against its existing receipt. An item shared by several clients needs every current claim represented in an update. **Check native client loading** separately asks the installed Core for Claude Code's plugin observation with hooks and MCP disabled. The check requests no model turn. Plugin observation, project file state and first-task results have separate scope.
+
 ## What this repo owns
 
 - The screens, interaction and presentation of the Policy Workbench.

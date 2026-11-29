@@ -8,6 +8,7 @@ import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { organizationFileChange, personalFileChange, validPersonalFile } from './enterprise-core-policy.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
+import { projectNativeObservation } from './project-native.mjs';
 
 const unavailable = reason => ({status:'unavailable',reason});
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
@@ -155,6 +156,23 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
     } catch { return unavailable('Installed ownership or the managed policy could not be read.'); }
   }
 
+  async function observeNative({ binding, client, source }) {
+    if (processing || status().status !== 'configured' || binding !== project) return unavailable('Confirm the configured project before observing a client.');
+    processing = true;
+    try {
+      const [{api:core}, {api:contracts}, {api:harness}] = await load();
+      const target = selectedClientTarget(harness, client);
+      if (target?.surface !== 'cli') return unavailable('Choose a published Core CLI target.');
+      const bound = await check(core, contracts);
+      if (bound.status !== 'ok') return unavailable(bound.reason);
+      const managed = await readPolicy();
+      if (managed?.status !== 'ready' || !source || sourceIdentity(source) !== sourceIdentity(managed.source) ||
+          !managed.selection.clients.includes(target.id)) return unavailable('Refresh the current managed policy and choose a permitted CLI.');
+      return await projectNativeObservation({ consumer, core, harness, inventoryProject:bound.project, client:target.id });
+    } catch { return unavailable('Core could not observe this client in the confirmed project.'); }
+    finally { processing = false; }
+  }
+
   async function apply({id, reviewDigest, session, confirmed, allowPartial}) {
     if (processing) return unavailable('A different Enterprise project operation is in progress.');
     if (confirmed !== true || !reviewMatches(review, { id, reviewDigest, session })) {
@@ -235,5 +253,5 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
     }
   }
 
-  return { status, prepare, apply, cancel, inventory, close, impact };
+  return { status, prepare, apply, cancel, inventory, observeNative, close, impact };
 }

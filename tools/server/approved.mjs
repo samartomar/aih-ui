@@ -31,7 +31,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
     async handle(request, response, pathname) {
       const importing = pathname === '/api/repository-scan-import';
       const evidenceAction = pathname === '/api/approved-evidence-action';
-      const projectRoute = /^\/api\/approved-(personal|enterprise)(?:-(prepare|apply|cancel|inventory))?$/.exec(pathname);
+      const projectRoute = /^\/api\/approved-(personal|enterprise)(?:-(prepare|apply|cancel|inventory|observe-native))?$/.exec(pathname);
       const personalPath = projectRoute?.[1] === 'personal';
       const enterpriseImpact = pathname === '/api/approved-enterprise-impact';
       const enterprisePath = projectRoute?.[1] === 'enterprise';
@@ -127,6 +127,8 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
               confirmed:input?.confirmed, allowPartial:input?.allowPartial, session }));
           } else if (projectRoute[2] === 'cancel') {
             reply(response, 200, await projectApi.cancel({ id:input?.id, reviewDigest:input?.reviewDigest, session }));
+          } else if (projectRoute[2] === 'observe-native') {
+            reply(response, 200, await projectApi.observeNative({ binding:input?.binding, client:input?.client, source:input?.source }));
           } else reply(response, 405, { status:'invalid', reason:'Choose a project setup operation.' });
           return true;
         }

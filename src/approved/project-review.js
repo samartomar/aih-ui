@@ -19,6 +19,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   const projectInfo = node('div');
   const output = node('div', null, 'ix-stack');
   const installedOutput = node('div', null, 'ix-stack');
+  const nativeOutput = node('div', null, 'ix-stack');
   const eligibility = hint('');
   let project, confirmed = false, working = false, active, intentRevision = 0;
   const eligible = api.published?.selection;
@@ -57,6 +58,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   const organization = action('Prepare organization files', () => prepare({ organizationFiles: true }));
   const personal = action('Prepare personal files', () => prepare({ files }));
   const check = action('Check installed files and ownership', readInstalled);
+  const checkNative = action('Check native client loading', readNative);
   const scopePicker = node('select');
   scopePicker.append(new Option('Project', 'project'), new Option('User', 'user'));
   scopePicker.addEventListener('change', () => { installedOutput.replaceChildren(); });
@@ -71,6 +73,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     personal.disabled = !ready || !files.length || !eligible?.personalClients?.includes(selectedClient.value);
     organization.disabled = !ready || !eligible?.files.some(file => file.clients?.includes(selectedClient.value));
     check.disabled = !project || !confirmed || working;
+    checkNative.disabled = !ready;
     selectedClient.disabled = working;
     confirmInput.disabled = working;
   }
@@ -79,6 +82,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     intentRevision++;
     output.replaceChildren();
     installedOutput.replaceChildren();
+    nativeOutput.replaceChildren();
     status.textContent = '';
     void invalidate();
     update();
@@ -232,6 +236,34 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     } finally { update(); }
   }
 
+  async function readNative() {
+    if (working) return;
+    working = true;
+    update();
+    nativeOutput.replaceChildren();
+    try {
+      const result = await post('-observe-native', { client: selectedClient.value, binding: project, source });
+      if (api.signal.aborted) return;
+      nativeOutput.append(facts([['Loading observation', result.status], ['Proof scope', result.scope],
+        ['Host platform', result.host && result.host.os + ' ' + result.host.arch],
+        ['Hooks', result.hooks], ['MCP', result.mcp],
+        ['Model turn', result.modelTurnRequested === false ? 'No model turn requested' : null]]));
+      if (result.reason) nativeOutput.append(hint(result.reason));
+      for (const definition of result.definitions ?? []) nativeOutput.append(hint(
+        [definition.id, definition.state, definition.clientVersions?.join(', ')].filter(Boolean).join(' · ')));
+      if (result.status === 'observed') {
+        nativeOutput.append(list(result.plugins.map(plugin => [plugin.name, plugin.source].filter(Boolean).join(' · '))));
+        if (result.managedPlugins?.length) nativeOutput.append(list(result.managedPlugins.map(plugin =>
+          [plugin.managementId, plugin.status].join(' · '))));
+        else nativeOutput.append(hint('No managed plugin folder was tied to this loading observation.'));
+        nativeOutput.append(hint('First-task evidence is unavailable for this check.'));
+      }
+      status.textContent = 'Native client check finished.';
+    } catch (error) {
+      if (!api.signal.aborted) status.textContent = error.message;
+    } finally { working = false; update(); }
+  }
+
   confirmation.hidden = true;
   const controls = node('div', null, 'ix-buttons');
   controls.append(catalog);
@@ -239,7 +271,8 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   if (enterprise && eligible.allowPersonal) controls.append(personal);
   host.append(section(enterprise ? 'Apply organization setup' : 'Prepare project files',
     projectInfo, field('CLI target', selectedClient), eligibility, confirmation, controls, status, output),
-  section('Installed files and ownership', field('Check scope', scopePicker), check, installedOutput));
+  section('Installed files and ownership', field('Check scope', scopePicker), check, installedOutput),
+  section('Native client loading', checkNative, nativeOutput));
   update();
   fetch(endpoint, { signal: api.signal }).then(response => response.json()).then(result => {
     if (api.signal.aborted) return;
