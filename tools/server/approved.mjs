@@ -4,6 +4,7 @@ import { createApprovedPersonal } from './approved-personal.mjs';
 import { createEnterprisePolicy } from './enterprise-core-policy.mjs';
 import { createEnterpriseExecution } from './enterprise-core-execution.mjs';
 import { callServiceAsync } from './service-client.mjs';
+import { createToolHostCheck } from './tool-host-check.mjs';
 
 export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT } = {}) {
   const published = await callServiceAsync(consumerDir, { op: 'approvedCatalog' });
@@ -26,6 +27,8 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   const enterprise = createEnterpriseExecution({ consumer:consumerDir, catalog:catalogPlanner,
     sourceConsumer:toolConsumer, project,
     readPolicy:enterpriseGithub && (() => enterpriseGithub.readPolicy()) });
+  const toolCheck = createToolHostCheck({ consumer: consumerDir, catalog: catalogPlanner, project,
+    readPolicy: managedProject ? () => enterpriseGithub.readPolicy() : undefined });
   enterpriseGithub?.setPolicyHandlers(createEnterprisePolicy({consumer:consumerDir, published, summary, catalog:catalogPlanner}));
   const catalog = { ...published, items: published.items.map(({ scanKey, ...item }) => item) };
   const reply = (response, status, value) => response.writeHead(status, {
@@ -43,7 +46,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
       const enterprisePath = projectRoute?.[1] === 'enterprise';
       const projectApi = enterprisePath ? enterprise : personal;
       if (pathname !== '/api/repository-scan' && pathname !== '/api/approved-evidence' && pathname !== '/api/approved-assessments' &&
-        pathname !== '/api/approved-tool-plan' && pathname !== '/api/approved-catalog-plan' &&
+        pathname !== '/api/approved-tool-plan' && pathname !== '/api/approved-tool-host-check' && pathname !== '/api/approved-catalog-plan' &&
         !importing && !evidenceAction && !personalPath && !enterprisePath && !enterpriseImpact && !pathname.startsWith('/api/authoring-')) return false;
       const host = request.headers.host;
       if (![`127.0.0.1:${request.socket.localPort}`, `localhost:${request.socket.localPort}`].includes(host) ||
@@ -189,11 +192,27 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
           return true;
         }
         try {
-          reply(response, 200, source.previewTools(selected, params.get('client'), params.get('platform')));
+          reply(response, 200, source.previewTools(selected, params.get('client'), params.get('platform'), params.getAll('upstream')));
         } catch (error) {
           const invalid = error.code === 'CATALOG_INPUT_INVALID';
           reply(response, invalid ? 400 : 500, { status: 'unavailable', reason: invalid ? error.message : 'Catalog could not preview this tool setup.' });
         }
+      } else if (request.method === 'GET' && pathname === '/api/approved-tool-host-check') {
+        const params = new URL(request.url, `http://${host}`).searchParams;
+        const ids = params.getAll('item');
+        const selected = ids.map(id => items.get(id));
+        const platform = params.get('platform');
+        // Asking Core to prepare is more than a read, so the request must come from this Workbench page.
+        if (request.headers.origin !== `http://${host}` && request.headers['sec-fetch-site'] !== 'same-origin') {
+          reply(response, 403, { status: 'refused', reason: 'Same-origin Workbench request required.' });
+          return true;
+        }
+        if (!ids.length || ids.length > 16 || new Set(ids).size !== ids.length || selected.some(item => item?.kind !== 'ai-setup') ||
+          !/^(windows|darwin|linux)-(x64|arm64)$/.test(platform ?? '') || typeof params.get('client') !== 'string') {
+          reply(response, 400, { status: 'unavailable', reason: 'Select exact Tool Setup recipes, a CLI target and a platform.' });
+          return true;
+        }
+        reply(response, 200, await toolCheck.check({ items: selected, client: params.get('client'), platform, upstream: params.getAll('upstream') }));
       } else if (request.method === 'GET' && pathname === '/api/approved-assessments') {
         assessmentCheck ??= callServiceAsync(consumerDir, { op: 'approvedAssessments',
           items: published.items.map(({ id, scanKey }) => ({ id, scanKey })) });
