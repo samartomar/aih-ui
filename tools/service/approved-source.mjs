@@ -7,6 +7,7 @@ import * as scan from '@aihq/scan/read';
 import { stable } from '../consumer/primitives.mjs';
 import { assessmentRows } from './assessment-rows.mjs';
 import { readCatalogSnapshot, unverifiedReason, verifiedSnapshot } from './catalog-snapshot.mjs';
+import { readSignerList } from './signer-list.mjs';
 
 async function readBounded(path, limit) {
   const file = await open(path, 'r');
@@ -237,18 +238,8 @@ async function withdrawalOptions(key) {
   return withdrawn.length ? { withdrawn, withdrawnBundle } : undefined;
 }
 
-const signerFields = ['identity', 'issuer', 'subject'];
-/** An organization's own list of trusted signers: an absolute path to a JSON array. Unreadable lists trust nobody. */
-async function configuredSigners() {
-  const path = process.env.AIH_APPROVED_SCAN_SIGNERS;
-  if (!isAbsolute(path ?? '')) return { source: 'default' };
-  try {
-    const list = JSON.parse(await readBounded(path, 256 * 1024));
-    if (!Array.isArray(list) || list.length > 50 || list.some(entry => !entry || signerFields.some(name => typeof entry[name] !== 'string' || !entry[name] || entry[name].length > 512) ||
-      (entry.extensions != null && (typeof entry.extensions !== 'object' || Object.values(entry.extensions).some(value => typeof value !== 'string'))))) throw new Error('shape');
-    return { source: 'configured', signers: list.map(({ identity, issuer, subject, extensions }) => ({ identity, issuer, subject, ...(extensions ? { extensions } : {}) })) };
-  } catch { return { source: 'configured', signers: [], problem: 'The configured signer list could not be read, so no signer is trusted.' }; }
-}
+const configuredSigners = () => readSignerList({ path: process.env.AIH_APPROVED_SCAN_SIGNERS, read: readBounded,
+  defaults: async () => (await import('@aihq/scan/contracts')).defaultSigners });
 
 async function signedEvidence({ directory, artifact, bytes, key }) {
   const signature = await readArtifact(directory, artifact, 'summary.sigstore', summaryLimit);
@@ -265,7 +256,7 @@ async function verifySummary(selected) {
   if (typeof scan.verifySummary !== 'function') return { status: 'unavailable', reason: 'Scan signature verification is unavailable.' };
   try {
     const { result, bundleSha256, withdrawalProblem, trust } = await signedEvidence(selected);
-    const trustNote = { source: trust.source, ...(trust.problem ? { problem: trust.problem } : {}) };
+    const trustNote = { source: trust.source, listSha256: trust.listSha256, signerCount: trust.signerCount, ...(trust.problem ? { problem: trust.problem } : {}) };
     return result.status === 'ok' ? { status: 'ok', verified: result.verified,
       signer: withdrawalProblem ? { ...result.signer, trusted: false } : result.signer, signedAt: result.signedAt,
       withdrawn: result.withdrawn, withdrawals: result.withdrawals, reason: withdrawalProblem ?? trust.problem, bundleSha256, trust: trustNote }
@@ -282,8 +273,11 @@ async function evidenceAction(selected, action) {
       return { status: 'refused', reason: 'Live lookups require a published assessment and explicit consent.' };
     }
     const internalScopes = (process.env.AIH_APPROVED_INTERNAL_NPM_SCOPES ?? '').split(',').map(scope => scope.trim()).filter(Boolean);
-    const { advisoryEndpoint } = await import('./scan-advisories.mjs');
-    return scan.checkAdvisories(selected.summary.dependencies ?? [], { internalScopes, signal: AbortSignal.timeout(20_000), ...advisoryEndpoint() });
+    const { advisoryEndpoint, defaultAdvisoryOrigin } = await import('./scan-advisories.mjs');
+    const where = advisoryEndpoint();
+    if (where.refused) return { status: 'refused', reason: where.refused };
+    const answer = await scan.checkAdvisories(selected.summary.dependencies ?? [], { internalScopes, signal: AbortSignal.timeout(20_000), ...(where.endpoint ? { endpoint: where.endpoint } : {}) });
+    return { ...answer, sentTo: where.origin ?? await defaultAdvisoryOrigin() };
   }
   if (action.kind !== 'match') return { status: 'invalid', reason: 'Choose an evidence action.' };
   let assessment = selected.summary;

@@ -1,4 +1,5 @@
 import { action, checkbox, facts, hint, node, section } from './dom.js';
+import { planFindings } from './operation-review.js';
 import { setupMessage, setupRequest } from './setup-host.js';
 import { planResult } from './setup-plan.js';
 
@@ -59,6 +60,18 @@ function permitted(api, item, client) {
   return allowed.items.some(entry => entry.id === item.id) && (!allowed.itemClients || allowed.itemClients[item.id]?.includes(client) === true);
 }
 
+/** Why this outcome is only a preview, from what Catalog reported as blocking. A name that does not resolve is a warning, not a cause. */
+export function previewOutcome(result) {
+  const findings = planFindings(result);
+  const at = findings.findIndex(part => part.textContent === 'Blocking');
+  const causes = at < 0 ? [] : [...findings[at + 1].children].map(row => row.textContent);
+  if (result.status === 'ok') return 'Preview only. Nothing was written. Applying these changes needs a reviewed project change in Preview and verify.';
+  const reason = result.status === 'incomplete' ? 'The Catalog plan is incomplete, so Core would not apply it as it stands. ' +
+      (causes.length ? 'Cause: ' + causes.join('; ') + '. ' : 'Catalog reported no cause. ')
+    : String(setupMessage(result) ?? 'The preview is unavailable.') + ' ' + (causes.length ? 'Cause: ' + causes.join('; ') + '. ' : '');
+  return 'Preview only. ' + reason + 'Nothing was written.';
+}
+
 /**
  * One read-only preview for the selected CLI targets: the Profile's allowed and blocked members, what is
  * omitted and why, and the planned effects, with a plain reason when the outcome can only be previewed.
@@ -114,7 +127,8 @@ export function renderProfileEffects(api, profile, choices, label) {
         if (api.signal.aborted) return;
         const planned = Array.isArray(result.plan) ? result.plan : [];
         const omitted = [...(result.missing ?? []), ...(result.unavailable ?? [])];
-        const unresolved = (result.references ?? []).filter(reference => !reference.means);
+        const unresolved = (result.references ?? []).filter(reference => reference.kind === 'name' && !reference.means);
+        const paths = (result.references ?? []).filter(reference => reference.kind === 'path');
         block.append(node('h4', client.name ?? choice.id), facts([
           ['Allowed members', String(allowed.length)], ['Blocked members', String(blocked.length)],
           ['Omitted', String(blocked.length + missing.length + omitted.length)], ['Planned effects', String(planned.length)],
@@ -123,7 +137,8 @@ export function renderProfileEffects(api, profile, choices, label) {
           ['Blocked members', blocked.map(member => label(member) + ' · ' + member.reason)],
           ['Not in the loaded Catalog', missing.map(member => label(member) + ' · ' + member.reason)],
           ['Omitted from the plan by Catalog', omitted.map(entry => [entry.item ?? entry.path, entry.reason ?? entry.detail].filter(Boolean).join(' · '))],
-          ['Names used by selected items that this Profile does not include', unresolved.map(reference => reference.item + ' uses ' + reference.name)]];
+          ['Names used by selected items that this Profile does not include', unresolved.map(reference => reference.item + ' uses ' + reference.name)],
+          ['Files used by selected items that are outside their own files', paths.map(reference => [reference.item, reference.path].filter(Boolean).join(' uses '))]];
         for (const [title, rows] of lists) {
           if (!rows.length) continue;
           const details = node('details');
@@ -131,8 +146,7 @@ export function renderProfileEffects(api, profile, choices, label) {
           details.append(node('summary', title + ' (' + rows.length + ')'), ...rows.map(row => node('p', row, 'ix-hint')));
           block.append(details);
         }
-        const outcome = result.status === 'ok' ? 'Preview only. Nothing was written. Applying these changes needs a reviewed project change in Preview and verify.'
-          : 'Preview only. ' + (result.status === 'incomplete' ? 'The Catalog plan is incomplete' + (unresolved.length ? ': selected items use ' + unresolved.length + ' names this Profile does not include (listed above)' : '') + ', so Core would not apply it as it stands. ' : setupMessage(result) + ' ') + 'Nothing was written.';
+        const outcome = previewOutcome(result);
         block.append(hint(outcome), planResult({ name: client.name ?? choice.id }, result));
         sections.push(block);
       }

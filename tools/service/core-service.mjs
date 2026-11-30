@@ -29,6 +29,14 @@ const OPS = {
     const { scanRetained } = await import('./scan-retained.mjs');
     return scanRetained(request);
   },
+  async scanRetainedMany(request) {
+    const { scanRetainedMany } = await import('./scan-retained.mjs');
+    return scanRetainedMany(request);
+  },
+  async scanAdvisoryEndpoint() {
+    const { scanAdvisoryEndpoint } = await import('./scan-advisories.mjs');
+    return scanAdvisoryEndpoint();
+  },
   async scanAdvisories(request) {
     const { scanAdvisories } = await import('./scan-advisories.mjs');
     return scanAdvisories(request);

@@ -4,6 +4,7 @@ import { readTeamProfile } from '../../src/approved/profile-model.js';
 import { createGithubRecovery, proposalId } from './enterprise-github-recovery.mjs';
 import { createPolicyExchange } from './policy-exchange.mjs';
 import { buildRecord, checkedReview, parseRecord, recordPathFor } from './policy-record.mjs';
+import { nameProblems } from './portable-names.mjs';
 import { repositoryIs } from './project-repository.mjs';
 
 const PREFIX = '/api/enterprise/github/';
@@ -709,7 +710,9 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
       checked(bytes <= maxBytes, 'The repository is too large to scan here.', 413);
       read.push({ ...file, bytes: content, sha256: digestOf(content) });
     }
-    return { files: read, folders: Object.fromEntries(folders), problems };
+    // A name this machine could not safely create is reported, never written: the caller refuses the whole run.
+    const unsafe = nameProblems(read.map(file => file.path));
+    return { files: read, folders: Object.fromEntries(folders), problems: [...problems, ...unsafe], unsafe };
   }
   return { handle, readPolicy, publishedPins, readProfiles, readConfig, access, setPolicyHandlers, hasDestination, destination: problem ? null : destination,
     selfScan: { selectRevision, revisionFiles } };

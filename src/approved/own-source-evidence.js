@@ -3,14 +3,23 @@ import { action, facts, hint, node, section } from './dom.js';
 const scanned = new Set(['skill', 'agent', 'command', 'rule', 'hook', 'mcp']);
 const text = (value, limit = 400) => typeof value === 'string' && value.length <= limit;
 
-/** The Scan association and evidence check a queued source carries; anything else is dropped. */
+const EVIDENCE = ['authenticated', 'matched-unsigned', 'matched-unauthenticated', 'recorded', 'unauthenticated', 'not-requested'];
+// What this page itself obtained from the host and has not been edited since. A saved file can say anything, so only these keep their claim.
+const checkedHere = new Set();
+const trustKey = value => JSON.stringify([value.scanKey, value.origin, value.folder, value.run, value.summarySha256, value.signature, value.evidence]);
+
+/** The Scan association and evidence check a queued source carries; anything else is dropped. A claim this page did not check is labelled as recorded. */
 export function checkedAssociation(value) {
   if (value == null) return null;
   const keys = ['scanKey', 'origin', 'folder', 'label', 'coverage', 'signature', 'scannedAt', 'run', 'summarySha256'];
   if (typeof value !== 'object' || !text(value.scanKey) || keys.some(key => value[key] != null && !text(value[key]))) throw Error('Invalid saved Scan association.');
-  return { ...Object.fromEntries(keys.filter(key => value[key] != null).map(key => [key, value[key]])), exactFolder: value.exactFolder === true,
-    authentication: 'Matched by content: every file the summary lists is in this source with the same SHA-256 and mode.',
-    evidence: ['authenticated', 'unauthenticated', 'not-requested'].includes(value.evidence) ? value.evidence : 'not-requested' };
+  const kept = { ...Object.fromEntries(keys.filter(key => value[key] != null).map(key => [key, value[key]])), exactFolder: value.exactFolder === true,
+    authentication: 'Matched by content: the summary lists exactly this source’s files, each with the same SHA-256 and mode.',
+    evidence: EVIDENCE.includes(value.evidence) ? value.evidence : 'not-requested' };
+  if (checkedHere.has(trustKey(kept))) return kept;
+  // From an opened file, or a draft restored by another page: say what it records instead of repeating it as fact.
+  return { ...kept, recorded: true, ...(['not-requested', 'unauthenticated'].includes(kept.evidence) ? {} : { evidence: 'recorded' }),
+    ...(kept.signature && !/^Recorded/.test(kept.signature) ? { signature: 'Recorded in the file, not rechecked here: ' + kept.signature } : {}) };
 }
 
 export const applicable = kind => scanned.has(kind);
@@ -25,12 +34,17 @@ export async function checkAssociation({ files, reference, scanLocal, signal }) 
 }
 
 export function chooseAssociation(result, reference) {
-  const matched = result.associations ?? [];
+  // Only a result that lists exactly this source's own files covers the source.
+  const matched = (result.associations ?? []).filter(row => row.matched !== false && row.exactFolder === true && row.coversSource === true);
   const pick = matched.find(row => row.scanKey === result.reference?.scanKey) ?? matched[0];
   if (!pick) return null;
-  return { scanKey: pick.scanKey, origin: pick.origin, folder: pick.folder, label: pick.label, coverage: pick.coverage, signature: pick.signature,
-    scannedAt: pick.scannedAt, run: pick.run, summarySha256: pick.summarySha256, exactFolder: pick.exactFolder === true,
-    evidence: !reference?.trim() ? 'not-requested' : result.reference?.found && result.reference.matched ? 'authenticated' : 'unauthenticated' };
+  const check = result.reference?.found && result.reference.matched && result.reference.scanKey === pick.scanKey ? result.reference : null;
+  const evidence = !reference?.trim() ? 'not-requested' : !check ? 'unauthenticated' : check.authenticated === true ? 'authenticated'
+    : check.origin === 'published' ? 'matched-unauthenticated' : 'matched-unsigned';
+  const chosen = { scanKey: pick.scanKey, origin: pick.origin, folder: pick.folder, label: pick.label, coverage: pick.coverage, signature: pick.signature,
+    scannedAt: pick.scannedAt, run: pick.run, summarySha256: pick.summarySha256, exactFolder: true, evidence };
+  checkedHere.add(trustKey(chosen));
+  return chosen;
 }
 
 export function evidenceStatement(result, reference) {
@@ -38,7 +52,11 @@ export function evidenceStatement(result, reference) {
   const check = result.reference;
   if (!check?.found && check?.scanKey) return 'Unauthenticated · ' + check.reason;
   if (!check?.found) return 'Unauthenticated · ' + (check?.reason ?? 'the reference names no Scan key');
-  return check.matched ? 'Authenticated · Scan key ' + check.scanKey + ' covers this source (' + check.signature + ')' : 'Unauthenticated · ' + (check.reason ?? 'the assessment does not cover this source');
+  if (!check.matched) return 'Unauthenticated · ' + (check.reason ?? 'the assessment does not cover this source');
+  if (check.authenticated === true) return 'Authenticated · Scan key ' + check.scanKey + ' covers this source (' + check.signature + ')';
+  return check.origin === 'published'
+    ? 'Matched, not authenticated · Scan key ' + check.scanKey + ' covers this source, but its signature is ' + check.signature + '.'
+    : 'Matched an unsigned local run · Scan key ' + check.scanKey + ' lists exactly this source’s files. Nothing signed it, so it authenticates nothing.';
 }
 
 /** The curation intent an admin's upstream, exact revision and audit declarations make. */
@@ -57,7 +75,9 @@ export function associationFacts(entry) {
       ? association.scanKey + ' · ' + [association.label, association.coverage && association.coverage + ' coverage'].filter(Boolean).join(' · ') : 'No Scan result covers this source yet'],
     ['Scan origin', association ? association.origin === 'published' ? 'Published assessment' : 'Retained run ' + (association.run ?? '') : null],
     ['Scan authentication', association ? association.authentication + ' Signature: ' + (association.signature ?? 'none') + '.' : null],
-    ['Evidence reference', association ? ({ authenticated: 'Authenticated by the matching Scan assessment', unauthenticated: 'Not authenticated', 'not-requested': 'None entered' }[association.evidence]) : null],
+    ['Evidence reference', association ? ({ authenticated: 'Authenticated by the matching Scan assessment', 'matched-unsigned': 'Matched an unsigned local run (not authenticated)',
+      'matched-unauthenticated': 'Matched a published assessment that is not authenticated', recorded: 'Recorded in a saved file; not rechecked on this page',
+      unauthenticated: 'Not authenticated', 'not-requested': 'None entered' }[association.evidence]) : null],
   ];
 }
 

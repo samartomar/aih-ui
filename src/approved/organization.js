@@ -4,6 +4,7 @@ import { findingDecisionExports } from './scan-decisions.js';
 import { readPolicyAuthoring, renderPolicyAuthoring, renderPolicyImport, renderPolicyWorkspace } from './policy-authoring.js';
 import { action, downloadJson, facts, field, fileField, hint, input, node, readStored, section, store } from './dom.js';
 import { policyHistory, policyPackage, policyReview } from './policy-identity.js';
+import { changeText, entryText } from './policy-entries.js';
 import { decisionRows, problemRows, repositoryList } from './policy-decisions.js';
 import { pinnedInputsUnavailable, readVersionInputs } from './version-inputs.js';
 
@@ -161,9 +162,10 @@ function coreDraftPreview(api, problems, onPreview) {
       if (!result.changes?.length) changes.append(hint('No rule edits relative to the starting policy.'));
       for (const row of result.changes ?? []) {
         const difference = node('details');
-        difference.append(node('summary', row.change + ' · ' + row.id), node('pre', JSON.stringify({ before: row.before, after: row.after }, null, 2)));
+        difference.append(node('summary', row.change + ' · ' + row.id), hint(changeText(row)), node('pre', JSON.stringify({ before: row.before, after: row.after }, null, 2)));
         changes.append(difference);
       }
+      for (const entry of result.retained ?? []) changes.append(hint('Kept beside a draft rule for the same content · ' + entry.id + ' · ' + entryText(entry)));
       for (const row of result.itemAdmission ?? []) {
         const item = api.data.items.find(item => item.id === row.item);
         const decision = row.status === 'ok' ? row.value.admitted ? 'Admitted' : 'Denied' : 'Unavailable';

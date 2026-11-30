@@ -53,7 +53,7 @@ export async function policyEvidence({ items }) {
       return { item: id, scanKey, status: 'read', revision: summary.revision, summarySha256: read.sha256, label: summary.label ?? summary.verdict,
         coverage: summary.coverage, scannedAt: summary.scannedAt, findings: read.assessment.findings.length,
         publisher: read.verification.signer?.subject ?? read.verification.signer?.identity ?? null,
-        trusted: read.verification.signer?.trusted === true, authentication: read.authentication,
+        trusted: read.verification.signer?.trusted === true, authentication: read.authentication, signerTrust: read.verification.trust ?? null,
         release, releaseStatus: release ? 'indexed' : releaseStatus === 'read' ? 'not-indexed' : releaseStatus };
     })));
   }

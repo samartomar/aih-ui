@@ -1,5 +1,5 @@
 import { permittedPublicGit, publicGitReason } from './public-git.mjs';
-import { resourceLimitReason, runScanCommand } from './scan-run.mjs';
+import { checkRefs, optionLike, resourceLimitReason, runScanCommand } from './scan-run.mjs';
 import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,8 @@ function inside(root, file) {
   return !isAbsolute(name) && name !== '..' && !name.startsWith('..' + sep);
 }
 
+// An npm name, optionally scoped: lower case, no spaces, never starting with a dash.
+const NPM_NAME = /^(?:@[a-z0-9~][a-z0-9._~-]{0,213}\/)?[a-z0-9~][a-z0-9._~-]{0,213}$/;
 const archiveFormat = 'aih-workbench-local-scan/1';
 export function reportSource(source, requested) {
   const { path, ...pin } = source ?? {};
@@ -31,6 +33,7 @@ export async function localPath(path, parent, directory) {
 
 async function scanRequest({ folder, source, items, kinds, tools, mode }, parent) {
   const request = { format: 'aih-scan-request/1', mode: mode === 'ai' ? 'ai' : 'static', origin: 'local' };
+  if ([...(kinds ?? []), ...(tools ?? [])].some(optionLike)) throw Error('A kind or tool name cannot begin with a dash.');
   if (kinds?.length) request.kinds = kinds;
   if (tools?.length) request.tools = tools;
   if (Array.isArray(items) && items.length && items.length <= 64) {
@@ -49,6 +52,7 @@ async function scanRequest({ folder, source, items, kinds, tools, mode }, parent
       break;
     case 'git':
       if (!permittedPublicGit(supplied.repo)) throw Error(publicGitReason);
+      if (optionLike(supplied.ref) || optionLike(supplied.kind)) throw Error('A Git ref or kind cannot begin with a dash.');
       selected = { type: 'git', repo: supplied.repo,
         ...(supplied.ref ? { ref: supplied.ref } : {}), ...(supplied.path ? { path: supplied.path } : {}),
         ...(supplied.kind ? { kind: supplied.kind } : {}) };
@@ -75,7 +79,7 @@ async function localTarget(path, parent, directory) {
 }
 
 /** Reviewed descriptors for a request that names several targets. */
-async function targetList(targets, parent) {
+export async function targetList(targets, parent) {
   if (!Array.isArray(targets) || !targets.length || targets.length > 16) throw Error('Choose between one and 16 targets.');
   return Promise.all(targets.map(async target => {
     switch (target?.type) {
@@ -85,7 +89,7 @@ async function targetList(targets, parent) {
         if (!permittedPublicGit(target.repo)) throw Error(publicGitReason);
         return { type: 'git', repo: target.repo, ...(target.ref ? { ref: String(target.ref) } : {}) };
       case 'npm':
-        if (typeof target.package !== 'string' || typeof target.version !== 'string' || !/^[^\s@]+$/.test(target.package) ||
+        if (typeof target.package !== 'string' || typeof target.version !== 'string' || !NPM_NAME.test(target.package) ||
           !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.test(target.version)) throw Error('Use a package name and an exact version.');
         return { type: 'npm', package: target.package, version: target.version };
       case 'remote': {
@@ -155,7 +159,11 @@ export async function repositoryScan(input) {
   const several = Array.isArray(input?.targets);
   let request, targets;
   try {
-    if (several) targets = await targetList(input.targets, parent);
+    if (several) {
+      targets = await targetList(input.targets, parent);
+      checkRefs(targets);
+      if ([...(input.kinds ?? []), ...(input.tools ?? [])].some(optionLike)) throw Error('A kind or tool name cannot begin with a dash.');
+    }
     else request = await scanRequest(input, parent);
   } catch (error) { return { status: 'refused', reason: error.code ? 'The local Scan source could not be opened.' : error.message, results: [] }; }
   const temp = durable ? null : await mkdtemp(join(parent, 'aih-ui-scan-'));
