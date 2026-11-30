@@ -25,6 +25,14 @@ test('a project plan refuses user files, programs and unreviewed plugin steps', 
   assert.match(projectPlanReason(plan({ op: 'link', root: 'user' }), { scope: 'project' }), /user-wide/);
   assert.equal(projectPlanReason(plan({ op: 'link', root: 'user' }), { scope: 'user' }), null);
   assert.match(projectPlanReason(plan({ op: 'upstream-setup', root: 'user' }), { scope: 'user', plugins: true }), /beyond/);
+  const setup = { op: 'upstream-setup', root: 'project' };
+  assert.equal(projectPlanReason(plan(setup), { scope: 'project', plugins: true, setups: true }), null, 'reviewed only: nothing holds the review');
+  assert.match(projectPlanReason(plan(setup), { scope: 'project', plugins: true }), /beyond/);
+  assert.match(projectPlanReason(plan(setup), { scope: 'user', setups: true }), /Choose the project scope/);
+  for (const other of [{ op: 'write', root: 'project' }, { op: 'fetch', root: 'project' }, { op: 'plugin' }, { op: 'upstream-installer', root: 'project' }, { op: 'tool-command', root: 'project' }]) {
+    assert.match(projectPlanReason({ status: 'ok', plan: [setup, other] }, { scope: 'project', plugins: true, setups: true }), /beyond/, other.op);
+  }
+  assert.match(projectPlanReason(plan({ op: 'upstream-installer', root: 'project' }), { scope: 'project', plugins: true, setups: true }), /beyond/);
   assert.match(projectPlanReason(plan({ op: 'plugin' }), { scope: 'user' }), /beyond/);
   assert.equal(projectPlanReason(plan({ op: 'plugin' }), { scope: 'user', plugins: true }), null);
   assert.match(projectPlanReason({ status: 'incomplete', plan: [{}] }, { scope: 'project' }), /complete/);

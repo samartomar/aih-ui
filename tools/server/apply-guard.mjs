@@ -62,9 +62,11 @@ export function applyLimit(review, project) {
   return worst ? limit(worst) : null;
 }
 
-/** The limit of a prepared review: work that runs a program is named as soon as Core shows it, anything else once it could be applied. */
-export function preparedLimit(prepared, review, project) {
-  const limit = review || ['ready', 'partial'].includes(prepared.status) ? applyLimit(review, project) : null;
+/** The limit of a prepared review: work that runs a program is named as soon as Core shows it, anything else once it could be applied.
+ *  A request that names a program stays a program, whatever its review shows. */
+export function preparedLimit(prepared, review, project, program = false) {
+  const limit = !review && !['ready', 'partial'].includes(prepared.status) ? null
+    : program ? { kind: 'program', ...REASONS.program } : applyLimit(review, project);
   return limit && (limit.kind === 'program' || ['ready', 'partial'].includes(prepared.status))
     ? { status: 'review-only', code: limit.code, reason: limit.reason } : null;
 }

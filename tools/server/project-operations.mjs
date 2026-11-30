@@ -99,12 +99,17 @@ const placementOptions = ({ copy, names }) => ({ ...(copy !== undefined && { cop
 
 const fileOperations = new Set(['write', 'merge', 'link', 'fetch']);
 
+// A framework's own setup, cloned at an exact revision and run. Core reviews it here and nothing holds that review.
+const isSetup = step => step?.op === 'upstream-setup';
+
 /** Why this plan cannot be prepared here, or null. Programs other than a reviewed native plugin need their own review. */
-export function projectPlanReason(plan, { scope, plugins = false }) {
+export function projectPlanReason(plan, { scope, plugins = false, setups = false }) {
   if (plan?.status !== 'ok' || !plan.plan.length) return 'A complete placement plan is required.';
+  // Its review alone starts nothing. Other steps could fetch files or ask a client.
+  const alone = setups && plan.plan.every(isSetup);
   for (const step of plan.plan) {
     if (step.op === 'plugin' && plugins) continue;
-    if (!fileOperations.has(step.op)) return 'This plan requires actions beyond verified files, settings and reviewed plugin commands.';
+    if (!fileOperations.has(step.op) && !alone) return 'This plan requires actions beyond verified files, settings and reviewed plugin commands.';
     if (step.root !== scope) return scope === 'project' ? 'This plan changes user-wide files. Choose the user scope to review it.'
       : 'This plan changes project files. Choose the project scope to review it.';
   }
@@ -261,14 +266,20 @@ export async function buildProjectRequest(modules, { source, items, client, proj
   }
   const planned = await planProjectOperation(modules, { source, items, clients: [client], project, scope, options });
   const { plan } = planned.parts;
-  const reason = projectPlanReason(plan, { scope, plugins: Boolean(options.recipe) });
+  const reason = projectPlanReason(plan, { scope, plugins: Boolean(options.recipe), setups: Boolean(options.recipe) && managementId === undefined });
   if (reason) throw refuse(plan.reason ?? reason, { plan, diagnostics: plan.problems ?? [] });
   const files = await verifiedPlanFiles(modules, { parts: planned.parts, supplied: planned.supplied, prepared, staging,
     acquire: options.acquire, data: source.planning?.data });
   // A mixed plan also places Catalog's own duplicate report and resolver, which its library content documents.
   const contents = planContents(modules.reader, planned.parts);
+  // Core runs the installed client's version command for every profile it is given, and proving a recipe needs those
+  // profiles. A setup that is only read names neither, so preparing its review starts nothing.
+  const reviewOnly = plan.plan.some(isSetup);
+  const { recipeProof, ...unproven } = planned.parts;
+  const parts = reviewOnly ? { ...unproven, profiles: [] } : planned.parts;
   return {
-    request: { ...planned.parts, contents, ...common, schema: 'urn:aihq:core:plan-request:0.1.0', files,
+    ...(reviewOnly && { reviewOnly }),
+    request: { ...parts, contents, ...common, schema: 'urn:aihq:core:plan-request:0.1.0', files,
       ...(inputs && { inputs }), ...(resolutions && { resolutions }) },
     operations: describePlan(plan, contents), planSource: planned.source, recipe: planned.recipe, members: planned.members,
     // Own folders can change after the review. The reviewed identity is checked again before Apply.
@@ -329,8 +340,8 @@ export function unpermittedItems(source, { plan, profiles, contents }, selection
   const permitted = selection?.permittedClients;
   if (!permitted && !options.recipe) return [];
   const pending = [...new Set(plan.plan.flatMap(step => [step.item, ...(step.items ?? []), ...(step.contains ?? [])]).filter(id => id && !id.startsWith('aih.')))];
-  // A whole plugin is every recorded item of its framework: none of them is placed without its own permit.
-  for (const step of plan.plan) if (step.op === 'plugin') for (const content of contents) if (content.framework.id === step.framework) {
+  // A whole plugin, or a framework's own setup, is every recorded item of its framework: none of them is placed without its own permit.
+  for (const step of plan.plan) if (step.op === 'plugin' || isSetup(step)) for (const content of contents) if (content.framework.id === step.framework) {
     pending.push(...content.items.filter(item => item.kind !== 'hook' || plan.plan.some(row => row.item === item.id)).map(item => item.id));
   }
   const seen = new Set();

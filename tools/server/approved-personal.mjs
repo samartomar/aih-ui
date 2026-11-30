@@ -84,7 +84,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
         } else result = await core.prepare(request, controls);
       }
       const prepared = preparedReview(result);
-      const limit = preparedLimit(prepared, result.review, bound.project);
+      const limit = preparedLimit(prepared, result.review, bound.project, built?.reviewOnly);
       if (limit) return { ...prepared, ...limit, project: bound.project, operation, scope, ...reviewDetails(built),
         affected: await affectedScope(core, { scope, project: bound.project, review: result.review }) };
       if (!['ready', 'partial'].includes(prepared.status) || !result.handle || typeof result.review?.reviewDigest !== 'string') {

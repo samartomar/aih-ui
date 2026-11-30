@@ -75,6 +75,18 @@ export function reviewEffects(result) {
       ['Removal', step.undo?.map(argv => argv.join(' ')).join('; ') ?? 'No removal command is published.'],
       ['Limits', step.cantPromise], ['Pinned commit', step.commit]]), fold('Contained members', list(step.contains ?? []))));
   }
+  for (const step of steps.filter(value => value.op === 'upstream-setup')) {
+    const { program = {}, program: { clone } = {} } = step;
+    output.push(section('Upstream setup at one exact revision · ' + step.framework, facts([
+      ['Would clone', clone && clone.repository + ' @ ' + clone.commit], ['Would run', program.argv?.join(' ')], ['Runs in', program.cwd],
+      ['Program', program.executable && program.executable + ' · sha256 ' + program.executableSha256],
+      ['Git', clone?.git && clone.git + ' · sha256 ' + clone.gitSha256], ['Needs', program.needs?.join(', ')],
+      ['Core manages', clone ? 'Its clone ' + clone.into + ', recorded as ' + step.managementId : 'Nothing'],
+      ['Core can verify', clone ? 'That the clone is at ' + clone.commit + '. ' + (program.readback ? 'It also reads the result back.' : 'No readback of the program is published.') : null],
+      ['Core can later remove', clone ? 'Its clone ' + clone.into + (program.undo ? ' and what ' + program.undo.argv?.join(' ') + ' undoes' : '. No undo is published.') : null],
+      ['Core cannot remove', program.cantRemove], ['Limits', step.cantPromise],
+      ['Client version', review.versions ? null : 'Not compared. Core starts no program to prepare this review.']])));
+  }
   const byClient = new Map();
   for (const step of steps) for (const cli of step.clis ?? (step.cli ? [step.cli] : [])) byClient.set(cli, (byClient.get(cli) ?? 0) + 1);
   if (byClient.size) output.push(node('h4', 'Client effects'), list([...byClient].map(([cli, count]) => cli + ' · ' + count + ' changes')));

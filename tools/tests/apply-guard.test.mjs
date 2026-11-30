@@ -116,7 +116,7 @@ async function fixture(t) {
   await publish('core', {
     '.': `import { writeFile } from 'node:fs/promises';
       const state = globalThis.__guard;
-      const answer = async (name, request) => { state.calls.push(name); await state.wait; return { status: 'ok', handle: { project: request.target.project }, entries: [],
+      const answer = async (name, request) => { state.calls.push(name); state.request = request; await state.wait; return { status: 'ok', handle: { project: request.target.project }, entries: [],
         review: { request: 'plan', scope: state.scope ?? request.scope, steps: state.steps, conflicts: [], reviewDigest: 'digest' } }; };
       export const prepare = request => answer('prepare', request), prepareUpdate = request => answer('prepareUpdate', request), prepareRemoval = request => answer('prepareRemoval', request);
       export const apply = async handle => { state.calls.push('apply'); await writeFile(handle.project + '/applied.txt', 'x'); return { completion: 'complete', runId: 'run' }; };
@@ -154,7 +154,66 @@ const programs = [
   ['user root', { ...file, root: 'user' }], ['future operation', { ...file, op: 'future' }],
 ];
 
+// The one plan a recipe can make whose program Core reviews: a framework's own setup at an exact revision.
+const recipe = { plugin: '{}', recipe: '{}', source: { repository: 'https://example.test/r', commit: 'c'.repeat(40) }, choices: {}, proof: true };
+const setupStep = { op: 'upstream-setup', root: 'project', framework: 'one', cli: 'codex', command: ['node', 'setup.mjs'] };
+async function setupFixture(t, steps = [setupStep]) {
+  const context = await fixture(t);
+  const plan = { status: 'ok', plan: steps }, profile = { id: 'codex', version: 1 };
+  const contents = [{ framework: { id: 'one' }, sources: [], items: [{ id: 'one.skill.a', kind: 'skill', files: [] }] }];
+  const source = await context.options.catalog();
+  context.options.catalog = async () => ({ ...source, catalog: { items: [{ id: 'one.skill.a' }] },
+    prepareRecipe: () => ({ response: { plan, members: { required: [], selected: [] } }, requestParts: { plan, contents, profiles: [profile], files: [], recipeProof: {} } }) });
+  return context;
+}
+
 for (const mode of ['personal', 'enterprise']) {
+  test(`${mode}: an upstream setup is reviewed without an id, names no profile and can never be applied`, async t => {
+    const selection = { permittedClients: { one: ['codex'], 'one.skill.a': ['codex'] } };
+    const make = options => mode === 'personal' ? createApprovedPersonal(options)
+      : createEnterpriseExecution({ ...options, readPolicy: async () => ({ status: 'ready', text: '{}', source: policySource, selection }) });
+    const { state, project: folder, options } = await setupFixture(t);
+    const api = make(options), request = { ...base, items: [], binding: folder, options: { recipe } };
+    // Whatever Core's review shows for it, a setup stays a program: even a review that looks like a file change is not held.
+    for (const step of [{ step: 0, op: 'upstream-setup', effect: 'run-program', root: 'project', program: { argv: ['node', 'setup.mjs'] } }, file]) {
+      state.steps = [step];
+      const result = await api.prepare(request);
+      assert.equal(result.status, 'review-only', JSON.stringify(result));
+      assert.equal(result.code, 'PROGRAM_REVIEW_ONLY');
+      assert.deepEqual([result.id, result.handle], [undefined, undefined]);
+      assert.equal(result.review.reviewDigest, 'digest', 'the review is still shown');
+      assert.deepEqual(state.request.profiles, [], 'Core is given no client to ask for its version');
+      assert.equal('recipeProof' in state.request, false);
+      for (const id of [result.id, undefined, null, 'digest', session]) {
+        assert.equal((await api.apply({ id, reviewDigest: 'digest', session, confirmed: true, allowPartial: true })).status, 'unavailable');
+      }
+      assert.equal((await api.cancel({ id: undefined, reviewDigest: 'digest', session })).status, 'unavailable');
+    }
+    // A review held before it is dropped, so its id cannot stand in for the setup.
+    state.steps = [file];
+    const held = await api.prepare({ ...base, binding: folder });
+    assert.equal(held.status, 'ready');
+    assert.equal((await api.prepare(request)).id, undefined);
+    assert.equal((await api.apply({ id: held.id, reviewDigest: 'digest', session, confirmed: true })).status, 'unavailable');
+    assert.ok(!state.calls.includes('apply'));
+    const asked = state.calls.length;
+    state.entries = [{ managementId: 'one', claims: [{ cli: 'codex', project: folder }], members: [] }];
+    assert.match((await api.prepare({ ...request, operation: 'update', managementId: 'one' })).reason, /beyond/, 'an update never prepares one');
+    assert.equal(state.calls.length, asked);
+    const mixed = await setupFixture(t, [setupStep, { op: 'write', root: 'project', item: 'one.skill.a' }]);
+    assert.match((await make(mixed.options).prepare({ ...request, binding: mixed.project })).reason, /beyond/);
+    assert.deepEqual(mixed.state.calls, []);
+  });
+
+  if (mode === 'enterprise') test('a managed host asks for the permit of everything an upstream setup may bring before Core is asked', async t => {
+    const { state, project: folder, options } = await setupFixture(t);
+    for (const selection of [undefined, {}, { permittedClients: {} }, { permittedClients: { 'one.skill.a': ['claude-code'] } }]) {
+      const api = createEnterpriseExecution({ ...options, readPolicy: async () => ({ status: 'ready', text: '{}', source: policySource, selection }) });
+      assert.equal((await api.prepare({ ...base, items: [], binding: folder, options: { recipe } })).code, 'AUTHORITY_DENIED');
+    }
+    assert.deepEqual(state.calls, []);
+  });
+
   test(`${mode}: a review that is not a known file change is shown without an id, at install, update and removal`, async t => {
     const { state, project: folder, options } = await fixture(t);
     const api = apis[mode](options);
