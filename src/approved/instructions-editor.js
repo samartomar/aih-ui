@@ -1,4 +1,4 @@
-import { action, hint, node, section } from './dom.js';
+import { action, field, hint, input, node, section } from './dom.js';
 import { operationPanel } from './operation-review.js';
 
 /** Undo for the supporting instructions, and their reviewed placement as one marked block in a client's entry file. */
@@ -32,4 +32,12 @@ export function instructionsEditor(api, control, clients) {
     box.append(panel.node);
   }
   return section(null, box);
+}
+
+/** The supporting instructions field and their reviewed placement, for a step that holds no other copy of the field. */
+export function projectInstructions(api, clients) {
+  const control = input(api.draft.instructions, value => api.change('instructions', value), true);
+  return section('Project instructions',
+    hint('These are the supporting instructions in your draft. Placing or updating them is reviewed here; to remove them, review their removal under Installed files and ownership on this step.'),
+    field('Supporting instructions', control), instructionsEditor(api, control, clients));
 }

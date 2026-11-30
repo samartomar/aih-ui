@@ -27,6 +27,7 @@ import { renderScan } from './scan.js';
 import { personalPreparation } from './personal.js';
 import { authoredChanges } from './installed-changes.js';
 import { maintenancePanel } from './installed-maintenance.js';
+import { projectInstructions } from './instructions-editor.js';
 import { enterprisePreparation } from './enterprise.js';
 import { projectBatch } from './project-batch.js';
 import { baseRoutes } from './recipe-setup.js';
@@ -327,13 +328,14 @@ function plan(host, api) {
   if (role === 'enterprise' && data.hostMode === 'read-only') {
     host.append(details);
     enterprisePreparation(host, api, selected, eligibleClients);
+    if (api.published?.source?.commitSha) host.append(projectInstructions(api, eligibleClients));
     host.append(projectBatch(api, selected, eligibleClients));
     return;
   }
   if (role === 'individual' && data.hostMode === 'read-only') {
     host.append(details);
     personalPreparation(host, api, selected.length === draft.items.length ? selected : [], eligibleClients);
-    host.append(projectBatch(api, selected, eligibleClients));
+    host.append(projectInstructions(api, eligibleClients), projectBatch(api, selected, eligibleClients));
     return;
   }
   output.setAttribute('role', 'status');
