@@ -20,6 +20,8 @@ import { workspaceSetup } from './workspace-setup.js';
 import { setupMessage, setupRequest } from './setup-host.js';
 import { recipeDocuments } from './tool-documents.js';
 import { checkedOrdinaryValues, setupInputsPanel } from './setup-inputs.js';
+import { planPreview } from './plan-preview.js';
+import { surfaceHandoff } from './surface-handoff.js';
 import { renderScan } from './scan.js';
 import { personalPreparation } from './personal.js';
 import { authoredChanges } from './installed-changes.js';
@@ -321,6 +323,7 @@ function plan(host, api) {
     host.append(details, section('User placement preview',
       hint('Open an item in Catalog to compare the published user and project placements. This host prepares project-folder installation reviews.'),
       link('Back to Catalog', api.route('content'))));
+    if (data.hostMode === 'read-only') host.append(planPreview(api, selected, eligibleClients).node);
     return;
   }
   if (role === 'enterprise' && data.hostMode === 'read-only') {
@@ -400,7 +403,11 @@ export function renderJourney(host, step, api) {
     renderCatalog(panel, api);
     if (data.hostMode === 'read-only') {
       panel.append(verifyCatalogDocument(api));
-      if (step === 'catalog') { panel.append(recipeDocuments(api)); host.append(sourceMenu(api)); }
+      if (step === 'catalog') {
+        panel.append(recipeDocuments(api), planPreview(api, data.items.filter(item => draft.items.includes(item.id)),
+          data.clients.filter(client => draft.clients.includes(client.id))).node);
+        host.append(sourceMenu(api));
+      }
       else panel.append(recordCheck(api));
     }
     if (step === 'content') {
@@ -431,16 +438,19 @@ export function renderJourney(host, step, api) {
     renderScan(host, api);
   } else if (step === 'review') {
     reviewTeamSelection(host, api);
+    if (data.hostMode === 'read-only') host.append(surfaceHandoff(api, files(api)));
     host.append(workspaceSetup(api));
   } else if (step === 'preview') {
     plan(host, api);
+    if (data.hostMode === 'read-only') host.append(surfaceHandoff(api, files(api)));
     if (prepared) host.append(planInputs(api, data.items.filter(item => draft.items.includes(item.id)),
       data.clients.filter(client => draft.clients.includes(client.id))));
     host.append(workspaceSetup(api));
   } else if (step === 'files' || step === 'publish') {
     if (step === 'publish') {
       reviewTeamSelection(host, api, true);
-
+      if (data.hostMode === 'read-only') host.append(planPreview(api, data.items.filter(item => draft.items.includes(item.id)),
+        data.clients.filter(client => draft.clients.includes(client.id))).node);
     }
     host.append(section(step === 'publish' ? 'Keep the draft' : 'Saved setup files', files(api)), ...(role === 'individual' && prepared ? [catalogSets(api)] : []), workspaceSetup(api));
     if (step === 'files' && role !== 'admin' && data.hostMode === 'read-only') host.append(maintenancePanel(api), ...(role === 'individual' ? [authoredChanges(api)] : []));

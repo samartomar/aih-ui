@@ -3,6 +3,7 @@ import { createLocalCatalog } from '../workbench/local-catalog.mjs';
 import { createApprovedPersonal } from './approved-personal.mjs';
 import { createEnterprisePolicy } from './enterprise-core-policy.mjs';
 import { createEnterpriseExecution } from './enterprise-core-execution.mjs';
+import { authoredOperation, readProjectOptions } from './project-operations.mjs';
 import { callServiceAsync as callService } from './service-client.mjs';
 import { createToolHostCheck } from './tool-host-check.mjs';
 import { createInstalledRoutes } from './installed-routes.mjs';
@@ -64,7 +65,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
       if (await installedRoutes.handle(request, response, pathname)) return true;
       const importing = pathname === '/api/repository-scan-import';
       const evidenceAction = pathname === '/api/approved-evidence-action';
-      const projectRoute = /^\/api\/approved-(personal|enterprise)(?:-(prepare|apply|cancel|inventory|observe-native))?$/.exec(pathname);
+      const projectRoute = /^\/api\/approved-(personal|enterprise)(?:-(prepare|plan|render-check|apply|cancel|inventory|observe-native))?$/.exec(pathname);
       const personalPath = projectRoute?.[1] === 'personal';
       const enterpriseImpact = pathname === '/api/approved-enterprise-impact';
       const enterprisePath = projectRoute?.[1] === 'enterprise';
@@ -89,7 +90,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
       }
       // Configuring a managed destination fixes the project's authority at startup,
       // including when the destination or its policy cannot be read.
-      if (personalPath && managedProject && ['prepare', 'apply', 'cancel'].includes(projectRoute[2])) {
+      if (personalPath && managedProject && ['prepare', 'plan', 'render-check', 'apply', 'cancel'].includes(projectRoute[2])) {
         reply(response, 403, personalStatus);
         return true;
       }
@@ -110,7 +111,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         }
         const chunks = [];
         let size = 0;
-        const limit = importing ? 24 * 1024 * 1024 : enterprisePath ? 1024 * 1024 : 65536;
+        const limit = importing ? 24 * 1024 * 1024 : enterprisePath || personalPath ? 1024 * 1024 : 65536;
         for await (const chunk of request) {
           size += chunk.length;
           if (size > limit) { reply(response, 413, { reason: 'Request too large.' }); return true; }
@@ -150,17 +151,30 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
             const files = enterprisePath ? input?.files : [];
             const organizationFiles = enterprisePath && input?.organizationFiles === true;
             const selection = Array.isArray(ids) ? ids.map(id => items.get(id)) : [];
+            const options = readProjectOptions(input);
+            const authored = authoredOperation(options);
             const { operation = 'install', managementId, scope, inputs, privateInputs, resolutions } = input ?? {};
             const validOperation = operation === 'install' ||
               (['remove', 'update'].includes(operation) && typeof managementId === 'string' && managementId.length <= 128 &&
-                !organizationFiles && files?.length === 0);
-            const validSelection = Array.isArray(ids) && Array.isArray(files) && selection.length <= 64 &&
+                !organizationFiles && files?.length === 0 && (operation === 'update' || !authored));
+            const validSelection = options && Array.isArray(ids) && Array.isArray(files) && selection.length <= 64 &&
               new Set(ids).size === ids.length && selection.every(Boolean) &&
-              (operation === 'remove' ? !selection.length : Boolean(selection.length || files.length || organizationFiles));
+              (authored ? !selection.length && !files.length && !organizationFiles
+                : operation === 'remove' ? !selection.length : Boolean(selection.length || files.length || organizationFiles));
             if (!validOperation || !validSelection) {
               reply(response, 400, { status:'invalid', reason:'Choose exact Catalog items, supporting files, or a managed claim to review.' });
             } else reply(response, 200, await projectApi.prepare({ items:selection, files, organizationFiles, operation, managementId,
-              client:input.client, binding:input.binding, source:input.source, session, scope, inputs, privateInputs, resolutions }));
+              client:input.client, binding:input.binding, source:input.source, session, scope, inputs, privateInputs, resolutions, options }));
+          } else if (['plan', 'render-check'].includes(projectRoute[2])) {
+            const options = readProjectOptions(input);
+            const selection = Array.isArray(input?.items) && input.items.length <= 64 ? input.items.map(id => items.get(id)) : [undefined];
+            const targets = input?.clients;
+            if (!options || selection.some(item => !item) || Boolean(selection.length) === Boolean(options.recipe || options.folder) ||
+                !Array.isArray(targets) || !targets.length || targets.length > 8 || new Set(targets).size !== targets.length ||
+                targets.some(id => typeof id !== 'string') || !['project', 'user'].includes(input.scope ?? 'project')) {
+              reply(response, 400, { status:'invalid', reason:'Choose exact Catalog items, a recipe or a project folder, and the CLI targets to preview.' });
+            } else reply(response, 200, await projectApi.preview({ items:selection, clients:targets, scope:input.scope, options,
+              rendered:projectRoute[2] === 'render-check' }));
           } else if (projectRoute[2] === 'apply') {
             reply(response, 200, await projectApi.apply({ id:input?.id, reviewDigest:input?.reviewDigest,
               confirmed:input?.confirmed, allowPartial:input?.allowPartial, session }));

@@ -25,15 +25,18 @@ export async function projectInventory(core, project, scope = 'project') {
   return { status: 'ready', project, scope, observation: result.observation, entries: result.entries };
 }
 
-export async function currentClaim(core, project, client, managementId) {
+export async function currentClaim(core, project, client, managementId, scope = 'project', ownInstructions) {
   if (typeof managementId !== 'string' || !managementId) return false;
-  const inventory = await projectInventory(core, project);
-  return inventory.entries?.find(entry => entry.managementId === managementId &&
-    entry.claims?.some(claim => claim.cli === client && claim.project === project));
+  const inventory = await projectInventory(core, project, scope);
+  return inventory.entries?.find(entry => entry.managementId === managementId && (entry.switchOff?.cli === client ||
+    entry.claims?.some(claim => claim.cli === client && claim.project === project) ||
+    // Core records no client for an authored change. This project's inventory holds it, and the client names its entry file.
+    (entry.change && scope === 'project' && managementId === ownInstructions)));
 }
 
 export function reviewOutcome(result) {
   return {
+    ...(result.steps && { steps: result.steps.map(({ step, managementId, application, verification }) => ({ step, managementId, application, verification })) }),
     status: result.completion === 'complete' ? 'applied' : result.completion ?? 'incomplete',
     completion: result.completion,
     code: result.code,
