@@ -10,9 +10,12 @@ const key = character => 'git-sha1:' + character.repeat(40);
 const file = (path, sha, mode = '100644') => ({ path, mode, sha256: sha.repeat(64).slice(0, 64) });
 
 test('several targets become command arguments without a shell and one Git ref', () => {
-  const args = commandArguments([{ type: 'folder', path: 'C:/a' }, { type: 'npm', package: 'x', version: '1.0.0' }, { type: 'git', repo: 'https://github.com/o/r', ref: 'main' }],
+  const args = commandArguments([{ type: 'folder', path: 'C:/a' }, { type: 'npm', package: 'x', version: '1.0.0' }, { type: 'git', repo: 'https://github.com/o/r' }],
     { kinds: ['skill'], tools: [], mode: 'ai', origin: 'local' });
-  assert.deepEqual(args, ['C:/a', 'npm:x@1.0.0', 'https://github.com/o/r', '--ref', 'main', '--kinds', 'skill', '--mode', 'ai', '--origin', 'local']);
+  assert.deepEqual(args, ['C:/a', 'npm:x@1.0.0', 'https://github.com/o/r', '--kinds', 'skill', '--mode', 'ai', '--origin', 'local']);
+  // The command takes one --ref for the whole run and refuses it for a target that is not Git.
+  assert.deepEqual(commandArguments([{ type: 'git', repo: 'https://github.com/o/r', ref: 'main' }, { type: 'git', repo: 'https://gitlab.com/o/s', ref: 'main' }], {}),
+    ['https://github.com/o/r', 'https://gitlab.com/o/s', '--ref', 'main']);
   assert.throws(() => commandArguments([{ type: 'git', repo: 'https://github.com/o/r', ref: 'a' }, { type: 'git', repo: 'https://gitlab.com/o/r', ref: 'b' }], {}), /one Git ref/);
   assert.throws(() => commandArguments([{ type: 'git', repo: 'file:///x' }], {}));
   assert.throws(() => commandArguments([], {}));

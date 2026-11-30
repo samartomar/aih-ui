@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { SERVICE_ENTRY } from './service-client.mjs';
+import { SERVICE_ENTRY, callServiceAsync } from './service-client.mjs';
 
 const MAPPING = 'aih-workbench-scan-mapping/1';
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -12,14 +12,20 @@ const DIGEST = /^[a-f0-9]{64}$/;
 const LIMIT = 24 * 1024 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function startService(consumerDir, request, env = {}) {
+// A run of the Scan host that never answers would hold its folder and its slot for good.
+const SCAN_HOST_LIMIT_MS = 30 * 60 * 1000;
+
+function startService(consumerDir, request, env = {}, limitMs = SCAN_HOST_LIMIT_MS) {
   const child = spawn(process.execPath, [SERVICE_ENTRY], { cwd: consumerDir, env: { ...process.env, ...env }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const promise = new Promise(resolveAnswer => {
     const out = [], err = [];
+    const timer = setTimeout(() => { stop(child); resolveAnswer({ ok: false, timedOut: true, error: 'core service did not answer in time' }); }, limitMs);
+    timer.unref?.();
     child.stdout.on('data', chunk => out.push(chunk));
     child.stderr.on('data', chunk => err.push(chunk));
-    child.on('error', error => resolveAnswer({ ok: false, error: `core service failed: ${error.message}` }));
+    child.on('error', error => { clearTimeout(timer); resolveAnswer({ ok: false, error: `core service failed: ${error.message}` }); });
     child.on('close', status => {
+      clearTimeout(timer);
       const stdout = Buffer.concat(out).toString('utf8');
       try { resolveAnswer({ closed: status, ...JSON.parse(stdout) }); }
       catch { resolveAnswer({ ok: false, closed: status, error: `core service exited ${status}: ${Buffer.concat(err).toString('utf8').trim().slice(0, 500)}` }); }
@@ -61,12 +67,76 @@ export function reviewedRequest(input) {
   return request;
 }
 
-export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], env = {} }) {
+// The consent a person gave for AI analysis is bound to the targets and provider the host showed them, for this long.
+const CONSENT_MS = 10 * 60 * 1000;
+const NOT_ENABLED = 'AI analysis is switched off on this host. The operator turns it on with AIH_APPROVED_SCAN_AI=on; until then Scan runs static checks only and nothing is sent to an AI provider.';
+
+export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], env = {}, managed = false, project, limitMs = SCAN_HOST_LIMIT_MS,
+  aiEnabled = () => process.env.AIH_APPROVED_SCAN_AI === 'on', aiProvider = () => process.env.SKILLSPECTOR_PROVIDER }) {
   const root = stateDirectory ? join(stateDirectory, 'scan-output') : undefined;
   const active = new Map();
+  const offers = new Map();
+  let advisoryRead; // Where a live advisory check would go, read once per configured value.
+  let listing; // The last listing and the folder signature it was read at; dropped whenever a run starts or ends.
 
   async function service(request) {
-    return startService(consumerDir, request, env).promise;
+    return startService(consumerDir, request, env, 2 * 60 * 1000).promise;
+  }
+
+  const providerName = () => { const name = aiProvider(); return typeof name === 'string' && /^[a-z0-9_-]{1,40}$/i.test(name) ? name : null; };
+  const refuseAi = reason => Object.assign(new Error(reason), { aiRefusal: true });
+
+  /** Every target an AI run would read, as the host resolves it. A managed host bounds local paths to the member's configured project. */
+  async function aiTargets(request) {
+    const local = async path => {
+      const resolved = await realpath(path).catch(() => { throw refuseAi('A local target could not be opened.'); });
+      if (managed) {
+        const base = project && await realpath(project).catch(() => null);
+        const name = base && relative(base, resolved);
+        if (!base || name === '..' || name.startsWith('..' + sep) || isAbsolute(name)) throw refuseAi('On a managed host AI analysis may read only the configured project folder.');
+      }
+      return resolved;
+    };
+    const describe = async target => {
+      switch (target?.type) {
+        case 'folder': case 'npm-file': return { type: target.type, path: await local(target.path) };
+        case 'git': return { type: 'git', repo: target.repo, ref: target.ref ?? null, path: target.path ?? null };
+        case 'npm': return { type: 'npm', package: target.package, version: target.version };
+        case 'remote': return { type: 'remote', url: target.url };
+        default: throw refuseAi('Choose a supported Scan source.');
+      }
+    };
+    if (request.items) return Promise.all(request.items.map(async item => ({ type: 'folder', path: await local(item.path) })));
+    if (request.targets) return Promise.all(request.targets.map(describe));
+    return [await describe(request.source ?? { type: 'folder', path: request.folder })];
+  }
+  const consentDigest = (request, targets) => sha256(Buffer.from(JSON.stringify({ provider: providerName(), mode: request.mode, kinds: request.kinds, tools: request.tools, targets })));
+
+  /** The host's own statement of what AI analysis would read and where it would go. Consent is given to this, not to a checkbox. */
+  async function consentOffer(input) {
+    const request = reviewedRequest({ ...input, mode: 'ai' });
+    if (!aiEnabled()) return { status: 'refused', reason: NOT_ENABLED };
+    let targets;
+    try { targets = await aiTargets(request); } catch (error) { if (error.aiRefusal) return { status: 'refused', reason: error.message }; throw error; }
+    for (const [token, offer] of offers) if (offer.expires < Date.now()) offers.delete(token);
+    if (offers.size >= 64) return { status: 'refused', reason: 'Too many open AI consent offers. Try again shortly.' };
+    const token = randomUUID();
+    offers.set(token, { digest: consentDigest(request, targets), expires: Date.now() + CONSENT_MS });
+    return { status: 'ready', token, expiresInSeconds: CONSENT_MS / 1000, provider: providerName(),
+      providerNote: providerName() ? 'Scanned content is sent to the ' + providerName() + ' provider configured for SkillSpector.'
+        : 'No AI provider is configured for SkillSpector, so AI mode runs static checks only and nothing is sent.', targets };
+  }
+
+  /** AI mode runs only when the operator switched it on and the consent token names exactly these targets and this provider. Each token is used once. */
+  async function aiPermission(input, request) {
+    if (!aiEnabled()) return { ok: false, reason: NOT_ENABLED };
+    const offer = typeof input?.aiConsent === 'string' ? offers.get(input.aiConsent) : undefined;
+    if (!offer || offer.expires < Date.now()) return { ok: false, reason: 'Review the targets and provider for AI analysis, and confirm them, before the run.' };
+    offers.delete(input.aiConsent);
+    let targets;
+    try { targets = await aiTargets(request); } catch (error) { if (error.aiRefusal) return { ok: false, reason: error.message }; throw error; }
+    return consentDigest(request, targets) === offer.digest ? { ok: true }
+      : { ok: false, reason: 'The targets or provider changed after you confirmed them. Review them again.' };
   }
 
   async function retained(outDir, brief) {
@@ -92,16 +162,28 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], e
 
   async function run(input) {
     if (!root) return { status: 'unavailable', reason: 'This Workbench host keeps no durable Scan output.', results: [] };
+    // The id is claimed in the same step that checks it: an await between the two let two requests share one folder.
     const runId = ID.test(input?.runId ?? '') && !active.has(input.runId) ? input.runId : randomUUID();
+    const state = { child: null, cancelled: false };
+    active.set(runId, state);
     const request = reviewedRequest(input);
-    await mkdir(root, { recursive: true });
-    const outDir = join(root, runId);
-    const job = startService(consumerDir, { ...request, op: 'repositoryScan', outDir }, env);
-    active.set(runId, { child: job.child, cancelled: false });
+    request.aiConsent = false;
     let answer;
-    try { answer = await job.promise; } finally { /* cleanup below */ }
-    const state = active.get(runId);
-    active.delete(runId);
+    const outDir = join(root, runId);
+    try {
+      if (request.mode === 'ai') {
+        const permission = await aiPermission(input, request);
+        if (!permission.ok) return { status: 'refused', reason: permission.reason, results: [], runId };
+        request.aiConsent = true;
+      }
+      await mkdir(root, { recursive: true });
+      if (!state.cancelled) {
+        const job = startService(consumerDir, { ...request, op: 'repositoryScan', outDir }, env, limitMs);
+        state.child = job.child;
+        if (state.cancelled) stop(job.child);
+        answer = await job.promise;
+      } else answer = { ok: false };
+    } finally { active.delete(runId); listing = undefined; }
     const exists = await stat(outDir).then(entry => entry.isDirectory(), () => false);
     if (state.cancelled) {
       const kept = exists ? await retained(outDir, false) : { keys: [], results: [], problems: [] };
@@ -111,7 +193,7 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], e
         reason: `Cancelled. ${kept.keys?.length ?? 0} completed result${kept.keys?.length === 1 ? '' : 's'} kept in the output folder; unfinished targets were not scanned.`,
         output: { runId, directory: outDir, keys: kept.keys ?? [], problems: kept.problems ?? [], mapping, sourcesRecorded: false } };
     }
-    if (!answer.ok) return { status: 'refused', reason: 'The Scan host could not assess this source.', results: [], runId };
+    if (!answer.ok) return { status: 'refused', reason: answer.timedOut ? 'Scan did not finish in time and was stopped.' : 'The Scan host could not assess this source.', results: [], runId };
     const { ok, closed, ...body } = answer;
     if (!exists) return { ...body, runId };
     const kept = await retained(outDir, true);
@@ -123,23 +205,32 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], e
     const state = active.get(runId);
     if (!state) return false;
     state.cancelled = true;
-    stop(state.child);
+    if (state.child) stop(state.child);
     return true;
   }
 
   async function runs() {
     if (!root) return [];
-    const names = await readdir(root, { withFileTypes: true }).catch(() => []);
+    const names = (await readdir(root, { withFileTypes: true }).catch(() => [])).filter(row => row.isDirectory() && ID.test(row.name));
+    // One signature of what the folder holds: an unchanged folder is answered from the last listing without starting a process.
+    const signature = (await Promise.all(names.map(async row => row.name + ':' + await stat(join(root, row.name)).then(entry => entry.mtimeMs, () => 0) + ':' +
+      await stat(join(root, row.name + '.mapping.json')).then(entry => entry.mtimeMs, () => 0)))).join('|');
+    if (listing?.signature === signature) return listing.value;
+    const outDirs = names.map(row => join(root, row.name));
+    const answer = outDirs.length ? await service({ op: 'scanRetainedMany', outDirs, brief: true }) : { ok: true, runs: [] };
+    const kept = new Map((answer.ok ? answer.runs : []).map(row => [row.outDir, row]));
     const found = [];
-    for (const entry of names.filter(row => row.isDirectory() && ID.test(row.name))) {
+    for (const entry of names) {
       const outDir = join(root, entry.name);
       const mapping = await readFile(join(root, entry.name + '.mapping.json')).then(bytes => ({ bytes, value: JSON.parse(bytes) }), () => null);
-      const kept = await retained(outDir, true);
+      const read = kept.get(outDir) ?? { keys: [], problems: [{ reason: answer.error ?? 'unreadable' }] };
       found.push({ runId: entry.name, directory: outDir, createdAt: mapping?.value?.createdAt, outcome: mapping?.value?.outcome,
         mapping: mapping ? { file: entry.name + '.mapping.json', sha256: sha256(mapping.bytes), bytes: mapping.bytes.length } : undefined,
-        keys: kept.keys, problems: kept.problems });
+        keys: read.keys, problems: read.problems });
     }
-    return found.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const value = found.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    if (answer.ok) listing = { signature, value };
+    return value;
   }
 
   async function readFileFor({ run: runId, key, file, sha256: expected, mapping }) {
@@ -170,10 +261,10 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], e
     'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(value));
 
   async function handle(request, response, pathname) {
-    if (!['/api/repository-scan-cancel', '/api/scan-output', '/api/scan-output-file', '/api/scan-advisories', '/api/scan-coverage', '/api/scan-environment'].includes(pathname)) return false;
+    if (!['/api/repository-scan-cancel', '/api/scan-output', '/api/scan-output-file', '/api/scan-advisories', '/api/scan-coverage', '/api/scan-environment', '/api/scan-ai-consent'].includes(pathname)) return false;
     const host = request.headers.host;
     if (![`127.0.0.1:${request.socket.localPort}`, `localhost:${request.socket.localPort}`].includes(host) ||
-      request.headers['sec-fetch-site'] === 'cross-site' || (request.headers.origin && request.headers.origin !== `http://${host}`)) {
+      (request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'same-origin') || (request.headers.origin && request.headers.origin !== `http://${host}`)) {
       reply(response, 403, { status: 'refused', reason: 'Same-origin Workbench request required.' });
       return true;
     }
@@ -190,10 +281,13 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], e
         reply(response, error.code === 'changed' ? 409 : 404, { status: 'failed', reason: error.code ? error.message : 'The retained file is unavailable.' });
       }
     } else if (pathname === '/api/scan-environment' && request.method === 'GET') {
-      const provider = process.env.SKILLSPECTOR_PROVIDER;
-      reply(response, 200, { status: 'read', ai: { configuredProvider: typeof provider === 'string' && /^[a-z0-9_-]{1,40}$/i.test(provider) ? provider : null },
+      const configured = process.env.AIH_APPROVED_ADVISORY_ENDPOINT ?? '';
+      if (advisoryRead?.configured !== configured) advisoryRead = { configured, answer: await service({ op: 'scanAdvisoryEndpoint' }) };
+      const advisory = advisoryRead.answer;
+      reply(response, 200, { status: 'read', ai: { enabled: aiEnabled(), configuredProvider: providerName() },
+        advisory: advisory.ok ? { status: advisory.status, custom: advisory.custom, origin: advisory.origin, reason: advisory.reason } : { status: 'unavailable' },
         output: { durable: Boolean(root) }, frameworks });
-    } else if (request.method === 'POST' && ['/api/repository-scan-cancel', '/api/scan-advisories', '/api/scan-coverage'].includes(pathname)) {
+    } else if (request.method === 'POST' && ['/api/repository-scan-cancel', '/api/scan-advisories', '/api/scan-coverage', '/api/scan-ai-consent'].includes(pathname)) {
       if (request.headers.origin !== `http://${host}` || request.headers['content-type'] !== 'application/json') {
         reply(response, 403, { status: 'refused', reason: 'Same-origin Workbench request required.' });
         return true;
@@ -203,7 +297,8 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], e
       for await (const chunk of request) { size += chunk.length; if (size > 4 * 1024 * 1024) { reply(response, 413, { reason: 'Request too large.' }); return true; } chunks.push(chunk); }
       let input;
       try { input = JSON.parse(Buffer.concat(chunks)); } catch { input = null; }
-      if (pathname === '/api/repository-scan-cancel') reply(response, 200, { status: ID.test(input?.run ?? '') && cancel(input.run) ? 'cancelling' : 'unknown-run' });
+      if (pathname === '/api/scan-ai-consent') reply(response, 200, input && typeof input === 'object' ? await consentOffer(input) : { status: 'refused', reason: 'Choose what to scan.' });
+      else if (pathname === '/api/repository-scan-cancel') reply(response, 200, { status: ID.test(input?.run ?? '') && cancel(input.run) ? 'cancelling' : 'unknown-run' });
       else if (pathname === '/api/scan-advisories') {
         if (!root || !ID.test(input?.run ?? '') || !KEY.test(input?.key ?? '')) reply(response, 400, { status: 'invalid', reason: 'Choose a retained assessment.' });
         else {
@@ -220,5 +315,5 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], e
     return true;
   }
 
-  return { run, cancel, runs, handle, root };
+  return { run, cancel, runs, handle, root, consentOffer };
 }

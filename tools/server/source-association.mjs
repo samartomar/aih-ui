@@ -1,24 +1,15 @@
-import { spawn } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { SERVICE_ENTRY } from './service-client.mjs';
+import { callServiceAsync } from './service-client.mjs';
 
-function call(consumerDir, request, env = {}) {
-  return new Promise(resolveAnswer => {
-    const child = spawn(process.execPath, [SERVICE_ENTRY], { cwd: consumerDir, env: { ...process.env, ...env }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    const out = [];
-    child.stdout.on('data', chunk => out.push(chunk));
-    child.on('error', error => resolveAnswer({ ok: false, error: error.message }));
-    child.on('close', () => { try { resolveAnswer(JSON.parse(Buffer.concat(out))); } catch { resolveAnswer({ ok: false, error: 'unreadable service answer' }); } });
-    child.stdin.end(JSON.stringify(request));
-  });
-}
+// One request, one child, stopped when it does not answer in time.
+const call = (consumerDir, request, env = {}) => callServiceAsync(consumerDir, request, { env });
 
 /** Ties a queued source to the Scan results that cover exactly its material, optionally scanning a project folder first. */
 export function createSourceAssociation({ consumerDir, scanRuns, project, env = {} }) {
   const reply = (response, status, value) => response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(value));
   async function projectFolder(path) {
-    if (!project || typeof path !== 'string' || path.startsWith('/') || /[\:\0]/.test(path) || path.split('/').includes('..')) return null;
+    if (!project || typeof path !== 'string' || path.startsWith('/') || /[\\:\u0000-\u001f]/.test(path) || path.split('/').includes('..')) return null;
     const root = await realpath(project).catch(() => null);
     const folder = root && await realpath(join(root, path)).catch(() => null);
     const name = folder && relative(root, folder);

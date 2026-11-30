@@ -21,15 +21,20 @@ export function matchSummaries(summaries, repo) {
     const first = files[0];
     const prefixes = (bySha.get(first.sha256) ?? []).filter(file => file.mode === first.mode && (file.path === first.path || file.path.endsWith('/' + first.path)))
       .map(file => file.path.slice(0, file.path.length - first.path.length));
-    let best = { count: 0 };
+    let best = { count: 0 }, partial;
     for (const prefix of prefixes) {
       const count = files.filter(file => { const found = byPath.get(prefix + file.path); return found && found.sha256 === file.sha256 && found.mode === file.mode; }).length;
       if (count > best.count) best = { prefix, count };
       if (count === files.length) {
         const inFolder = repo.filter(file => prefix === '' || file.path.startsWith(prefix)).length;
-        return { ...row, matched: true, folder: prefix.replace(/\/$/, '') || '.', exactFolder: inFolder === files.length };
+        // Matched means the summary covers exactly the files of one folder. Listing only some of them says nothing about the rest.
+        if (inFolder === files.length) return { ...row, matched: true, folder: prefix.replace(/\/$/, '') || '.', exactFolder: true };
+        partial ??= { folder: prefix.replace(/\/$/, '') || '.', inFolder };
       }
     }
+    if (partial) return { ...row, matched: false, folder: partial.folder, exactFolder: false, inFolder: partial.inFolder,
+      reason: 'Every listed file is in "' + partial.folder + '" with the same bytes and mode, but the summary lists ' + files.length + ' of the ' + partial.inFolder +
+        ' files there. It does not cover the rest of the folder.' };
     const missing = files.find(file => !prefixes.some(prefix => { const found = byPath.get(prefix + file.path); return found?.sha256 === file.sha256 && found.mode === file.mode; })) ?? first;
     return { ...row, matched: false, reason: best.count
       ? best.count + ' of ' + files.length + ' files match. "' + missing.path + '" is missing or differs at this revision.'

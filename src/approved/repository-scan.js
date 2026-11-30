@@ -49,12 +49,51 @@ export function repositoryScan(host, api) {
   several.placeholder = 'One target per line: an absolute folder, npm-file:<tarball>, npm:<name>@<version>, mcp-url:<url>, or https://github.com/owner/repo [ref]';
   const mode = node('select');
   mode.append(new Option('Static analysis only (no content leaves this machine)', 'static'), new Option('Static and AI analysis', 'ai'));
-  const consent = checkbox('Send the scanned content to the AI provider configured for SkillSpector', false, () => updateSubmit());
+  // Consent is given to what the host lists below (the exact targets and the provider), not to a bare checkbox. The host issues a one-use token for that list.
+  let consentToken = null;
+  const offered = node('ul', null, 'ix-evidence-files');
   const provider = hint('');
+  const aiOption = mode.querySelector('option[value="ai"]');
+  const consent = checkbox('Send the scanned content to the provider and targets listed here', false, checked => {
+    consentToken = null;
+    offered.replaceChildren();
+    if (checked) reviewOffer(); else updateSubmit();
+  });
+  const consentBox = () => consent.querySelector('input');
+  function resetConsent(message) {
+    const had = consentToken !== null || consentBox().checked;
+    consentToken = null;
+    consentBox().checked = false;
+    offered.replaceChildren();
+    if (had && message) provider.textContent = message;
+  }
+  async function reviewOffer() {
+    provider.textContent = 'Asking this host what the run would read and where it would go…';
+    try {
+      const response = await fetch('/api/scan-ai-consent', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request()), signal: api.signal });
+      const offer = await response.json();
+      if (offer.status !== 'ready' || typeof offer.token !== 'string') throw new Error(offer.reason ?? 'This host did not offer AI analysis.');
+      consentToken = offer.token;
+      provider.textContent = offer.providerNote + ' Confirmed for these targets only; change one and you confirm again.';
+      offered.replaceChildren(...offer.targets.map(target => node('li', [target.type, target.path ?? target.repo ?? target.url ?? (target.package + '@' + target.version),
+        target.ref ? 'ref ' + target.ref : null].filter(Boolean).join(' · '))));
+    } catch (error) {
+      if (api.signal.aborted) return;
+      consentToken = null;
+      consentBox().checked = false;
+      provider.textContent = error.message;
+    }
+    updateSubmit();
+  }
   fetch('/api/scan-environment', { signal: api.signal }).then(response => response.json()).then(environment => {
+    if (environment?.ai?.enabled === false) {
+      aiOption.disabled = true;
+      provider.textContent = 'AI analysis is switched off on this host. Its operator turns it on with AIH_APPROVED_SCAN_AI=on. Scans run static checks only and send nothing.';
+      return;
+    }
     const name = environment?.ai?.configuredProvider;
     provider.textContent = name
-      ? 'SkillSpector is configured for the ' + name + ' provider. AI mode would send the scanned content there.'
+      ? 'SkillSpector is configured for the ' + name + ' provider. Choosing AI mode lists exactly what would be sent there before you confirm.'
       : 'No AI provider is configured for SkillSpector. AI mode then runs static checks only and Scan reports that AI was not available.';
   }, () => {});
   const kinds = ['skill', 'agent', 'command', 'rule', 'hook', 'mcp'];
@@ -71,7 +110,7 @@ export function repositoryScan(host, api) {
   const toolGroup = node('fieldset');
   toolGroup.append(node('legend', 'Static analyzers · Scan defaults when empty'),
     ...tools.map(tool => checkbox(tool, false, checked => checked ? selectedTools.add(tool) : selectedTools.delete(tool))));
-  settings.append(kindGroup, toolGroup, field('Analysis mode', mode), provider, consent);
+  settings.append(kindGroup, toolGroup, field('Analysis mode', mode), provider, consent, offered);
   function updateSource() {
     const type = source.value;
     const labels = { git: 'HTTPS repository URL', npm: 'Package name', 'npm-file': 'Local tarball path', remote: 'MCP URL' };
@@ -89,13 +128,13 @@ export function repositoryScan(host, api) {
   }
   function updateSubmit() {
     const value = (source.value === 'folder' ? folder : source.value === 'items' ? prepared : source.value === 'targets' ? several : subject).value.trim();
-    const needsConsent = mode.value === 'ai' && !consent.querySelector('input').checked;
+    const needsConsent = mode.value === 'ai' && !consentToken;
     submit.disabled = !value || needsConsent || submit.dataset.running === 'true';
   }
   function request() {
     const type = source.value;
     const value = subject.value.trim();
-    const common = { kinds: [...selectedKinds], tools: [...selectedTools], mode: mode.value, aiConsent: consent.querySelector('input').checked };
+    const common = { kinds: [...selectedKinds], tools: [...selectedTools], mode: mode.value, aiConsent: consentToken ?? false };
     if (type === 'folder') return { ...common, folder: folder.value.trim() };
     if (type === 'targets') return { ...common, targets: several.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(targetOf) };
     if (type === 'items') return { ...common, items: prepared.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
@@ -202,13 +241,16 @@ export function repositoryScan(host, api) {
     } finally {
       delete submit.dataset.running;
       cancel.hidden = true;
+      resetConsent();
       updateSubmit();
     }
   }, true);
   const localFolder = field('Local repository folder', folder);
   source.addEventListener('change', updateSource);
-  for (const control of [subject, folder, prepared, several, mode]) control.addEventListener('input', updateSubmit);
-  mode.addEventListener('change', updateSubmit);
+  for (const control of [subject, folder, prepared, several, mode, ref, path, version, itemKind, source]) {
+    control.addEventListener('input', () => { resetConsent('The targets changed, so AI analysis needs to be confirmed again.'); updateSubmit(); });
+    control.addEventListener('change', () => { resetConsent('The targets changed, so AI analysis needs to be confirmed again.'); updateSubmit(); });
+  }
   updateSource();
   const picker = fileField('Open a saved Workbench Scan export', '.json,application/json', async file => {
     if (submit.dataset.running === 'true') throw new Error('Wait for the repository scan to finish before opening an export.');

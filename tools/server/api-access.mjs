@@ -34,6 +34,7 @@ export const endpointAccess = new Map(Object.entries({
   // Scan runs, retained output, coverage and advisories: every role scans its own content.
   '/api/repository-scan-cancel': 'member',
   '/api/scan-environment': 'read',
+  '/api/scan-ai-consent': 'member',
   '/api/scan-output': 'member',
   '/api/scan-output-file': 'member',
   '/api/scan-advisories': 'member',

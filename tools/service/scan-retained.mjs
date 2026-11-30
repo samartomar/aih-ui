@@ -53,3 +53,14 @@ export async function scanRetained({ outDir, brief = false }) {
   return { status: 'read', keys, problems, results,
     archive: entries.length ? { format: 'aih-workbench-local-scan/1', entries, unscanned: [] } : undefined };
 }
+
+/** The listing of several retained output folders in one process: each folder's keys and problems, read once. */
+export async function scanRetainedMany({ outDirs, brief = true }) {
+  if (!Array.isArray(outDirs) || outDirs.length > 500) throw new Error('Choose up to 500 retained Scan output folders.');
+  const runs = [];
+  for (const outDir of outDirs) {
+    try { const { keys, problems } = await scanRetained({ outDir, brief }); runs.push({ outDir, keys, problems }); }
+    catch (error) { runs.push({ outDir, keys: [], problems: [{ reason: error.message ?? 'unreadable' }] }); }
+  }
+  return { status: 'read', runs };
+}
