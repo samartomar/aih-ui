@@ -132,7 +132,8 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
           ...(enterprise ? sourceFacts('Policy source at Prepare', result.source) : []), ['Core review digest', review.reviewDigest],
           ['Catalog data commit', review.plan?.data?.commit], ...reviewFacts(result)]));
         if (review.steps?.length) output.append(node('h4', 'Core reviewed changes'),
-          list(review.steps.map(step => step.sentence ?? [step.op, step.path].filter(Boolean).join(' '))));
+          list(review.steps.map(step => (step.sentence ?? [step.op, step.path].filter(Boolean).join(' ')) +
+            (step.effect === 'already-satisfied' ? ' · already satisfied, nothing to write' : ''))));
         if (result.entries?.length) {
           const effects = result.entries.flatMap(entry => (entry.members ?? []).map(member => [member.action, member.path].filter(Boolean).join(' · ')));
           if (effects.length) output.append(list(effects));
@@ -213,6 +214,8 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
         if (outcome.runId) {
           output.append(action('Save Core run result', () => downloadJson('workbench-run-result.json', outcome)));
         }
+        if (outcome.steps?.some(step => step.application)) output.append(node('h4', 'Step outcomes'),
+          list(outcome.steps.map(step => ['Step ' + step.step, step.application, step.verification?.status].filter(Boolean).join(' · '))));
         if (outcome.members?.length) output.append(list(outcome.members.map(member =>
           [member.path, member.outcome ?? member.application, member.check].filter(Boolean).join(' · '))));
       } catch (error) {
