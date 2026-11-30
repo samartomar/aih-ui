@@ -200,6 +200,17 @@ for (const mode of ['personal', 'enterprise']) {
     state.entries = [{ managementId: 'one', claims: [{ cli: 'codex', project: folder }], members: [] }];
     assert.match((await api.prepare({ ...request, operation: 'update', managementId: 'one' })).reason, /beyond/, 'an update never prepares one');
     assert.equal(state.calls.length, asked);
+    // At user scope the same setup is reviewed the same way: no id, no handle, and no Apply for any invented one.
+    const account = await setupFixture(t, [{ ...setupStep, root: 'user' }]);
+    account.state.steps = [{ step: 0, op: 'upstream-setup', effect: 'run-program', root: 'user', program: { argv: ['node', 'setup.mjs'] } }];
+    const wide = make(account.options), reviewed = await wide.prepare({ ...request, binding: account.project, scope: 'user' });
+    assert.deepEqual([reviewed.status, reviewed.code, reviewed.scope, reviewed.id, reviewed.handle], ['review-only', 'PROGRAM_REVIEW_ONLY', 'user', undefined, undefined]);
+    assert.deepEqual([account.state.request.scope, account.state.request.profiles], ['user', []]);
+    for (const id of [undefined, null, session, 'digest']) {
+      assert.equal((await wide.apply({ id, reviewDigest: 'digest', session, confirmed: true, allowPartial: true })).status, 'unavailable');
+    }
+    assert.match((await wide.prepare({ ...request, binding: account.project, scope: 'project' })).reason, /Choose the user scope/);
+    assert.ok(!account.state.calls.includes('apply'));
     const mixed = await setupFixture(t, [setupStep, { op: 'write', root: 'project', item: 'one.skill.a' }]);
     assert.match((await make(mixed.options).prepare({ ...request, binding: mixed.project })).reason, /beyond/);
     assert.deepEqual(mixed.state.calls, []);

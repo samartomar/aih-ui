@@ -7,7 +7,8 @@ export const entryText = entry => !entry ? 'None' : !entry.obligation ? JSON.str
   entry.content ? [entry.content.framework, entry.content.item, entry.content.kind && 'kind ' + entry.content.kind,
     entry.content.recipe && 'recipe ' + entry.content.recipe.id].filter(Boolean).join(' / ') || 'all content'
     : entry.change ? 'change ' + (entry.inputs?.name?.fixed ?? entry.change.identity) : '',
-  'scopes: ' + list(entry.scopes, 'any'), 'CLIs: ' + list(entry.clients, 'any'), 'repositories: ' + list(entry.repositories, 'any')].filter(Boolean).join(' · ');
+  'scopes: ' + list(entry.scopes, 'any'), 'CLIs: ' + list(entry.clients, 'any'), 'repositories: ' + list(entry.repositories, 'any'),
+  entry.change && entry.lifecycle?.remove === true ? 'removal permitted' : ''].filter(Boolean).join(' · ');
 
 /** The rule that writes exactly this entry, or null when the form cannot express it. */
 export function entryRule(entry, data) {

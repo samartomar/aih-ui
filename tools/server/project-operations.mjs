@@ -105,7 +105,7 @@ const isSetup = step => step?.op === 'upstream-setup';
 /** Why this plan cannot be prepared here, or null. Programs other than a reviewed native plugin need their own review. */
 export function projectPlanReason(plan, { scope, plugins = false, setups = false }) {
   if (plan?.status !== 'ok' || !plan.plan.length) return 'A complete placement plan is required.';
-  // Its review alone starts nothing. Other steps could fetch files or ask a client.
+  // Its review alone starts no client and no setup. Other steps could fetch files or ask a client.
   const alone = setups && plan.plan.every(isSetup);
   for (const step of plan.plan) {
     if (step.op === 'plugin' && plugins) continue;
@@ -273,7 +273,7 @@ export async function buildProjectRequest(modules, { source, items, client, proj
   // A mixed plan also places Catalog's own duplicate report and resolver, which its library content documents.
   const contents = planContents(modules.reader, planned.parts);
   // Core runs the installed client's version command for every profile it is given, and proving a recipe needs those
-  // profiles. A setup that is only read names neither, so preparing its review starts nothing.
+  // profiles. A setup that is only read names neither, so preparing its review starts no client.
   const reviewOnly = plan.plan.some(isSetup);
   const { recipeProof, ...unproven } = planned.parts;
   const parts = reviewOnly ? { ...unproven, profiles: [] } : planned.parts;

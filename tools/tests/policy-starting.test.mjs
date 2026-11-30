@@ -403,3 +403,12 @@ test('an entry with the same values that no rule wrote stays listed', async () =
   const base = { ...made, entries: [...made.entries, twin] };
   assert.equal(importedEntries({ ...authoring, base }, data).filter(row => row.entry.id.startsWith('review-rule-')).length, 1);
 });
+
+test('a review says in words when a file entry gains or loses the permission to be removed', () => {
+  const entry = { id: 'a', obligation: 'permitted', change: { identity: 'sha256:x' }, inputs: { name: { fixed: 'a.md' } }, lifecycle: { replace: false } };
+  const open = { ...entry, lifecycle: { replace: false, remove: true } };
+  const [before, after] = changeText({ change: 'changed', before: entry, after: open }).split(' · after: ');
+  assert.ok(!before.includes('removal permitted') && after.endsWith('removal permitted'));
+  assert.ok(!changeText({ change: 'changed', before: open, after: entry }).split(' · after: ')[1].includes('removal permitted'));
+  assert.ok(!changeText({ change: 'added', after: { ...open, lifecycle: { remove: 'yes' } } }).includes('removal permitted'));
+});

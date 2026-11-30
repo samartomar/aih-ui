@@ -96,7 +96,7 @@ export function reviewEffects(result) {
       ['Core can verify', clone ? 'That the clone is at ' + clone.commit + '. ' + (program.readback ? 'It also reads the result back.' : 'No readback of the program is published.') : null],
       ['Core can later remove', clone ? 'Its clone ' + clone.into + (program.undo ? ' and what ' + program.undo.argv?.join(' ') + ' undoes' : '. No undo is published.') : null],
       ['Core cannot remove', program.cantRemove], ['Limits', step.cantPromise],
-      ['Client version', review.versions ? null : 'Not compared. Core starts no program to prepare this review.']])));
+      ['Client version', review.versions ? null : 'Not compared. No client is started to prepare this review.']])));
   }
   const byClient = new Map();
   for (const step of steps) for (const cli of step.clis ?? (step.cli ? [step.cli] : [])) byClient.set(cli, (byClient.get(cli) ?? 0) + 1);
