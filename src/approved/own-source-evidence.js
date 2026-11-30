@@ -35,7 +35,7 @@ export async function checkAssociation({ files, reference, scanLocal, signal }) 
 
 export function chooseAssociation(result, reference) {
   // Only a result that lists exactly this source's own files covers the source.
-  const matched = (result.associations ?? []).filter(row => row.matched !== false && row.exactFolder === true && row.folder === '.');
+  const matched = (result.associations ?? []).filter(row => row.matched !== false && row.exactFolder === true && row.coversSource === true);
   const pick = matched.find(row => row.scanKey === result.reference?.scanKey) ?? matched[0];
   if (!pick) return null;
   const check = result.reference?.found && result.reference.matched && result.reference.scanKey === pick.scanKey ? result.reference : null;

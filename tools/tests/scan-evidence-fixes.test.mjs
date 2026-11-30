@@ -67,9 +67,9 @@ test('a summary that lists only some of a folder is not matched to it', () => {
 test('a retained run names itself by its last folder on either separator and never authenticates', () => {
   assert.equal(runNameOf('C:\\state\\scan-output\\11111111-2222-4333-8444-555555555555'), '11111111-2222-4333-8444-555555555555');
   assert.equal(runNameOf('/state/scan-output/abc'), 'abc');
-  const rows = retainedAssociations([{ scanKey: key, matched: true, exactFolder: true, folder: '.' }, { scanKey: key, matched: true, exactFolder: true, folder: 'sub' },
-    { scanKey: key, matched: false }], 'C:\\state\\scan-output\\run-1');
-  assert.equal(rows.length, 1);
+  const whole = { scanKey: key, matched: true, exactFolder: true, folder: 'sub', files: 1, repoFiles: 1 };
+  const rows = retainedAssociations([{ ...whole, folder: '.', files: 3, repoFiles: 3 }, whole, { ...whole, repoFiles: 4 }, { scanKey: key, matched: false }], 'C:\\state\\scan-output\\run-1');
+  assert.equal(rows.length, 2, 'a result for a folder that is the whole source counts; one for part of the source does not');
   assert.equal(rows[0].run, 'run-1');
   assert.equal(rows[0].authenticated, false);
 });
@@ -106,7 +106,7 @@ test('only Scan limit codes are called resource limits', () => {
   for (const code of ['source-size', 'file-size', 'files', 'depth', 'path-length']) assert.equal(resourceLimitReason(code), true, code);
 });
 
-const association = { scanKey: key, origin: 'retained', folder: '.', exactFolder: true, matched: true, run: 'run-1', signature: 'unsigned local run', label: 'CLEAN', coverage: 'complete' };
+const association = { scanKey: key, origin: 'retained', folder: '.', exactFolder: true, matched: true, coversSource: true, files: 1, repoFiles: 1, run: 'run-1', signature: 'unsigned local run', label: 'CLEAN', coverage: 'complete' };
 
 test('an unsigned local run is never called authenticated', () => {
   const result = { associations: [association], reference: { found: true, matched: true, authenticated: false, origin: 'retained', scanKey: key, signature: 'unsigned local run' } };
@@ -124,7 +124,7 @@ test('an unsigned local run is never called authenticated', () => {
 
 test('a result that covers only part of the source is never chosen', () => {
   assert.equal(chooseAssociation({ associations: [{ ...association, exactFolder: false }] }, ''), null);
-  assert.equal(chooseAssociation({ associations: [{ ...association, folder: 'sub' }] }, ''), null);
+  assert.equal(chooseAssociation({ associations: [{ ...association, coversSource: false }] }, ''), null);
 });
 
 test('a claim read from an opened file is labelled as recorded, not repeated as fact', () => {

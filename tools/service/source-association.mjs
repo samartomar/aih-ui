@@ -10,10 +10,13 @@ export const referencedKey = text => (typeof text === 'string' ? KEY.exec(text)?
 /** A retained run's name is the last part of its folder, whatever separator the host uses. */
 export const runNameOf = outDir => String(outDir).split(/[\\/]/).filter(Boolean).at(-1);
 
+/** A summary covers a source only when it lists every one of the source's files, at one folder, with the same bytes and mode. */
+const covers = row => row.matched === true && row.exactFolder === true && Number.isInteger(row.files) && row.files === row.repoFiles;
+
 /** The rows of one retained run that cover exactly this source. A run is an unsigned local result, so it never authenticates anything. */
 export function retainedAssociations(matches, outDir) {
-  return (matches ?? []).filter(row => row.matched && row.exactFolder && row.folder === '.')
-    .map(row => ({ ...row, origin: 'retained', run: runNameOf(outDir), signature: 'unsigned local run', authenticated: false }));
+  return (matches ?? []).filter(covers)
+    .map(row => ({ ...row, coversSource: true, origin: 'retained', run: runNameOf(outDir), signature: 'unsigned local run', authenticated: false }));
 }
 
 /**
@@ -44,8 +47,8 @@ export async function sourceAssociation({ files, outDirs, reference }) {
       const verification = evidence.verification;
       const signature = verification?.verified === true ? (verification.withdrawn ? 'valid · withdrawn by the publisher' : verification.signer?.trusted === true ? 'valid · trusted signer' : 'valid · signer not trusted')
         : 'not verified' + (verification?.reason ? ' · ' + verification.reason : '');
-      const exact = row.matched && row.exactFolder && row.folder === '.';
-      referenced = { ...row, matched: exact, ...(row.matched && !exact ? { reason: 'It covers the folder "' + row.folder + '", not this whole source.' } : {}), found: true, origin: 'published', signature, summarySha256: evidence.sha256, scannedAt: evidence.assessment.summary.scannedAt,
+      const exact = covers(row);
+      referenced = { ...row, matched: exact, coversSource: exact, ...(row.matched && !exact ? { reason: 'It covers the folder "' + row.folder + '", not this whole source.' } : {}), found: true, origin: 'published', signature, summarySha256: evidence.sha256, scannedAt: evidence.assessment.summary.scannedAt,
         authenticated: exact && verification?.verified === true && !verification.withdrawn && verification.signer?.trusted === true };
       if (exact) associations.push(referenced);
     }

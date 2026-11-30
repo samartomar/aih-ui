@@ -12,8 +12,8 @@ export const quoted = (value, shell) => shell === 'powershell' ? "'" + String(va
 /** The command a person pastes where the scanner runs. Git is told not to rewrite line endings, so the bytes it checks out are the bytes the revision holds. */
 export function handoffCommand(task, shell) {
   const scope = task.path && task.path !== '.' ? './' + task.path : './';
-  return ['git -c core.autocrlf=false clone ' + quoted('https://github.com/' + task.repository + '.git', shell) + ' aih-self-scan', 'cd aih-self-scan',
-    'git -c core.autocrlf=false checkout ' + task.commitSha,
+  return ['git clone -c core.autocrlf=false ' + quoted('https://github.com/' + task.repository + '.git', shell) + ' aih-self-scan', 'cd aih-self-scan',
+    'git checkout ' + task.commitSha,
     'aih-scan scan ' + quoted(scope, shell) + ' --out ' + quoted('../aih-self-scan-' + task.id.slice(0, 8), shell) + ' --origin local'];
 }
 const localDrive = path => process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(path);

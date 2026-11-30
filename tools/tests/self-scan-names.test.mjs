@@ -108,8 +108,8 @@ test('the hand-off command is quoted for its shell, keeps bytes exact and cannot
   const powershell = handoffCommand(task, 'powershell'), posix = handoffCommand(task, 'posix');
   for (const lines of [powershell, posix]) {
     assert.equal(lines.length, 4);
-    assert.match(lines[0], /^git -c core\.autocrlf=false clone /);
-    assert.match(lines[2], /^git -c core\.autocrlf=false checkout [0-9a-f]{40}$/);
+    assert.match(lines[0], /^git clone -c core\.autocrlf=false /);
+    assert.match(lines[2], /^git checkout [0-9a-f]{40}$/);
   }
   assert.equal(powershell[3], "aih-scan scan './docs/it''s here' --out '../aih-self-scan-12345678' --origin local");
   assert.equal(posix[3], "aih-scan scan './docs/it'\\''s here' --out '../aih-self-scan-12345678' --origin local");

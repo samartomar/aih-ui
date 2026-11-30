@@ -16,7 +16,7 @@ export function matchSummaries(summaries, repo) {
   }
   return summaries.map(summary => {
     const files = summary.files ?? [];
-    const row = { scanKey: summary.scanKey, label: summary.label, coverage: summary.coverage, files: files.length };
+    const row = { scanKey: summary.scanKey, label: summary.label, coverage: summary.coverage, files: files.length, repoFiles: repo.length };
     if (!files.length) return { ...row, matched: false, reason: 'The summary lists no files to compare.' };
     const first = files[0];
     const prefixes = (bySha.get(first.sha256) ?? []).filter(file => file.mode === first.mode && (file.path === first.path || file.path.endsWith('/' + first.path)))
