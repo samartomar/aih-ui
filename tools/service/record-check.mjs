@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as producer from '@aihq/catalog/producer';
 import * as reader from '@aihq/catalog/reader';
 
@@ -29,7 +30,7 @@ export async function checkRecord({ record, files }) {
       if (!bytes || typeof file.path !== 'string' || !file.path || file.path.length > 1024 || file.path.split('/').some(part => !part || part === '.' || part === '..')) {
         return refused('Every item file needs a source-relative path and its bytes.');
       }
-      supplied.push({ path: file.path, bytes, mode: declared.get(sourceId + '/' + file.path)?.executable ? '100755' : '100644' });
+      supplied.push({ path: file.path, bytes: new Uint8Array(bytes), sha256: createHash('sha256').update(bytes).digest('hex'), mode: declared.get(sourceId + '/' + file.path)?.executable ? '100755' : '100644' });
     }
   }
   const checked = await producer.checkContent(content, supplied);

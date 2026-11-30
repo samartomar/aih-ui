@@ -102,8 +102,8 @@ function showChange(api, output, status, change) {
     ...rules.filter(rule => affected.has(rule.subject)).map(rule => 'Draft rule · ' + rule.obligation + ' · ' + (names.get(rule.subject) ?? rule.subject)),
     ...exportFindingNotes([...affected], api.workspace).map(note => 'Finding review note · ' + note.reviewer + ' · ' + (names.get(note.item) ?? note.item)),
     ...(api.published?.source ? api.published.selection.items.filter(id => affected.has(id)).map(id => 'Published permission · ' + (names.get(id) ?? id)) : []),
-    ...change.installed.filter(entry => entry.lastRun && [...touched, ...evidence].some(row => row.itemId && entry.items?.includes(row.itemId)))
-      .map(entry => 'Approved installation · ' + entry.managementId + ' · run ' + entry.lastRun.runId),
+    ...change.installed.filter(entry => [...touched, ...evidence].some(row => row.itemId && entry.items?.includes(row.itemId)))
+      .map(entry => 'Approved installation · ' + entry.managementId + (entry.lastRun?.runId ? ' · run ' + entry.lastRun.runId : '')),
   ];
   const list = (title, rows) => {
     const details = node('details');
