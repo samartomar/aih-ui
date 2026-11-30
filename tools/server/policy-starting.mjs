@@ -17,9 +17,9 @@ export function checkedStarting({ base, starting, removed }) {
   const rules = starting === undefined ? [] : checkedRules(starting?.rules);
   const items = starting?.items ?? [];
   if (!rules || !Array.isArray(items) || items.length > 256 || items.some(item => typeof item !== 'string') ||
-    (starting !== undefined && !base) || (removed !== undefined && (!Array.isArray(removed) ||
+    (starting !== undefined && (!base || !['inherit', 'grant', 'decline'].includes(starting.mcp ?? 'inherit'))) || (removed !== undefined && (!Array.isArray(removed) ||
       new Set(removed).size !== removed.length || removed.some(id => !ids.has(id))))) return null;
-  return { ...(starting !== undefined && { starting: { rules, items } }), ...(removed?.length && { removed }) };
+  return { ...(starting !== undefined && { starting: { rules, items, mcp: starting.mcp ?? 'inherit' } }), ...(removed?.length && { removed }) };
 }
 
 // The entry a rule wrote. Its identifier depended on the other rules of that policy, so both forms are tried.
@@ -56,17 +56,19 @@ export function boundRules({ base, rules, selectorOf, starting, removed = [] }) 
  * The draft's entries on its starting policy. `generated` are the entries the selection writes, `merge` places them on the
  * starting entries, and `entryId` names one generated entry.
  */
-export function startFrom({ base, bound, ruleEntries, rules, selectorOf, generated, selected, starting, removed = [], items, merge, entryId }) {
+export function startFrom({ base, bound, ruleEntries, rules, selectorOf, generated, selected, starting, removed = [], mcpChanged = false, items, merge, entryId }) {
   const held = new Map(base.entries.map(entry => [entry.id, entry]));
   const key = item => JSON.stringify([item.framework, item.item]);
   const started = new Set(starting?.items ?? []);
   const gone = id => removed.includes(id);
   const covered = item => ruleEntries.some(entry => within(entry.content, item));
-  // A rule of the starting policy already stood in for these entries. A narrower rule must not bring the wider grant back.
-  const standing = generated.filter(entry => !gone(entry.id) && (held.has(entry.id) || !entry.content?.item ||
-    !started.has(key(entry.content)) || !covered(entry.content)));
-  const result = merge({ ...base, entries: base.entries.filter(entry => !bound.dropped.has(entry.id)) }, standing);
   const lost = bound.lost.map(selectorOf).filter(content => content?.framework);
+  // A rule or the MCP choice of the starting policy already stood in for a selected item's own grant. Nothing brings that
+  // grant back until the rule is gone or the choice changes.
+  const replaced = item => started.has(key(item)) && !held.has(entryId('selected', key(item)));
+  const released = item => !covered(item) && (mcpChanged || lost.some(content => within(content, item)));
+  const standing = generated.filter(entry => !gone(entry.id) && (!entry.content?.item || !replaced(entry.content) || released(entry.content)));
+  const result = merge({ ...base, entries: base.entries.filter(entry => !bound.dropped.has(entry.id)) }, standing);
   const deselected = items.filter(item => started.has(key(item)) && !selected.has(key(item)));
   for (const item of deselected) {
     for (const prefix of ['selected', 'other-clis', 'other-scope']) {
@@ -88,8 +90,8 @@ export function startFrom({ base, bound, ruleEntries, rules, selectorOf, generat
     const wide = (entry, index) => entry.obligation !== 'prohibited' && within(entry.content, item) &&
       added.has(rules[index]) && !rules[index].clients && !rules[index].scopes && !rules[index].repositories;
     if (sameEntry(held.get(id), exclude) && ruleEntries.some(wide)) result.delete(id);
-    const released = deselected.includes(item) || lost.some(content => within(content, item));
-    if (released && !selected.has(key(item)) && !gone(id) && (!frameworks || frameworks.includes(item.framework)) &&
+    const freed = deselected.includes(item) || lost.some(content => within(content, item));
+    if (freed && !selected.has(key(item)) && !gone(id) && (!frameworks || frameworks.includes(item.framework)) &&
       ![...ruleEntries, ...result.values()].some(entry => entry.obligation !== 'prohibited' && (sameContent(entry.content, item) ||
         ruleEntries.includes(entry) && within(entry.content, item)))) result.set(id, exclude);
   }

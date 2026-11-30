@@ -48,7 +48,8 @@ export function readPolicyAuthoring(input) {
   }
   return { rules: value.rules.map(ruleOf), mcp: value.mcp,
     ...(value.base && { base: value.base }),
-    ...(value.starting && { starting: { rules: value.starting.rules.map(ruleOf), items: value.starting.items } }),
+    ...(value.starting && { starting: { rules: value.starting.rules.map(ruleOf), items: value.starting.items,
+      ...(value.starting.mcp && { mcp: value.starting.mcp }) } }),
     ...(value.removed?.length && { removed: value.removed }) };
 }
 

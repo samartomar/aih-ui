@@ -56,9 +56,9 @@ const byId = document => new Map(document.entries.map(entry => [entry.id, JSON.s
 const readers = async (document, item = subject) => (await policy.openPolicy(document)).itemClients[item] ?? [];
 
 // The page's own path from a published record to a draft.
-async function reopen(rules, changes) {
-  const built = await policy.buildPolicy(choices({ rules, mcp: 'inherit' }, changes));
-  const record = { selection: { clients: built.selection.clients, items: built.selection.items, versions, rules, mcp: 'inherit' },
+async function reopen(rules, changes, mcp = 'inherit') {
+  const built = await policy.buildPolicy(choices({ rules, mcp }, changes));
+  const record = { selection: { clients: built.selection.clients, items: built.selection.items, versions, rules, mcp },
     organization: { name: 'Fixture Org', id: built.content.id, repository: 'a/b', accountable: { name: 'Robin' } }, notes: [], artifacts: [] };
   const draft = draftFromRecord({ draft: {}, workspace: {} }, record, JSON.parse(JSON.stringify(built.content)));
   return { base: built.content, authoring: draft.policyAuthoring };
@@ -153,6 +153,27 @@ test('an untouched reopened policy keeps every byte, also when an item has both 
     assert.deepEqual(byId(content), byId(base));
     assert.equal(JSON.stringify(content.sources), JSON.stringify(base.sources));
   }
+});
+
+test('an untouched reopened MCP choice keeps every byte, and changing it replaces its own entries', async () => {
+  const server = { items: [qualified('tools.skill.review'), qualified('tools.mcp.server')] };
+  for (const mcp of ['decline', 'grant']) {
+    const { base, authoring } = await reopen([permit], server, mcp);
+    const { content, changes } = await policy.buildPolicy(choices(authoring, server));
+    assert.deepEqual(changes, []);
+    assert.deepEqual(byId(content), byId(base));
+  }
+  const { authoring } = await reopen([permit], server, 'decline');
+  const { content } = await policy.buildPolicy(choices({ ...authoring, mcp: 'grant' }, server));
+  assert.equal(content.entries.some(entry => entry.id.startsWith('mcp-decline-')), false);
+  assert.ok(content.entries.some(entry => entry.obligation === 'permitted' && entry.content?.item === 'tools.mcp.server'));
+});
+
+test('a CLI taken out of a reopened selection is prohibited for every selected item', async () => {
+  const { authoring } = await reopen([]);
+  const { content } = await policy.buildPolicy(choices(authoring, { clients: ['claude-code'] }));
+  assert.deepEqual(await readers(content, qualified('tools.skill.review')), ['claude-code']);
+  assert.ok(content.entries.some(entry => entry.obligation === 'prohibited' && entry.content?.item === 'tools.skill.review' && entry.clients?.includes('codex')));
 });
 
 test('a second rule on the same content leaves the first entry alone', async () => {

@@ -260,7 +260,7 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     const built = base && startFrom({ base, bound, ruleEntries, rules, selectorOf, generated: entries, selected: selectedIds, entryId,
       starting: edits.starting && { rules: edits.starting.rules,
         items: edits.starting.items.filter(id => exact.has(id)).map(id => itemKey(exact.get(id))) },
-      removed: edits.removed, items: inventory.items.map(pair),
+      removed: edits.removed, mcpChanged: Boolean(edits.starting) && edits.starting.mcp !== edits.mcp, items: inventory.items.map(pair),
       merge: (policy, generated) => importedSelection(policy, generated, selectedIds, selection.allowPersonal, personalIdentity) });
     const proposed = built?.proposed ?? new Map([...overridden, ...ruleEntries].map(entry => [entry.id, entry]));
     if (base && edits.mcp !== 'inherit') {
@@ -272,7 +272,7 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     }
     if (edits.mcp === 'decline') {
       const targets = [{ kind: 'mcp' }, ...inventory.items.filter(item => item.kind === 'ai-setup' && item.setup?.mcpItem &&
-        (allowedFrameworks.has(item.framework) || base)).map(item => ({ item: item.id, framework: item.framework }))];
+        (allowedFrameworks.has(item.framework) || base && edits.starting?.mcp !== 'decline')).map(item => ({ item: item.id, framework: item.framework }))];
       for (const content of targets) {
         const id = entryId('mcp-decline', JSON.stringify(content));
         // A generated identical direct permit would contradict the explicit decline.
