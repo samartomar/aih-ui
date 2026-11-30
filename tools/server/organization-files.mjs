@@ -1,12 +1,16 @@
-// The organization's supporting files are one set the published policy defines. Core holds that set as a named group, so
-// leaving a file out is a reviewed change of the group and not a file that silently stays. Everything here is derived from
-// the policy and from Core's own inventory; the browser only names files to leave out.
+// The organization's supporting files are sets the published policy defines: the files it lists for the same CLIs. Core holds
+// each set as a named group, so leaving a file out is a reviewed change of a group and not a file that silently stays.
+// Everything here is derived from the policy and from Core's own inventory; the browser only names files to leave out.
 import { createHash } from 'node:crypto';
+import { lstat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { organizationFileChange } from './enterprise-core-policy.mjs';
+import { removalPermitted, sameName } from './organization-file-rules.mjs';
 import { projectInventory } from './project-review.mjs';
 
 export const ORGANIZATION_GROUP = 'organization-files';
 const PREFIX = 'organization-file-';
+const FOLDER = 'workbench-organization';
 const refuse = (reason, extra) => Object.assign(Error(reason), { refusal: { status: 'unavailable', reason, ...extra } });
 
 export const fileManagementId = (name, prefix = PREFIX) =>
@@ -16,47 +20,76 @@ export const fileManagementId = (name, prefix = PREFIX) =>
 export const readLeaveOut = value => value === undefined ? [] : Array.isArray(value) && value.length <= 16 &&
   value.every(name => typeof name === 'string' && name.length <= 80) && new Set(value).size === value.length ? value : null;
 
+// One group for each list of CLIs. Every CLI that states a group is offered all of its files, so stating this CLI's groups
+// never drops a file that only another CLI's member sees.
+function groupId(name, policyFiles) {
+  const clients = [...new Set(policyFiles.filter(file => sameName(file.name, name)).flatMap(file => file.clients ?? []))].sort().join('.');
+  return ORGANIZATION_GROUP + '-' + (clients.length <= 100 ? clients : createHash('sha256').update(clients).digest('hex').slice(0, 24));
+}
+
 /**
- * The set this request states. `files` are the policy's files for this client. A file stays unless the policy lets members
- * leave it out. An organization file installed here that the policy no longer lists for this client is not part of the
- * set this host can state, so the group is left as it is and nothing of it is removed.
+ * The sets this request states. `policyFiles` is every file row of the policy, `files` the rows of this client. A file is
+ * one file in the project whichever CLI asks, so leaving it out needs the permission of every rule about its name.
  */
-export async function organizationSet(core, { project, files, leaveOut }) {
-  const unknown = leaveOut.find(name => !files.some(file => file.name === name && file.allowRemoval === true));
-  if (unknown !== undefined) throw refuse('The organization policy does not let members leave this file out.', { code: 'AUTHORITY_DENIED' });
+export async function organizationSet(core, { contracts, document, project, policyFiles, files, leaveOut }) {
+  for (const name of leaveOut) {
+    const rows = policyFiles.filter(file => sameName(file.name, name));
+    const permitted = files.some(file => file.name === name) && rows.every(file => file.allowRemoval === true) &&
+      await removalPermitted(contracts, document, name, organizationFileChange);
+    if (!permitted) throw refuse('The organization policy does not let members leave this file out.', { code: 'AUTHORITY_DENIED' });
+  }
   const kept = files.filter(file => !leaveOut.includes(file.name));
   if (!kept.length) throw refuse('Keep at least one organization file.');
   const inventory = await projectInventory(core, project);
   if (inventory.status !== 'ready') throw refuse('Core could not read which organization files are installed.');
-  const installed = new Set(inventory.entries.filter(entry => entry.change && entry.managementId.startsWith(PREFIX)).map(entry => entry.managementId));
-  const listed = new Set(files.map(file => fileManagementId(file.name)));
-  const earlier = [...installed].some(id => !listed.has(id));
-  if (earlier && leaveOut.length) {
-    throw refuse('An organization file that this policy does not list for this CLI is installed here. Files can be left out once it is gone.');
-  }
-  const row = name => ({ name, managementId: fileManagementId(name), installed: installed.has(fileManagementId(name)) });
-  return { kept, stated: !earlier, group: { id: ORGANIZATION_GROUP, members: kept.map(file => row(file.name)), leftOut: leaveOut.map(row) } };
+  const entries = new Map(inventory.entries.filter(entry => entry.managementId.startsWith(PREFIX)).map(entry => [entry.managementId, entry]));
+  const row = async name => ({ name, managementId: fileManagementId(name), group: groupId(name, policyFiles), installed: entries.has(fileManagementId(name)),
+    onDisk: await lstat(join(project, FOLDER, name)).then(() => true, () => false) });
+  const members = await Promise.all(kept.map(file => row(file.name))), leftOut = await Promise.all(leaveOut.map(row));
+  const listed = new Set([...members, ...leftOut].map(entry => entry.managementId));
+  // Core shows no step for a claim that owns no content, so stating a set without it would release it unseen.
+  const unseen = [...entries.values()].some(entry => !listed.has(entry.managementId) && (!entry.change || !entry.members?.length));
+  const unowned = leftOut.find(entry => entry.installed && (!entries.get(entry.managementId).change || !entries.get(entry.managementId).members?.length));
+  if (unowned) throw refuse('Core holds a claim on ' + unowned.name + ' but none of its content, so there is nothing to leave out. The file stays as it is.');
+  const set = { kept, stated: !unseen, members, leftOut };
+  if (unseen) set.note = EARLIER;
+  if (unseen && leaveOut.length) throw refuse(EARLIER_LEAVE_OUT);
+  return set;
 }
 
-export const organizationRequest = ({ kept, stated, group }) => ({
-  changes: kept.map(({ name, text }) => ({ managementId: fileManagementId(name), change: organizationFileChange(name), inputs: { name, text }, requires: [] })),
-  ...(stated && { groups: [{ id: group.id, members: group.members.map(row => row.managementId) }] }),
-});
+const EARLIER = 'A file this revision does not list for this CLI is still installed here from an earlier set. The sets were not stated to Core, so nothing is removed.';
+const EARLIER_LEAVE_OUT = 'An installed file that this revision does not list for this CLI belongs to the same set, so no file of it can be left out here. Ask your organization to list that file for this CLI again.';
+
+/** The change request for a set. Without `groups` Core leaves every group as it is. */
+export function organizationRequest({ kept, stated, members, leftOut }) {
+  const groups = new Map([...members, ...leftOut].map(row => [row.group, []]));
+  for (const row of members) groups.get(row.group).push(row.managementId);
+  return {
+    changes: kept.map(({ name, text }) => ({ managementId: fileManagementId(name), change: organizationFileChange(name), inputs: { name, text }, requires: [] })),
+    ...(stated && { groups: [...groups].map(([id, ids]) => ({ id, members: ids })) }),
+  };
+}
+
+/** The same set with no group stated: what is asked when Core would remove a file nobody left out. */
+export const unstatedSet = set => ({ ...set, stated: false, note: EARLIER });
+
+/** What was stated to Core, for the review. A set that was not stated says why instead. */
+export function statedGroups({ stated, note, members, leftOut }) {
+  if (!stated) return { groupNote: note };
+  return { groups: [...new Set([...members, ...leftOut].map(row => row.group))].map(id => ({ id,
+    members: members.filter(row => row.group === id), leftOut: leftOut.filter(row => row.group === id) })) };
+}
 
 /**
  * Core admits each change a group request states, so the removal of a member the request leaves out is asked for on its
  * own first: under this policy, with Core's own answer for every file. Its handle is not kept. Null when all may go.
  */
-export async function leftOutRefusal(core, { common, group, controls }) {
-  const ids = group.leftOut.filter(row => row.installed).map(row => row.managementId);
+export async function leftOutRefusal(core, { common, leftOut, controls }) {
+  const ids = leftOut.filter(row => row.installed).map(row => row.managementId);
   if (!ids.length) return null;
   if (typeof core.prepareRemoval !== 'function') return { status: 'unavailable', reason: 'Core does not publish removal preparation.' };
   const result = await core.prepareRemoval({ ...common, removals: ids.map(managementId => ({ managementId })) }, controls);
   const entries = result.entries ?? [];
-  for (const row of group.leftOut) {
-    const entry = entries.find(value => value.managementId === row.managementId);
-    if (entry) row.members = (entry.members ?? []).map(({ path, action, reason }) => ({ path, action, ...(reason && { reason }) }));
-  }
   const permitted = result.status === 'ok' && result.handle && ids.every(id =>
     entries.some(entry => entry.managementId === id && entry.disposition === 'prepared' && entry.status === 'ready'));
   if (permitted) return null;
@@ -67,15 +100,17 @@ export async function leftOutRefusal(core, { common, group, controls }) {
     reason: result.reason ?? 'Core did not prepare the removal of every file you left out.', diagnostics: result.diagnostics ?? result.problems ?? [] };
 }
 
-/** Why this review is not the set that was asked for, or null. Only a file left out here may be removed by it. */
-export function groupReviewProblem(review, { kept, group }) {
+/** How this review differs from the set that was asked for, or null. Only a file left out here may be removed by it. */
+export function groupReviewProblem(review, { kept, leftOut }) {
   const steps = review?.steps ?? [];
   const keptIds = new Set(kept.map(file => fileManagementId(file.name)));
-  const out = group.leftOut.filter(row => row.installed).map(row => row.managementId);
+  const out = leftOut.filter(row => row.installed).map(row => row.managementId);
   const removing = steps.filter(step => step.op === 'file.remove' || step.op === 'remove' || !keptIds.has(step.managementId));
-  if (removing.some(step => !out.includes(step.managementId))) return 'Core’s review removes a file you did not leave out. Nothing was prepared.';
+  if (removing.some(step => !out.includes(step.managementId))) {
+    return { kind: 'other', reason: out.length ? EARLIER_LEAVE_OUT : 'Core’s review removes a file you did not leave out. Nothing was prepared.' };
+  }
   if (out.some(id => !removing.some(step => step.managementId === id))) {
-    return 'Core does not hold every file you left out as part of this set yet. Apply the whole set once, then leave a file out.';
+    return { kind: 'missing', reason: 'Core does not hold every file you left out as part of this set yet. Apply the whole set once, then leave a file out. A file that an earlier set still names stays.' };
   }
   return null;
 }

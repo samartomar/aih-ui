@@ -11,7 +11,7 @@ import { publicMessage } from './public-message.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
 import { buildProjectRequest, clientInstructions, operationModules, operationRefusal, planContents, previewProjectOperation,
   removalSelection, renderedClients, reviewDetails, sharedPluginRemoval, unpermittedItems } from './project-operations.mjs';
-import { fileManagementId, groupReviewProblem, leftOutRefusal, organizationRequest, organizationSet } from './organization-files.mjs';
+import { fileManagementId, groupReviewProblem, leftOutRefusal, organizationRequest, organizationSet, statedGroups, unstatedSet } from './organization-files.mjs';
 import { applyRefusal, ownContentDenials, preparedLimit } from './apply-guard.mjs';
 import { projectLock, replacedInputs } from './project-lock.mjs';
 import { projectNativeObservation } from './project-native.mjs';
@@ -119,10 +119,11 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
           managementId:fileManagementId(name, 'personal-file-'), change:personalFileChange, inputs:{name,text}, requires:[],
         })), ...(resolutions && { resolutions }) };
         if (organizationFiles) {
-          set = await organizationSet(core, {project:bound.project, files, leaveOut});
+          set = await organizationSet(core, {contracts, document:JSON.parse(managed.text), project:bound.project,
+            policyFiles:managed.selection.files, files, leaveOut});
           Object.assign(request, organizationRequest(set));
-          const refused = await leftOutRefusal(core, {common, group:set.group, controls});
-          if (refused) return {...refused, project:bound.project, operation, scope, group:set.group};
+          const refused = await leftOutRefusal(core, {common, leftOut:set.leftOut, controls});
+          if (refused) return {...refused, project:bound.project, operation, scope};
         }
       } else {
         if (!options.instructions) controls.catalog = catalogControls(reader, version);
@@ -142,24 +143,35 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         if (!core.prepareUpdate) return unavailable('Core does not publish update preparation.');
         result = await core.prepareUpdate({ target: { project: bound.project }, scope: common.scope, updates:[{ managementIds:[managementId], request }] }, controls);
       } else if (!result) result = await core.prepare(request, controls);
+      let problem = set && result.review ? groupReviewProblem(result.review, set) : null;
+      if (problem?.kind === 'other' && set.stated && !set.leftOut.length) {
+        // Core would remove a file nobody left out: the same files are asked for again with every group left as it is.
+        set = unstatedSet(set);
+        request = {...request};
+        delete request.groups;
+        result = await core.prepare(request, controls);
+        problem = result.review ? groupReviewProblem(result.review, set) : null;
+      }
       const prepared = preparedReview(result);
-      const problem = set && ['ready', 'partial'].includes(prepared.status) ? groupReviewProblem(result.review, set) : null;
-      if (problem) return {...unavailable(problem), project:bound.project, operation, scope, group:set.group};
+      const groups = set ? statedGroups(set) : {};
+      if (problem && (['ready', 'partial'].includes(prepared.status) || problem.kind === 'other')) {
+        return {...unavailable(problem.reason), project:bound.project, operation, scope};
+      }
       const limit = preparedLimit(prepared, result.review, bound.project, built?.reviewOnly);
       if (limit) return { ...prepared, ...limit, project:bound.project, operation, scope, ...reviewDetails(built),
         affected:await affectedScope(core, {scope, project:bound.project, review:result.review}) };
       if (!['ready', 'partial'].includes(prepared.status) || !result.handle || typeof result.review?.reviewDigest !== 'string') {
         const reason = result.code === 'AUTHORITY_DENIED'
-          ? 'Core blocked this request under the current organization policy.'
+          ? ['Core blocked this request under the current organization policy.', prepared.reason].filter(Boolean).join(' ')
           : prepared.reason ?? 'Core did not prepare an applicable Enterprise change.';
-        return { ...prepared, reason };
+        return { ...prepared, reason, ...reviewDetails(built), ...groups };
       }
       if (began !== generation) return replacedInputs();
       review = {session,review:result.review,id:randomUUID(),project:bound.project,directory,handle:result.handle,
         digest:result.review.reviewDigest,source:managed.source,request,controls:heldControls(controls),staging,scope,recheck:built?.recheck,partial:prepared.status === 'partial'};
       staging = undefined;
       return {...prepared,id:review.id,project:bound.project,source:review.source,sourceOrigin:'configured-github',operation,scope,...reviewDetails(built),
-        affected:await affectedScope(core, {scope, project:bound.project, review:result.review}), ...(set && {group:set.group})};
+        affected:await affectedScope(core, {scope, project:bound.project, review:result.review}), ...groups};
     } catch (error) {
       return operationRefusal(error);
     } finally {

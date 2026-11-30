@@ -116,7 +116,7 @@ async function fixture(t) {
   await publish('core', {
     '.': `import { writeFile } from 'node:fs/promises';
       const state = globalThis.__guard;
-      const answer = async (name, request) => { state.calls.push(name); state.request = request; await state.wait; return { status: 'ok', handle: { project: request.target.project }, entries: [],
+      const answer = async (name, request) => { if (state.answer) return { review: { request: 'plan', scope: request.scope, steps: state.steps, conflicts: [], reviewDigest: 'digest' }, ...state.answer }; state.calls.push(name); state.request = request; await state.wait; return { status: 'ok', handle: { project: request.target.project }, entries: [],
         review: { request: 'plan', scope: state.scope ?? request.scope, steps: state.steps, conflicts: [], reviewDigest: 'digest' } }; };
       export const prepare = request => answer('prepare', request), prepareUpdate = request => answer('prepareUpdate', request), prepareRemoval = request => answer('prepareRemoval', request);
       export const apply = async handle => { state.calls.push('apply'); await writeFile(handle.project + '/applied.txt', 'x'); return { completion: 'complete', runId: 'run' }; };
@@ -214,6 +214,33 @@ for (const mode of ['personal', 'enterprise']) {
     const mixed = await setupFixture(t, [setupStep, { op: 'write', root: 'project', item: 'one.skill.a' }]);
     assert.match((await make(mixed.options).prepare({ ...request, binding: mixed.project })).reason, /beyond/);
     assert.deepEqual(mixed.state.calls, []);
+  });
+
+  test(`${mode}: what Core denies or refuses keeps Core's status, code and reason, for a setup and for a plugin, with no id`, async t => {
+    const selection = { permittedClients: { one: ['codex'], 'one.skill.a': ['codex'] } };
+    const make = options => mode === 'personal' ? createApprovedPersonal(options)
+      : createEnterpriseExecution({ ...options, readPolicy: async () => ({ status: 'ready', text: '{}', source: policySource, selection }) });
+    for (const [steps, shown] of [[[setupStep], { step: 0, op: 'upstream-setup', effect: 'run-program', root: 'project' }], [[{ op: 'plugin', framework: 'one' }], { step: 0, op: 'plugin', effect: 'run-program', commands: [{ argv: ['codex'] }] }]]) {
+      const { state, project: folder, options } = await setupFixture(t, steps);
+      const api = make(options), ask = () => api.prepare({ ...base, items: [], binding: folder, options: { recipe } });
+      state.steps = [shown];
+      for (const answer of [{ status: 'blocked', code: 'AUTHORITY_DENIED', reason: 'Core says the organization denies this.' }, { status: 'refused', code: 'program-unavailable', reason: 'Core says no.' },
+        { status: 'invalid', reason: 'Core says invalid.' }, { status: 'ok', code: 'AUTHORITY_DENIED', reason: 'Core denies an update.' }]) {
+        state.answer = answer;
+        const result = await ask();
+        assert.deepEqual([result.status, result.code], [answer.status, answer.code], JSON.stringify(result));
+        assert.ok(result.reason.includes(answer.reason));
+        assert.deepEqual([result.id, result.handle], [undefined, undefined]);
+        for (const id of [undefined, 'x']) assert.equal((await api.apply({ id, reviewDigest: 'digest', session, confirmed: true })).status, 'unavailable');
+      }
+      // Anything Core would let be applied stays review only, whatever code it carries.
+      for (const answer of [{ status: 'ok', handle: {} }, { status: 'ok', handle: {}, code: 'AUTHORITY_DENIED' }, { status: 'ok', handle: {}, entries: [{ status: 'partial' }] }, { status: 'ready', handle: {} }, { status: 'partial', handle: {} }]) {
+        state.answer = answer;
+        const result = await ask();
+        assert.deepEqual([result.status, result.code, result.id], ['review-only', 'PROGRAM_REVIEW_ONLY', undefined], JSON.stringify(answer));
+      }
+      assert.ok(!state.calls.includes('apply'));
+    }
   });
 
   if (mode === 'enterprise') test('a managed host asks for the permit of everything an upstream setup may bring before Core is asked', async t => {

@@ -88,7 +88,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       if (limit) return { ...prepared, ...limit, project: bound.project, operation, scope, ...reviewDetails(built),
         affected: await affectedScope(core, { scope, project: bound.project, review: result.review }) };
       if (!['ready', 'partial'].includes(prepared.status) || !result.handle || typeof result.review?.reviewDigest !== 'string') {
-        return { ...prepared, reason: prepared.reason ?? 'Core did not prepare an applicable change.' };
+        return { ...prepared, reason: prepared.reason ?? 'Core did not prepare an applicable change.', ...reviewDetails(built) };
       }
       if (began !== generation) return replacedInputs();
       review = { session, review: result.review, id: randomUUID(), project: bound.project, directory, handle: result.handle,

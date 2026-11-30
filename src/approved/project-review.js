@@ -51,8 +51,11 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   // The published policy says which of its files a member may leave out. The host checks that again.
   const optional = new Map();
   for (const file of eligible?.files?.filter(entry => entry.allowRemoval) ?? []) optional.set(file.name, checkbox('Leave out ' + file.name, false, () => reset()));
-  const leftOut = () => [...optional].filter(([name, box]) => box.querySelector('input').checked &&
-    eligible.files.some(file => file.name === name && file.clients?.includes(selectedClient.value))).map(([name]) => name);
+  const offered = name => eligible.files.some(file => file.name === name && file.allowRemoval && file.clients?.includes(selectedClient.value));
+  const leftOut = () => [...optional].filter(([name, box]) => offered(name) && box.querySelector('input').checked).map(([name]) => name);
+  const leaveOutSection = optional.size ? section('Organization files you may leave out',
+    hint('Your organization publishes these files as one set. Review the set without a file before anything changes. A file is left out for every CLI in this project. ' +
+      'The choice is not kept: the next time you prepare the files, tick it again or the file is offered again.'), ...optional.values()) : null;
   const personal = action('Prepare personal files', () => prepare({ files }));
   const check = action('Check installed files and ownership', readInstalled);
   const checkNative = action('Check native client loading', readNative);
@@ -71,7 +74,11 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     catalog.disabled = !ready || missing || !exact.length;
     personal.disabled = !ready || scope !== 'project' || !files.length || !eligible?.personalClients?.includes(selectedClient.value);
     organization.disabled = !ready || scope !== 'project' || !eligible?.files.some(file => file.clients?.includes(selectedClient.value));
-    for (const box of optional.values()) box.querySelector('input').disabled = working;
+    for (const [name, box] of optional) {
+      box.hidden = !offered(name);
+      box.querySelector('input').disabled = working;
+    }
+    if (leaveOutSection) leaveOutSection.hidden = [...optional.keys()].every(name => !offered(name));
     check.disabled = !project || !confirmed || working;
     checkNative.disabled = !ready;
     selectedClient.disabled = working;
@@ -173,8 +180,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   recipe = recipePreparation(api, { prepare, ready: () => Boolean(project && confirmed && selectedClient.value && !change.working), changed: reset });
   host.append(preview.node, section(enterprise ? 'Apply organization setup' : 'Prepare project files',
     projectInfo, field('CLI target', selectedClient), eligibility, confirmation, acquisition,
-    ...(optional.size ? [section('Organization files you may leave out',
-      hint('Your organization publishes these files as one set. Review the set without a file before anything changes.'), ...optional.values())] : []),
+    ...(leaveOutSection ? [leaveOutSection] : []),
     controls, recipe.node, status, output),
   simulatedExample(),
   section('Installed files and ownership', field('Check scope', scopePicker), check, installedOutput),

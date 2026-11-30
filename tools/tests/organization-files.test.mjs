@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createEnterpriseExecution } from '../server/enterprise-core-execution.mjs';
 import { checkedFiles, changedFiles } from '../../src/approved/source-files.js';
+import { effectiveOf } from '../server/policy-record.mjs';
 import { preparedReview } from '../server/project-review.mjs';
 import { fileManagementId, groupReviewProblem, ORGANIZATION_GROUP, readLeaveOut } from '../server/organization-files.mjs';
 
@@ -16,6 +17,9 @@ const other = { name: 'other.md', text: 'Other\n', allowUpdates: true, allowRemo
 const [guideId, checklistId] = [guide, checklist].map(file => fileManagementId(file.name));
 const write = managementId => ({ step: 'write', op: 'file.write', managementId, effect: 'create-file', root: 'project', path: 'workbench-organization/x.md' });
 const removed = managementId => ({ ...write(managementId), step: 'lifecycle/remove-0', op: 'file.remove', effect: 'remove-file' });
+
+const entryFor = ({ name, clients, allowRemoval, obligation = 'permitted' }) => ({ obligation, clients, change: { identity: 'sha256:' + name }, inputs: { name: { fixed: name } }, lifecycle: { replace: true, ...(allowRemoval === true && { remove: true }) } });
+const groupOf = clients => ORGANIZATION_GROUP + '-' + clients;
 
 // A stand-in Core that answers as a test says and records what it was asked.
 async function fixture(t, { files = [guide, checklist, other], installed = [] } = {}) {
@@ -29,7 +33,7 @@ async function fixture(t, { files = [guide, checklist, other], installed = [] } 
     for (const [key, text] of Object.entries(modules)) await writeFile(join(folder, (key.slice(2) || 'index') + '.mjs'), text);
   };
   const key = '__organization' + Math.random().toString(36).slice(2);
-  const state = globalThis[key] = { calls: [], requests: [], installed, files, text: '{"revision":1}',
+  const state = globalThis[key] = { calls: [], requests: [], installed, files, text: undefined,
     removal: request => ({ status: 'ok', handle: 'removal', entries: request.removals.map(({ managementId }) =>
       ({ managementId, disposition: 'prepared', status: 'ready', members: [{ path: 'p', action: 'remove' }] })), review: { steps: [] } }),
     steps: request => request.changes.map(change => write(change.managementId)) };
@@ -42,16 +46,17 @@ async function fixture(t, { files = [guide, checklist, other], installed = [] } 
       export const prepareUpdate = async () => { state.calls.push('prepareUpdate'); return { status: 'invalid' }; };
       export const apply = async handle => { state.calls.push('apply'); state.applied = handle; await writeFile(handle.project + '/applied.txt', 'x'); return { completion: 'complete', runId: 'run' }; };
       export const checkFiles = async () => ({ fileState: 'match' });
-      export const list = async () => ({ status: state.list ?? 'ok', observation: 'complete', entries: state.installed.map(managementId => ({ managementId, change: { identity: 'sha256:x' }, members: [] })) });
+      export const list = async () => ({ status: state.list ?? 'ok', observation: 'complete', entries: state.installed.map(value => value.managementId ? value : ({ managementId: value, change: { identity: 'sha256:x' }, members: [{}] })) });
       export const resolveStateLocation = () => ({ status: 'ok', root: ${JSON.stringify(join(root, 'state'))} });`,
-    './contracts': `export const stateLocation = { root: { base: 'userHome', segments: ['.state'] } };`,
+    './contracts': `export const stateLocation = { root: { base: 'userHome', segments: ['.state'] } };
+      export const deriveChangeIdentity = async ({ change }) => ({ status: 'ok', changeIdentity: 'sha256:' + change.operations[0].target.segments[1].literal });`,
     './harness': `export const selectTool = id => ({ status: 'ok', tool: { id, surface: 'cli' } });`,
   });
   await publish('catalog', { './reader': 'export const readRecipe = () => {};' });
   const project = join(root, 'project');
   await mkdir(project);
   const api = createEnterpriseExecution({ consumer: root, sourceConsumer: root, project, catalog: async () => null,
-    readPolicy: async () => ({ status: 'ready', text: state.text, source, selection: { files: state.files } }) });
+    readPolicy: async () => ({ status: 'ready', text: state.text ?? JSON.stringify({ entries: state.entries ?? state.files.map(entryFor) }), source, selection: { files: state.files } }) });
   const prepare = (leaveOut, extra) => api.prepare({ items: [], files: [], organizationFiles: true, leaveOut, client: 'codex', binding: project, source, session, ...extra });
   return { state, api, project, prepare };
 }
@@ -73,6 +78,13 @@ test('a draft file keeps the permission only while it is on, and nothing else is
   for (const allowRemoval of ['yes', 1, null]) assert.throws(() => checkedFiles([{ ...files[0], allowRemoval }]));
 });
 
+test('two policies that differ only in what members may leave out have different effective identities', () => {
+  const selection = files => effectiveOf({ organization: 'o', catalogPin: {}, items: [], clients: [], itemClients: {}, files }).sha256;
+  const { allowRemoval, ...kept } = checklist;
+  assert.notEqual(selection([checklist]), selection([kept]));
+  assert.equal(selection([{ ...kept, allowRemoval: false }]), selection([kept]), 'an earlier policy keeps its identity');
+});
+
 test('only a short list of distinct names is read as files to leave out', () => {
   assert.deepEqual(readLeaveOut(undefined), []);
   assert.deepEqual(readLeaveOut(['a.md']), ['a.md']);
@@ -83,10 +95,11 @@ test('the set and its group come from the policy for this client', async t => {
   const { state, prepare } = await fixture(t);
   const result = await prepare([]);
   assert.equal(result.status, 'ready', JSON.stringify(result));
-  assert.deepEqual(state.requests[0].groups, [{ id: ORGANIZATION_GROUP, members: [guideId, checklistId] }]);
+  assert.deepEqual(state.requests[0].groups, [{ id: groupOf('codex'), members: [guideId, checklistId] }]);
   assert.deepEqual(state.requests[0].changes.map(change => [change.managementId, change.inputs.text, change.requires]),
     [[guideId, 'Guide\n', []], [checklistId, 'Checklist\n', []]]);
-  assert.deepEqual(result.group.members.map(row => row.name), ['guide.md', 'checklist.md']);
+  assert.deepEqual(result.groups.map(group => [group.id, group.members.map(row => row.name), group.leftOut]), [[groupOf('codex'), ['guide.md', 'checklist.md'], []]]);
+  assert.equal('groupNote' in result, false);
   assert.deepEqual(state.calls, ['prepare']);
 });
 
@@ -99,8 +112,8 @@ test('leaving a file out is reviewed as the removal of one managed member, after
   assert.deepEqual(state.removalRequest.request.removals, [{ managementId: checklistId }]);
   assert.equal(state.removalRequest.request.mode, 'enterprise');
   assert.equal(state.removalRequest.controls.organization.provider, 'local', 'the removal is asked for under the policy');
-  assert.deepEqual(state.requests[0].groups, [{ id: ORGANIZATION_GROUP, members: [guideId] }]);
-  assert.deepEqual(result.group.leftOut, [{ name: 'checklist.md', managementId: checklistId, installed: true, members: [{ path: 'p', action: 'remove' }] }]);
+  assert.deepEqual(state.requests[0].groups, [{ id: groupOf('codex'), members: [guideId] }]);
+  assert.deepEqual(result.groups[0].leftOut, [{ name: 'checklist.md', managementId: checklistId, group: groupOf('codex'), installed: true, onDisk: false }]);
   assert.deepEqual(await readdir(project), []);
   assert.equal((await api.apply({ id: result.id, reviewDigest: 'other', session, confirmed: true })).status, 'unavailable');
   assert.equal((await api.apply({ id: result.id, reviewDigest: 'digest', session, confirmed: true })).status, 'applied');
@@ -111,7 +124,7 @@ test('a policy changed after the review leaves the project as it is', async t =>
   const { state, api, project, prepare } = await fixture(t, { installed: [guideId, checklistId] });
   state.steps = () => [write(guideId), removed(checklistId)];
   const result = await prepare(['checklist.md']);
-  state.text = '{"revision":2}';
+  state.text = JSON.stringify({ entries: state.files.map(entryFor), revision: 2 });
   assert.equal((await api.apply({ id: result.id, reviewDigest: 'digest', session, confirmed: true })).status, 'rejected');
   assert.deepEqual(await readdir(project), []);
 });
@@ -151,7 +164,7 @@ test('what Core refuses to remove is refused, and no review is held', async t =>
 test('a review that removes anything else, or leaves out nothing, is not held', async t => {
   const { state, api, prepare } = await fixture(t, { installed: [guideId, checklistId] });
   for (const [leaveOut, steps, reason] of [
-    [[], [write(guideId), removed(checklistId)], /did not leave out/], [['checklist.md'], [removed(guideId), removed(checklistId)], /did not leave out/],
+    [[], [write(guideId), removed(checklistId)], /did not leave out/], [['checklist.md'], [removed(guideId), removed(checklistId)], /no file of it can be left out/],
     [[], [write(guideId), write(checklistId), write('someone-else')], /did not leave out/], [['checklist.md'], [write(guideId)], /Apply the whole set once/]]) {
     state.steps = () => steps;
     const result = await prepare(leaveOut);
@@ -160,22 +173,89 @@ test('a review that removes anything else, or leaves out nothing, is not held', 
     assert.equal((await api.apply({ id: undefined, reviewDigest: 'digest', session, confirmed: true })).status, 'unavailable');
   }
   assert.ok(!state.calls.includes('apply'));
-  assert.equal(groupReviewProblem({ steps: [write(guideId), removed(checklistId)] }, { kept: [guide], group: { leftOut: [{ managementId: checklistId, installed: true }] } }), null);
+  assert.equal(groupReviewProblem({ steps: [write(guideId), removed(checklistId)] }, { kept: [guide], leftOut: [{ managementId: checklistId, installed: true }] }), null);
 });
 
-test('a file an earlier policy placed is never removed by restating the set', async t => {
-  const { state, prepare } = await fixture(t, { installed: [guideId, fileManagementId('earlier.md')] });
-  assert.equal((await prepare([])).status, 'ready');
-  assert.equal('groups' in state.requests[0], false, 'the group is left as it is');
-  assert.match((await prepare(['checklist.md'])).reason, /does not list for this CLI/);
+test('a file an earlier policy placed is never removed by restating the set, and no group is shown that was not stated', async t => {
+  const earlier = fileManagementId('earlier.md');
+  const { state, api, prepare } = await fixture(t, { installed: [guideId, earlier] });
+  state.steps = request => [...request.changes.map(change => write(change.managementId)), ...(request.groups ? [removed(earlier)] : [])];
+  const result = await prepare([]);
+  assert.equal(result.status, 'ready', JSON.stringify(result));
+  assert.deepEqual(state.requests.map(request => 'groups' in request), [true, false], 'the same files are asked for again with every group left as it is');
+  assert.equal('groups' in result, false);
+  assert.match(result.groupNote, /not stated to Core, so nothing is removed/);
+  assert.equal((await api.apply({ id: result.id, reviewDigest: 'digest', session, confirmed: true })).status, 'applied');
+  state.installed = [guideId, checklistId, earlier];
+  state.steps = request => [write(guideId), removed(checklistId), ...(request.groups ? [removed(earlier)] : [])];
+  const refused = await prepare(['checklist.md']);
+  assert.match(refused.reason, /Ask your organization to list that file for this CLI again/);
+  assert.deepEqual([refused.id, 'groups' in refused], [undefined, false]);
   state.list = 'unavailable';
   assert.match((await prepare([])).reason, /could not read/);
 });
 
+test('a claim Core shows no content for counts as installed: it is never released unseen', async t => {
+  for (const claim of [{ change: undefined, members: [] }, { change: { identity: 'sha256:x' }, members: [] }, { change: undefined, members: [{}] }]) {
+    const { state, prepare } = await fixture(t, { installed: [guideId, checklistId, { managementId: fileManagementId('other.md'), ...claim }] });
+    const result = await prepare([]);
+    assert.equal('groups' in state.requests[0], false, 'a set that would release it is not stated');
+    assert.equal('groups' in result, false);
+    assert.equal((await prepare(['checklist.md'])).id, undefined);
+  }
+  const { state, prepare } = await fixture(t, { installed: [guideId, { managementId: checklistId, members: [] }] });
+  assert.match((await prepare(['checklist.md'])).reason, /nothing to leave out/);
+  assert.deepEqual(state.calls, []);
+});
+
+test('one rule about a name decides for every CLI, whichever CLI asks', async t => {
+  const both = (first, second) => [{ ...checklist, clients: ['claude-code'], ...first }, { ...checklist, clients: ['codex'], ...second }, { ...guide, clients: ['claude-code', 'codex'] }];
+  for (const [label, rule] of [['required', { obligation: 'required', allowRemoval: undefined }], ['permitted without removal', { allowRemoval: undefined }], ['prohibited', { obligation: 'prohibited', allowRemoval: undefined }],
+    ['required with removal', { obligation: 'required' }], ['another letter case', { name: 'CheckList.md', allowRemoval: undefined }]]) {
+    for (const files of [both(rule, {}), both({}, rule)]) {
+      const { state, prepare } = await fixture(t, { files, installed: [guideId, checklistId] });
+      // The selection lists what Core admits. The document is what decides, also when the two disagree.
+      for (const listed of [files, files.map(file => ({ ...file, ...(file.name === 'checklist.md' && { allowRemoval: true }) }))]) {
+        state.files = listed;
+        state.entries = files.map(entryFor);
+        for (const client of ['claude-code', 'codex']) {
+          const result = await prepare(['checklist.md'], { client });
+          assert.equal(result.code, 'AUTHORITY_DENIED', [label, client].join(' '));
+          assert.equal(result.id, undefined);
+        }
+      }
+      assert.deepEqual(state.calls, [], label);
+    }
+  }
+  const { state, prepare } = await fixture(t, { files: both({}, {}), installed: [guideId, checklistId] });
+  state.entries = [...state.files.map(entryFor), { obligation: 'prohibited', scopes: ['user'], repositories: ['github.com/o/other'], change: { identity: 'sha256:checklist.md' } }];
+  assert.equal((await prepare(['checklist.md'])).code, 'AUTHORITY_DENIED', 'an entry that names only the change counts');
+  state.entries = [...state.files.map(entryFor), { obligation: 'permitted', change: { identity: 'sha256:y' }, inputs: { name: { choices: ['x.md', 'CHECKLIST.md'] } } }];
+  assert.equal((await prepare(['checklist.md'])).code, 'AUTHORITY_DENIED', 'an entry that offers the name counts');
+  state.entries = undefined;
+  state.steps = () => [write(guideId), removed(checklistId)];
+  assert.equal((await prepare(['checklist.md'])).status, 'ready', 'every rule permits it');
+});
+
+test('files for one CLI are a set of their own and another CLI cannot drop them', async t => {
+  const shared = { ...checklist, clients: ['claude-code', 'codex'] }, ours = { ...guide, allowRemoval: true }, theirs = other;
+  const { state, prepare } = await fixture(t, { files: [shared, ours, theirs], installed: [guideId, checklistId, fileManagementId('other.md')] });
+  state.steps = request => [...request.changes.map(change => write(change.managementId)), removed(guideId)];
+  const result = await prepare(['guide.md']);
+  assert.equal(result.status, 'ready', JSON.stringify(result));
+  assert.deepEqual(state.requests[0].groups, [{ id: groupOf('claude-code.codex'), members: [checklistId] }, { id: groupOf('codex'), members: [] }]);
+  assert.ok(!JSON.stringify(state.requests[0]).includes(fileManagementId('other.md')), 'the other CLI\u2019s file is neither restated nor dropped');
+  assert.deepEqual(result.groups.map(group => [group.id, group.members.length, group.leftOut.map(row => row.name)]), [[groupOf('claude-code.codex'), 1, []], [groupOf('codex'), 0, ['guide.md']]]);
+});
+
 test('a file that is not installed is left out without a removal', async t => {
-  const { state, prepare } = await fixture(t, { installed: [guideId] });
+  const { state, project, prepare } = await fixture(t, { installed: [guideId] });
   const result = await prepare(['checklist.md']);
   assert.equal(result.status, 'ready', JSON.stringify(result));
   assert.deepEqual(state.calls, ['prepare']);
   assert.deepEqual(state.requests[0].groups[0].members, [guideId]);
+  assert.deepEqual([result.groups[0].leftOut[0].installed, result.groups[0].leftOut[0].onDisk], [false, false]);
+  await mkdir(join(project, 'workbench-organization'));
+  await writeFile(join(project, 'workbench-organization/checklist.md'), 'mine');
+  assert.equal((await prepare(['checklist.md'])).groups[0].leftOut[0].onDisk, true, 'a file that is there but not Core\u2019s is named as such');
 });
