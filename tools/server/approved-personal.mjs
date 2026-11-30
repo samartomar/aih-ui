@@ -8,6 +8,7 @@ import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
 import { projectNativeObservation } from './project-native.mjs';
+import { affectedScope, catalogSelection, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
 
 const unavailable = reason => ({ status: 'unavailable', reason });
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
@@ -30,9 +31,9 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
   }
 
   async function prepare({ items, client, binding, session, scope = 'project', operation = 'install', managementId,
-    inputs, privateInputs, resolutions }) {
+    inputs, privateInputs, resolutions, recipe }) {
     if (!safePath(project) || binding !== project) return unavailable('Confirm the project folder configured on the host.');
-    if (scope !== 'project') return unavailable('This host prepares project changes. A user-scope selection requires a separate Core review.');
+    if (scope !== requestScope(scope)) return unavailable('Choose a project or user scope.');
     if (processing) return unavailable('A different project operation is in progress.');
     processing = true;
     review = undefined;
@@ -49,26 +50,27 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       const directory = await stat(bound.project, { bigint: true });
       const controls = { logging: 'off', catalog: { version, readRecipe: reader.readRecipe,
         renderStep: reader.renderStep, planRecipe: reader.planRecipe }, ...(privateInputs && { privateInputs }) };
-      const common = { mode: 'vibe', scope: 'project', target: { project: bound.project, client: target } };
+      const common = { mode: 'vibe', scope, target: { project: bound.project, client: target } };
       if (operation !== 'install') {
-        const claim = await currentClaim(core, bound.project, target.id, managementId);
+        const claim = await currentClaim(core, bound.project, target.id, managementId, scope);
         if (!claim) return unavailable('This Core-managed item has no claim for the selected CLI in this project.');
         if (operation === 'update' && claim.claims.some(owner => owner.cli !== target.id || owner.project !== bound.project)) {
           return unavailable('This installed item has multiple claims. An update must include all current owners.');
         }
       }
-      let request, result;
+      let request, result, members;
       if (operation === 'remove') {
         if (!core.prepareRemoval) return unavailable('Core does not publish removal preparation.');
         result = await core.prepareRemoval({ ...common, removals: [{ managementId, clis: [target.id] }] }, controls);
       } else {
         const source = await catalog();
         if (!source) return unavailable('Start the host with prepared Catalog inputs.');
-        const { response, requestParts } = source.prepareSelection(items, client);
-        const refusal = catalogInstallReason(requestParts);
+        const { response, requestParts } = catalogSelection(source, { items, client, scope, recipe });
+        members = response.members;
+        const refusal = catalogInstallReason(requestParts, { scope, authored: source.authored });
         if (refusal) return { ...unavailable(response.plan.reason ?? refusal), diagnostics: response.plan.problems ?? [] };
         let sourceCache;
-        if (requestParts.plan.plan.some(step => step.from)) {
+        if (requestParts.plan.plan.some(step => step.from && step.from.sourceId !== 'aih')) {
           try {
             const cached = JSON.parse(await readFile(join(sourceConsumer, 'source-cache.json'), 'utf8'));
             sourceCache = { ...cached, files: cached.files.map(file => ({ ...file,
@@ -76,7 +78,8 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
           } catch { return unavailable('The prepared Catalog source cache is unavailable.'); }
         }
         staging = await mkdtemp(join(tmpdir(), 'aih-workbench-personal-'));
-        const files = await verifiedCatalogFiles(requestParts, { root: staging, sourceCache, allowNetwork: false });
+        const files = await verifiedCatalogFiles(requestParts, { root: staging, sourceCache, allowNetwork: false,
+          materials: sourceConsumer, scope, authored: source.authored });
         request = { ...requestParts, ...common, schema: 'urn:aihq:core:plan-request:0.1.0', files,
           ...(inputs && { inputs }), ...(resolutions && { resolutions }) };
         if (operation === 'update') {
@@ -90,7 +93,8 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       }
       review = { session, id: randomUUID(), project: bound.project, directory, handle: result.handle,
         digest: result.review.reviewDigest, request, controls, partial: prepared.status === 'partial' };
-      return { ...prepared, id: review.id, project: bound.project, operation };
+      return { ...prepared, id: review.id, project: bound.project, operation, ...(members && { members }),
+        affected: await affectedScope(core, { scope, project: bound.project, review: result.review }) };
     } catch (error) {
       return unavailable(error.message);
     } finally {
@@ -128,7 +132,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
     finally { processing = false; }
   }
 
-  async function apply({ id, reviewDigest, session, confirmed, allowPartial }) {
+  async function apply({ id, reviewDigest, session, confirmed, allowPartial, inputs, privateInputs }) {
     if (processing) return unavailable('A different project operation is in progress.');
     if (confirmed !== true || !reviewMatches(review, { id, reviewDigest, session })) {
       return unavailable('A current Core review and explicit confirmation are required.');
@@ -136,6 +140,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
     if (review.partial && allowPartial !== true) return unavailable('Explicitly approve the partial Core review to continue.');
     const selected = review;
     review = undefined;
+    if (ordinaryInputsChanged(selected.request, inputs)) return staleInputs();
     processing = true;
     try {
       const [{ api: core }, { api: contracts }] = await load();
@@ -146,11 +151,12 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
         return unavailable('The reviewed project folder was replaced. Prepare again.');
       }
       const result = await core.apply(selected.handle, { approved: true, origin: 'interactive', reviewDigest,
-        ...(selected.partial && { allowPartial: true }) }, selected.controls);
+        ...(selected.partial && { allowPartial: true }) }, { ...selected.controls, ...(privateInputs && { privateInputs }) });
       const outcome = reviewOutcome(result);
       if (result.completion !== 'complete' || !selected.request) return outcome;
       let verification;
-      try { verification = await core.checkFiles(selected.request, { catalog: selected.controls.catalog }); }
+      try { verification = await core.checkFiles(selected.request, { catalog: selected.controls.catalog,
+        ...(selected.controls.privateInputs && { privateInputs: selected.controls.privateInputs }) }); }
       catch { return { ...outcome, reason: 'Core completed application. Project file verification could not run.' }; }
       return { ...outcome, fileState: verification.fileState, diagnostics: verification.diagnostics ?? outcome.diagnostics };
     } catch {

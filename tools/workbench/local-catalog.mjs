@@ -244,21 +244,24 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
       verification: record.verificationLabel ?? null, reason: record.reason ?? null,
       summary: reference(record.summaryUrl) ?? null, bundle: reference(record.bundleUrl) ?? null, findings: record.assets ?? [] } };
   }
-  function planItems(ids, client, documents) {
+  function planItems(ids, client, documents, scope = 'project') {
     return reader.planInstall(ids, documents, [profiles.get(client)], {
-      scope: 'project', data: { repository: snapshot.data.repository, commit: pin },
+      scope, data: { repository: snapshot.data.repository, commit: pin },
     });
   }
-  function plan(ids, client, configureTools = false, cell = platform) {
+  function plan(ids, client, configureTools = false, cell = platform, scope = 'project') {
     if (!profiles.has(client) || !Array.isArray(ids) || !ids.length || ids.some(id => !byId.has(id)) || new Set(ids).size !== ids.length) throw invalid('Choose known items and one published client');
     if (configureTools && ids.every(id => byId.get(id).entry.setup)) {
       return { client, selection: ids, execution: 'preview-only', notice: 'Configuration preview for the selected tools on ' + cell + '.', plan: planTools(ids, client, cell) };
     }
-    return { client, selection: ids, execution: 'preview-only', notice: 'Preview the planned project changes. Review installation verifies the required source files and asks Core for an approval review.', plan: planItems(ids, client, contents) };
+    return { client, selection: ids, execution: 'preview-only', notice: 'Preview the planned project changes. Review installation verifies the required source files and asks Core for an approval review.', plan: planItems(ids, client, contents, scope) };
   }
   function admissionParts(result, ids, client) {
     if (result.status !== 'ok') return null;
-    return {plan:result, profiles:[profiles.get(client)], contents:contents.filter(content => content.items.some(item => ids.has(item.id))), files:[]};
+    const documents = contents.filter(content => content.items.some(item => ids.has(item.id)));
+    // A plan that mixes frameworks places Catalog's own duplicate resolver, whose bytes the package carries.
+    if (result.plan.some(step => step.from?.sourceId === 'aih')) documents.push(reader.aihContent.content);
+    return {plan:result, profiles:[profiles.get(client)], contents:documents, files:[]};
   }
   function planTools(ids, client, cell = platform) {
     if (!tools) return { status: 'unavailable', reason: toolState.reason };
@@ -269,8 +272,8 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
     }
     return reader.planInstall(ids, contents, selected, options);
   }
-  function catalogPreview(ids, client, cell = platform) {
-    const response = plan(ids, client, true, cell);
+  function catalogPreview(ids, client, cell = platform, scope = 'project') {
+    const response = plan(ids, client, true, cell, scope);
     return {response, requestParts:admissionParts(response.plan, new Set(ids), client)};
   }
   function profilePreview(bundle, client) {
@@ -330,7 +333,26 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
     return !!members && ids.length === members.length && members.every(id => ids.includes(id));
   }
   // A Tool Setup recipe can be planned for another qualified platform cell than this host's.
-  function prepareSelection(items, client, cell) {
+  // A recipe origin is claimed by its caller. Core proves it only from the exact documents given as `recipeProof`.
+  function prepareRecipe({ plugin, recipe, source, choices = {}, proof }, client, scope = 'project') {
+    if (!profiles.has(client)) throw invalid('Choose a published CLI target.');
+    const read = reader.readRecipe(Buffer.from(plugin), Buffer.from(recipe));
+    if (read.status !== 'ok') return { response: { plan: read }, requestParts: null };
+    const { recipe: value } = read;
+    const documents = contents.filter(content => [value.framework, ...(value.frameworks ?? [])].includes(content.framework.id));
+    const data = { repository: snapshot.data.repository, commit: pin };
+    const result = reader.planRecipe(value, documents, [profiles.get(client)], choices, { scope, source, data });
+    const response = { plan: result, route: value.routes[client] ?? 'items', members: recipeMembers(value, choices) };
+    if (result.status !== 'ok') return { response, requestParts: null };
+    return { response, requestParts: { plan: result, profiles: [profiles.get(client)], contents: documents, files: [],
+      ...(proof && { recipeProof: { pluginJson: plugin, recipeJson: recipe, choices, options: { data } } }) } };
+  }
+  function recipeMembers(recipe, choices) {
+    return { required: recipe.members.filter(member => member.preTicked).map(member => member.item),
+      selected: (recipe.options ?? []).flatMap(option => choices[option.id] ??
+        option.items.filter(member => member.preTicked).map(member => member.item)) };
+  }
+  function prepareSelection(items, client, cell, scope = 'project') {
     if (cell !== undefined && !platformCell.test(cell)) throw invalid('Choose a published platform.');
     const ids = items.map(({ id, itemId }) => {
       const entry = byId.get(itemId)?.entry;
@@ -338,7 +360,8 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
       if (!entry || id !== `${framework?.sha256}/${itemId}`) throw invalid('The exact item is unavailable from the prepared Catalog source.');
       return itemId;
     });
-    return catalogPreview(ids, client, cell ?? platform);
+    return catalogPreview(ids, client, cell ?? platform, scope);
   }
-  return { catalog, evidence, reviewEvidence, plan, assets, readAsset, profilePreview, catalogPreview, previewTools, prepareSelection };
+  return { catalog, evidence, reviewEvidence, plan, assets, readAsset, profilePreview, catalogPreview, previewTools, prepareSelection, prepareRecipe,
+    authored: reader.aihContent?.files ?? [] };
 }

@@ -9,6 +9,7 @@ import { loadPublic } from '../workbench/local-packages.mjs';
 import { organizationFileChange, personalFileChange, validPersonalFile } from './enterprise-core-policy.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
 import { projectNativeObservation } from './project-native.mjs';
+import { affectedScope, catalogSelection, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
 
 const unavailable = reason => ({status:'unavailable',reason});
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
@@ -41,9 +42,10 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
   }
 
   async function prepare({ items, files, organizationFiles, client, binding, source, session, scope = 'project',
-    operation = 'install', managementId, inputs, privateInputs, resolutions }) {
+    operation = 'install', managementId, inputs, privateInputs, resolutions, recipe }) {
     if (status().status !== 'configured' || binding !== project) return unavailable('Confirm the project folder configured on this Enterprise host.');
-    if (scope !== 'project') return unavailable('This host prepares project changes. A user-scope selection requires a separate Core review.');
+    if (scope !== requestScope(scope)) return unavailable('Choose a project or user scope.');
+    if (scope === 'user' && (files.length || organizationFiles)) return unavailable('Supporting files are placed in a project.');
     if (processing) return unavailable('A different Enterprise project operation is in progress.');
     processing = true;
     let staging;
@@ -70,15 +72,15 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       const controls = {
         logging:'off', organization:{provider:'local',path:policyPath}, ...(privateInputs && { privateInputs }),
       };
-      const common = { mode:'enterprise', scope:'project', target:{project:bound.project, client:target} };
+      const common = { mode:'enterprise', scope, target:{project:bound.project, client:target} };
       if (operation !== 'install') {
-        const claim = await currentClaim(core, bound.project, target.id, managementId);
+        const claim = await currentClaim(core, bound.project, target.id, managementId, scope);
         if (!claim) return unavailable('This Core-managed item has no claim for the selected CLI in this project.');
         if (operation === 'update' && claim.claims.some(owner => owner.cli !== target.id || owner.project !== bound.project)) {
           return unavailable('This installed item has multiple claims. An update must include all current owners.');
         }
       }
-      let request, result;
+      let request, result, members;
       if (organizationFiles) {
         if (items.length || files.length) return unavailable('Review the organization files on their own.');
         files = managed.selection?.files?.filter(file => file.clients?.includes(target.id)) ?? [];
@@ -100,18 +102,20 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         controls.catalog = {version, readRecipe:reader.readRecipe, renderStep:reader.renderStep, planRecipe:reader.planRecipe};
         const catalogSource = await catalog();
         if (!catalogSource) return unavailable('Start the host with prepared Catalog inputs.');
-        const { response, requestParts } = catalogSource.prepareSelection(items, client);
-        const refusal = catalogInstallReason(requestParts);
+        const { response, requestParts } = catalogSelection(catalogSource, { items, client, scope, recipe });
+        members = response.members;
+        const refusal = catalogInstallReason(requestParts, { scope, authored: catalogSource.authored });
         if (refusal) return {...unavailable(response.plan.reason ?? refusal), diagnostics:response.plan.problems ?? []};
         let sourceCache;
-        if (requestParts.plan.plan.some(step => step.from)) {
+        if (requestParts.plan.plan.some(step => step.from && step.from.sourceId !== 'aih')) {
           try {
             const cached = JSON.parse(await readFile(join(sourceConsumer,'source-cache.json'),'utf8'));
             sourceCache = {...cached, files:cached.files.map(file => ({...file,
               bytes:typeof file.bytes?.data === 'string' ? Buffer.from(file.bytes.data,'base64') : undefined }))};
           } catch { return unavailable('The prepared Catalog source cache is unavailable.'); }
         }
-        const verified = await verifiedCatalogFiles(requestParts, {root:staging,sourceCache,allowNetwork:false});
+        const verified = await verifiedCatalogFiles(requestParts, {root:staging,sourceCache,allowNetwork:false,
+          materials:sourceConsumer,scope,authored:catalogSource.authored});
         request = {...requestParts, ...common, schema:'urn:aihq:core:plan-request:0.1.0', files:verified,
           ...(inputs && { inputs }), ...(resolutions && { resolutions })};
       }
@@ -129,7 +133,8 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       review = {session,id:randomUUID(),project:bound.project,directory,handle:result.handle,
         digest:result.review.reviewDigest,source:managed.source,request,controls,staging,partial:prepared.status === 'partial'};
       staging = undefined;
-      return {...prepared,id:review.id,project:bound.project,source:review.source,operation};
+      return {...prepared,id:review.id,project:bound.project,source:review.source,operation,...(members && {members}),
+        affected:await affectedScope(core, {scope, project:bound.project, review:result.review})};
     } catch (error) {
       return unavailable(error.message);
     } finally {
@@ -173,7 +178,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
     finally { processing = false; }
   }
 
-  async function apply({id, reviewDigest, session, confirmed, allowPartial}) {
+  async function apply({id, reviewDigest, session, confirmed, allowPartial, inputs, privateInputs}) {
     if (processing) return unavailable('A different Enterprise project operation is in progress.');
     if (confirmed !== true || !reviewMatches(review, { id, reviewDigest, session })) {
       return unavailable('A current Core review and explicit confirmation are required.');
@@ -181,6 +186,10 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
     if (review.partial && allowPartial !== true) return unavailable('Explicitly approve the partial Core review to continue.');
     const selected = review;
     review = undefined;
+    if (ordinaryInputsChanged(selected.request, inputs)) {
+      await cleanup(selected.staging);
+      return staleInputs();
+    }
     processing = true;
     try {
       const [{api:core}, {api:contracts}] = await load();
@@ -196,10 +205,11 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         return stale('The managed organization revision changed or could not be read. Prepare again.');
       }
       const result = await core.apply(selected.handle, {approved:true,origin:'interactive',reviewDigest,
-        ...(selected.partial && {allowPartial:true})}, selected.controls);
+        ...(selected.partial && {allowPartial:true})}, {...selected.controls, ...(privateInputs && {privateInputs})});
       const outcome = reviewOutcome(result);
       if (result.completion !== 'complete' || !selected.request?.plan) return outcome;
-      const verification = await core.checkFiles(selected.request, {catalog:selected.controls.catalog}).catch(() => null);
+      const verification = await core.checkFiles(selected.request, {catalog:selected.controls.catalog,
+        ...(selected.controls.privateInputs && {privateInputs:selected.controls.privateInputs})}).catch(() => null);
       return {...outcome, fileState:verification?.fileState, diagnostics:verification?.diagnostics ?? outcome.diagnostics};
     } catch {
       return unavailable('Core could not complete this Enterprise change. Check project files before preparing again.');

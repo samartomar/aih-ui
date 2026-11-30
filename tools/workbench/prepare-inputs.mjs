@@ -58,10 +58,11 @@ async function preparePinnedInputs(consumer, output, options) {
       }
       return { text, content: result.content, identity: { path: 'data/' + file.path, sha256: file.sha256 } };
     });
+    const acquired = new Map();
     if (!records.length) throw Error('The selected Git data revision contains no Catalog documents.');
     await mkdir(join(output, 'public'), { recursive: true });
-    if (options.sourceItem) {
-      const selected = records.flatMap(({ content }) => content.items.filter(item => item.id === options.sourceItem)
+    for (const sourceItem of options.sourceItems) {
+      const selected = records.flatMap(({ content }) => content.items.filter(item => item.id === sourceItem)
         .map(item => ({ content, item })));
       if (selected.length !== 1) throw Error('Choose one exact item from the pinned Catalog data.');
       const { content, item } = selected[0];
@@ -69,7 +70,10 @@ async function preparePinnedInputs(consumer, output, options) {
       const origins = new Set(refs.map(file => file.sourceId));
       const origin = content.sources.find(source => origins.size === 1 && origins.has(source.id));
       if (origin?.kind !== 'git') throw Error('The item needs exact materials from a host-prepared source cache.');
-      const cache = await acquire(origin.repository, origin.commit, origin.subpath);
+      const cacheKey = JSON.stringify([origin.repository, origin.commit, origin.subpath]);
+      const cache = acquired.get(cacheKey) ?? await acquire(origin.repository, origin.commit, origin.subpath);
+      const first = !acquired.size;
+      acquired.set(cacheKey, cache);
       const files = cache.files.filter(file => file.bytes).map(file => ({
         ...file, bytes: { data: Buffer.from(file.bytes).toString('base64') },
       }));
@@ -77,7 +81,15 @@ async function preparePinnedInputs(consumer, output, options) {
           sha256(Buffer.from(file.bytes.data, 'base64')) === ref.sha256))) {
         throw Error('A selected material is missing or differs from its Catalog digest.');
       }
-      await writeFile(join(output, 'source-cache.json'), JSON.stringify({ status: 'ok', source: cache.source, files }));
+      // The first item's source is the planning cache. Every named item's files and notices are also kept by digest.
+      if (first) await writeFile(join(output, 'source-cache.json'), JSON.stringify({ status: 'ok', source: cache.source, files }));
+      await mkdir(join(output, 'catalog-materials'), { recursive: true });
+      const notices = content.sources.filter(source => source.repository === origin.repository && source.commit === origin.commit)
+        .flatMap(source => source.notices ?? []);
+      for (const ref of [...refs, ...notices]) {
+        const file = files.find(entry => entry.path === ref.sourcePath && entry.sha256 === ref.sha256);
+        if (file) await writeFile(join(output, 'catalog-materials', ref.sha256), Buffer.from(file.bytes.data, 'base64'));
+      }
     }
     if (options.toolSetup) {
       const report = await acquire(pin.repository, pin.commit, 'port-report');
@@ -100,15 +112,15 @@ if (!consumer || !output) throw Error('Supply the installed consumer and output 
 if (!args.length) {
   await prepareLegacyToolData(resolve(consumer), resolve(output));
 } else {
-  const options = {};
+  const options = { sourceItems: [] };
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--catalog-commit' && !options.catalogCommit) options.catalogCommit = args[++i];
-    else if (args[i] === '--source-item' && !options.sourceItem) options.sourceItem = args[++i];
+    else if (args[i] === '--source-item') options.sourceItems.push(args[++i]);
     else if (args[i] === '--tool-setup' && !options.toolSetup) options.toolSetup = true;
-    else throw Error('Expected --catalog-commit <commit> [--source-item <id>] [--tool-setup].');
+    else throw Error('Expected --catalog-commit <commit> [--source-item <id>]... [--tool-setup].');
   }
   if (!/^[0-9a-f]{40}$/.test(options.catalogCommit) ||
-      (args.includes('--source-item') && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(options.sourceItem ?? ''))) {
+      options.sourceItems.some(item => !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(item ?? ''))) {
     throw Error('Supply an exact Catalog Git commit and a valid source item ID.');
   }
   await preparePinnedInputs(resolve(consumer), resolve(output), options);

@@ -3,6 +3,8 @@ import { createLocalCatalog } from '../workbench/local-catalog.mjs';
 import { createApprovedPersonal } from './approved-personal.mjs';
 import { createEnterprisePolicy } from './enterprise-core-policy.mjs';
 import { createEnterpriseExecution } from './enterprise-core-execution.mjs';
+import { checkedRecipe } from './project-request.mjs';
+import { createProjectBatch } from './project-batch.mjs';
 import { callServiceAsync } from './service-client.mjs';
 
 export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT } = {}) {
@@ -26,6 +28,10 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   const enterprise = createEnterpriseExecution({ consumer:consumerDir, catalog:catalogPlanner,
     sourceConsumer:toolConsumer, project,
     readPolicy:enterpriseGithub && (() => enterpriseGithub.readPolicy()) });
+  const batch = createProjectBatch({ project, managed: managedProject, item: id => items.get(id), createApi: folder => managedProject
+    ? createEnterpriseExecution({ consumer: consumerDir, catalog: catalogPlanner, sourceConsumer: toolConsumer, project: folder,
+      readPolicy: () => enterpriseGithub.readPolicy() })
+    : createApprovedPersonal({ consumer: consumerDir, catalog: catalogPlanner, sourceConsumer: toolConsumer, project: folder }) });
   enterpriseGithub?.setPolicyHandlers(createEnterprisePolicy({consumer:consumerDir, published, summary, catalog:catalogPlanner}));
   const catalog = { ...published, items: published.items.map(({ scanKey, ...item }) => item) };
   const reply = (response, status, value) => response.writeHead(status, {
@@ -33,18 +39,19 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   }).end(JSON.stringify(value));
   return {
     catalog: () => catalog,
-    close() { void enterprise.close(); },
+    close() { void enterprise.close(); void batch.close(); },
     async handle(request, response, pathname) {
       const importing = pathname === '/api/repository-scan-import';
       const evidenceAction = pathname === '/api/approved-evidence-action';
       const projectRoute = /^\/api\/approved-(personal|enterprise)(?:-(prepare|apply|cancel|inventory|observe-native))?$/.exec(pathname);
+      const batchPath = /^\/api\/approved-batch-(prepare|apply|cancel)$/.exec(pathname)?.[1];
       const personalPath = projectRoute?.[1] === 'personal';
       const enterpriseImpact = pathname === '/api/approved-enterprise-impact';
       const enterprisePath = projectRoute?.[1] === 'enterprise';
       const projectApi = enterprisePath ? enterprise : personal;
       if (pathname !== '/api/repository-scan' && pathname !== '/api/approved-evidence' && pathname !== '/api/approved-assessments' &&
         pathname !== '/api/approved-tool-plan' && pathname !== '/api/approved-catalog-plan' &&
-        !importing && !evidenceAction && !personalPath && !enterprisePath && !enterpriseImpact && !pathname.startsWith('/api/authoring-')) return false;
+        !importing && !batchPath && !evidenceAction && !personalPath && !enterprisePath && !enterpriseImpact && !pathname.startsWith('/api/authoring-')) return false;
       const host = request.headers.host;
       if (![`127.0.0.1:${request.socket.localPort}`, `localhost:${request.socket.localPort}`].includes(host) ||
         request.headers['sec-fetch-site'] === 'cross-site' ||
@@ -72,7 +79,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         else reply(response, 200, await projectApi.inventory(scope));
         return true;
       }
-      if (pathname === '/api/repository-scan' || importing || evidenceAction || personalPath || enterprisePath) {
+      if (pathname === '/api/repository-scan' || importing || batchPath || evidenceAction || personalPath || enterprisePath) {
         if (request.method !== 'POST' || request.headers['content-type'] !== 'application/json') {
           reply(response, 405, { reason: 'Submit a JSON request from the Workbench.' });
           return true;
@@ -83,7 +90,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         }
         const chunks = [];
         let size = 0;
-        const limit = importing ? 24 * 1024 * 1024 : enterprisePath ? 1024 * 1024 : 65536;
+        const limit = importing ? 24 * 1024 * 1024 : enterprisePath || personalPath || batchPath ? 1024 * 1024 : 65536;
         for await (const chunk of request) {
           size += chunk.length;
           if (size > limit) { reply(response, 413, { reason: 'Request too large.' }); return true; }
@@ -112,6 +119,13 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
           }
           return true;
         }
+        if (batchPath) {
+          const session = request.headers['x-aih-client'];
+          if (typeof session !== 'string' || !/^[a-f0-9-]{36}$/.test(session)) {
+            reply(response, 400, { status: 'invalid', reason: 'Open a current Workbench review session.' });
+          } else reply(response, 200, await batch[batchPath]({ ...input, session }));
+          return true;
+        }
         if (personalPath || enterprisePath) {
           const session = request.headers['x-aih-client'];
           if (typeof session !== 'string' || !/^[a-f0-9-]{36}$/.test(session)) {
@@ -124,19 +138,22 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
             const organizationFiles = enterprisePath && input?.organizationFiles === true;
             const selection = Array.isArray(ids) ? ids.map(id => items.get(id)) : [];
             const { operation = 'install', managementId, scope, inputs, privateInputs, resolutions } = input ?? {};
-            const validOperation = operation === 'install' ||
+            const recipe = input?.recipe === undefined ? undefined : checkedRecipe(input.recipe);
+            const validRecipe = recipe === undefined ||
+              (recipe && operation === 'install' && !ids?.length && !files?.length && !organizationFiles);
+            const validOperation = validRecipe && operation === 'install' ||
               (['remove', 'update'].includes(operation) && typeof managementId === 'string' && managementId.length <= 128 &&
                 !organizationFiles && files?.length === 0);
             const validSelection = Array.isArray(ids) && Array.isArray(files) && selection.length <= 64 &&
               new Set(ids).size === ids.length && selection.every(Boolean) &&
-              (operation === 'remove' ? !selection.length : Boolean(selection.length || files.length || organizationFiles));
+              (operation === 'remove' ? !selection.length : Boolean(selection.length || files.length || organizationFiles || recipe));
             if (!validOperation || !validSelection) {
               reply(response, 400, { status:'invalid', reason:'Choose exact Catalog items, supporting files, or a managed claim to review.' });
             } else reply(response, 200, await projectApi.prepare({ items:selection, files, organizationFiles, operation, managementId,
-              client:input.client, binding:input.binding, source:input.source, session, scope, inputs, privateInputs, resolutions }));
+              client:input.client, binding:input.binding, source:input.source, session, scope, inputs, privateInputs, resolutions, recipe }));
           } else if (projectRoute[2] === 'apply') {
             reply(response, 200, await projectApi.apply({ id:input?.id, reviewDigest:input?.reviewDigest,
-              confirmed:input?.confirmed, allowPartial:input?.allowPartial, session }));
+              confirmed:input?.confirmed, allowPartial:input?.allowPartial, inputs:input?.inputs, privateInputs:input?.privateInputs, session }));
           } else if (projectRoute[2] === 'cancel') {
             reply(response, 200, await projectApi.cancel({ id:input?.id, reviewDigest:input?.reviewDigest, session }));
           } else if (projectRoute[2] === 'observe-native') {
