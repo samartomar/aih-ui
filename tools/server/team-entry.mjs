@@ -1,15 +1,20 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { permitted } from './api-access.mjs';
 import { jsonBody, sameOrigin, sendJson } from './catalog-sets.mjs';
 
 const PREFIX = '/api/team-entry/';
-const GITHUB = '/api/enterprise/github/';
+const CONFIG = '/api/enterprise/github/config';
 const SESSION_FOR = 8 * 60 * 60 * 1000;
 const RECHECK_AFTER = 30 * 1000;
 const inviteId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const codeIs = /^([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})$/;
-const publishing = new Set(['preview', 'propose', 'recovery']);
+const MAX_SESSIONS = 32;
+const MAX_ATTEMPTS = 10;
+const ATTEMPTS_FOR = 15 * 60 * 1000;
+const MAX_INVITATIONS = 100;
+const closed = 'Sign in to open this organization workspace.';
 const hashOf = value => createHash('sha256').update(value).digest();
 const roleIs = value => value === 'admin' || value === 'enterprise';
 const text = (value, limit) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit && !/[\0-\x1f]/.test(value);
@@ -28,7 +33,7 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
   const sessions = new Map();
   const destination = enterpriseGithub?.destination;
   const destinationKey = destination && JSON.stringify([destination.repository.toLowerCase(), destination.baseBranch, destination.policyPath]);
-  let required;
+  let required, attempts = [];
 
   // A host opens with its configured GitHub account until someone signs out. From then on every page needs a session.
   async function sessionRequired() {
@@ -89,6 +94,9 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
     const session = { id: randomUUID(), hash: hashOf(secret), identity: access.identity, role, expires: now() + SESSION_FOR, checked: now() };
     const previous = sessionOf(request);
     if (previous) sessions.delete(previous.id);
+    for (const [key, entry] of sessions) if (entry.expires <= now()) sessions.delete(key);
+    // Sessions are kept in the order they were granted. A new one replaces the oldest at the limit.
+    while (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value);
     sessions.set(session.id, session);
     return { 'set-cookie': cookieName(request) + '=' + secret + '; Path=/api; HttpOnly; SameSite=Strict; Max-Age=' + SESSION_FOR / 1000 };
   }
@@ -114,6 +122,17 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
     if (record.login && record.login.toLowerCase() !== access.identity.login.toLowerCase()) throw refused('This invitation names a different GitHub account.');
   }
 
+  // An attempt counts before the code is read, so concurrent guesses share one limit. A valid code gives its attempt back.
+  async function attempted(task) {
+    attempts = attempts.filter(entry => entry.at > now() - ATTEMPTS_FOR);
+    if (attempts.length >= MAX_ATTEMPTS) throw refused('Too many invitation attempts on this host. Try again in fifteen minutes.', 429);
+    const attempt = { at: now() };
+    attempts.push(attempt);
+    const value = await task();
+    attempts = attempts.filter(entry => entry !== attempt);
+    return value;
+  }
+
   const actions = {
     async state(request) {
       if (!destination) return { status: 'personal' };
@@ -135,16 +154,18 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
         throw refused('Choose an organization, a role and an expiry between 1 and 168 hours.', 400);
       }
       const id = randomUUID(), secret = randomBytes(32).toString('base64url');
+      const open = await readdir(store).catch(() => []);
+      if (open.filter(name => name.endsWith('.json')).length >= MAX_INVITATIONS) throw refused('Too many invitations are open. Remove expired invitations before adding another.', 429);
       const record = { id, hash: hashOf(secret).toString('hex'), organization: input.organization.trim(), role: input.role, destination: destinationKey,
         ...(input.login && { login: input.login }), createdBy: access.identity, expires: now() + hours * 60 * 60 * 1000 };
       await mkdir(store, { recursive: true, mode: 0o700 });
       await writeFile(filed(id), JSON.stringify(record) + '\n', { flag: 'wx', mode: 0o600 });
       return { status: 'created', invitation: shown(record), code: id + '.' + secret };
     },
-    async inspect(request, response, input) { return { status: 'ready', invitation: shown(await readInvitation(input?.code)) }; },
+    async inspect(request, response, input) { return { status: 'ready', invitation: shown(await attempted(() => readInvitation(input?.code))) }; },
     async accept(request, response, input) {
       if (input?.confirmed !== true) throw refused('Confirm the organization and role before entering.', 400);
-      const record = await readInvitation(input.code);
+      const record = await attempted(() => readInvitation(input.code));
       const access = await verified(record.role);
       allow(record, access);
       // Only one caller can create the spent record, so the invitation is used before anyone enters.
@@ -171,9 +192,9 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
   };
 
   async function handle(request, response, pathname) {
+    if (!pathname.startsWith('/api/')) return false;
     const own = pathname.startsWith(PREFIX);
-    const team = pathname.startsWith(GITHUB) || /^\/api\/approved-enterprise(?:-|$)/.test(pathname);
-    if (!own && !(team && destination)) return false;
+    if (!own && !destination) return false;
     try {
       if (own) {
         const name = pathname.slice(PREFIX.length);
@@ -187,14 +208,14 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
         return true;
       }
       if (!await sessionRequired()) return false;
+      // From here every endpoint is closed without a session, whether or not this module knows it.
       const session = await current(request);
-      const route = pathname.startsWith(GITHUB) ? pathname.slice(GITHUB.length) : null;
       if (!session) {
-        if (route === 'config' && sameOrigin(request)) sendJson(response, 200, { status: 'signed-out', error: 'Sign in to open this organization workspace.' });
-        else sendJson(response, 401, { status: 'signed-out', error: 'Sign in to open this organization workspace.', reason: 'Sign in to open this organization workspace.' });
+        if (pathname === CONFIG && request.method === 'GET' && sameOrigin(request)) sendJson(response, 200, { status: 'signed-out', error: closed });
+        else sendJson(response, 401, { status: 'signed-out', error: closed, reason: closed });
         return true;
       }
-      if (session.role !== 'admin' && publishing.has(route)) throw refused('Sign in as an administrator to publish for this organization.');
+      if (!permitted(pathname, request.method, session.role)) throw refused('Sign in as an administrator for this organization operation.');
       return false;
     } catch (error) {
       const message = error.entryStatus ? error.message : 'Team entry is unavailable on this host.';

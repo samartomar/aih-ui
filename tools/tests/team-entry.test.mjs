@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { endpointAccess } from '../server/api-access.mjs';
 import { createTeamEntry } from '../server/team-entry.mjs';
 
 const destination = { repository: 'test-org/policies', baseBranch: 'main', policyPath: '.aih/organization.json', profilesDirectory: 'team' };
@@ -93,11 +94,42 @@ test('sign-out ends the session on the server and closes every team endpoint', a
   assert.equal((await admin.data()).status, 200, 'The configured account opens the host until someone signs out.');
   const session = cookieOf(await admin.entry('sign-in', { role: 'admin' }));
   assert.equal((await admin.entry('sign-out', {}, session)).body.status, 'signed-out');
-  for (const path of ['/api/enterprise/github/policy', '/api/approved-enterprise', '/api/approved-enterprise-inventory']) {
-    assert.equal((await admin.call(path, undefined, session)).status, 401);
+  for (const path of [...endpointAccess.keys(), '/api/unlisted', '/api/approved-enterprise-unlisted'].filter(path => !path.startsWith('/api/team-entry/') && !path.endsWith('/config'))) {
+    for (const body of [undefined, {}]) assert.equal((await admin.call(path, body, session)).status, 401, path);
   }
   const config = await admin.call('/api/enterprise/github/config', undefined, session);
   assert.deepEqual([config.body.status, config.body.destination, config.body.identity], ['signed-out', undefined, undefined]);
   assert.equal((await admin.entry('state')).body.status, 'signed-out');
   assert.equal((await admin.entry('sign-out', {}, { origin: 'http://evil.invalid' })).status, 403);
+});
+
+test('an enterprise session is refused at every administrator endpoint, listed or not', async t => {
+  const member = await host(t, { root: await root(t), push: true });
+  const session = cookieOf(await member.entry('sign-in', { role: 'enterprise' }));
+  for (const [path, access] of [...endpointAccess, ['/api/unlisted', 'admin']]) {
+    if (path.startsWith('/api/team-entry/')) continue;
+    assert.equal((await member.call(path, {}, session)).status, access === 'member' ? 200 : 403, path);
+    assert.equal((await member.call(path, undefined, session)).status, access === 'admin' ? 403 : 200, path);
+  }
+  assert.equal((await member.entry('invite', invitation, session)).status, 403);
+});
+
+test('guesses are bounded across inspect and accept, and a valid code does not use up the limit', async t => {
+  const admin = await host(t, { root: await root(t) });
+  const { body: { code } } = await admin.entry('invite', invitation);
+  for (let count = 0; count < 15; count++) assert.equal((await admin.entry('inspect', { code })).status, 200);
+  const guess = code.slice(0, 37) + 'A'.repeat(43);
+  const answers = await Promise.all(Array.from({ length: 16 }, (_, index) => admin.entry(index % 2 ? 'inspect' : 'accept', { code: guess, confirmed: true })));
+  assert.deepEqual([403, 429].map(status => answers.filter(answer => answer.status === status).length), [10, 6]);
+  assert.equal((await admin.entry('accept', { code, confirmed: true })).status, 429);
+  assert.equal((await admin.entry('sign-in', { role: 'admin' })).status, 200, 'GitHub sign-in does not depend on invitations.');
+  admin.later(15 * 60 * 1000 + 1);
+  assert.equal((await admin.entry('accept', { code, confirmed: true })).status, 200);
+});
+
+test('a host keeps a bounded number of sessions and replaces the oldest', async t => {
+  const admin = await host(t, { root: await root(t) });
+  const sessions = [];
+  for (let count = 0; count < 33; count++) sessions.push(cookieOf(await admin.entry('sign-in', { role: 'admin' })));
+  assert.deepEqual([(await admin.data(sessions[0])).status, (await admin.data(sessions[1])).status, (await admin.data(sessions[32])).status], [401, 200, 200]);
 });
