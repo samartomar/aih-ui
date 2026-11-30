@@ -34,7 +34,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   const reply = (response, status, value) => response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
   }).end(JSON.stringify(value));
-  const scanRuns = createScanRuns({ consumerDir, stateDirectory });
+  const scanRuns = createScanRuns({ consumerDir, stateDirectory, frameworks: published.frameworks.map(({ id, name }) => ({ id, name })) });
   const selfScan = createOrgSelfScan({ consumerDir, enterpriseGithub, scanRuns, stateDirectory });
   const association = createSourceAssociation({ consumerDir, scanRuns, project });
   return {

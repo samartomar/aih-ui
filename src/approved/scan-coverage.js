@@ -22,7 +22,11 @@ function keysFrom(text) {
 export function scanCoverage(api) {
   const frameworks = api.data.frameworks ?? [];
   const framework = node('select');
-  framework.append(new Option('Choose a Catalog framework', ''), ...frameworks.map(entry => new Option(entry.name, entry.id)));
+  const fill = list => { const chosen = framework.value; framework.replaceChildren(new Option('Choose a Catalog framework', ''), ...list.map(entry => new Option(entry.name, entry.id))); framework.value = chosen; };
+  fill(frameworks);
+  fetch('/api/scan-environment', { signal: api.signal }).then(response => response.json()).then(environment => {
+    if (environment?.frameworks?.length) fill(environment.frameworks);
+  }, () => {});
   const supplied = input('', () => {}, true);
   supplied.placeholder = 'git-sha1:…, one per line';
   let retained = false, saved = false;

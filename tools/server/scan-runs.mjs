@@ -61,7 +61,7 @@ export function reviewedRequest(input) {
   return request;
 }
 
-export function createScanRuns({ consumerDir, stateDirectory }) {
+export function createScanRuns({ consumerDir, stateDirectory, frameworks = [] }) {
   const root = stateDirectory ? join(stateDirectory, 'scan-output') : undefined;
   const active = new Map();
 
@@ -192,7 +192,7 @@ export function createScanRuns({ consumerDir, stateDirectory }) {
     } else if (pathname === '/api/scan-environment' && request.method === 'GET') {
       const provider = process.env.SKILLSPECTOR_PROVIDER;
       reply(response, 200, { status: 'read', ai: { configuredProvider: typeof provider === 'string' && /^[a-z0-9_-]{1,40}$/i.test(provider) ? provider : null },
-        output: { durable: Boolean(root) } });
+        output: { durable: Boolean(root) }, frameworks });
     } else if (request.method === 'POST' && ['/api/repository-scan-cancel', '/api/scan-advisories', '/api/scan-coverage'].includes(pathname)) {
       if (request.headers.origin !== `http://${host}` || request.headers['content-type'] !== 'application/json') {
         reply(response, 403, { status: 'refused', reason: 'Same-origin Workbench request required.' });
