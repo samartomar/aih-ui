@@ -173,7 +173,7 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
       const ids = read.changes.map(row => row.managementId);
       const chosen = include === undefined ? ids : include;
       if (!Array.isArray(chosen) || chosen.some(id => !ids.includes(id)) || new Set(chosen).size !== chosen.length) return unavailable('Choose changes this source declares.');
-      const controls = { logging: 'off', materialRoots: {} };
+      let controls = { logging: 'off', materialRoots: {} };
       const documents = read._documents;
       for (const id of chosen) {
         const row = documents.get(id);
@@ -184,12 +184,13 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
       }
       const target = { project: bound.project };
       const installed = (await projectInventory(core, bound.project, 'project')).entries ?? [];
-      const installedIds = new Set(installed.filter(entry => entry.claims?.some(claim => claim.project === bound.project)).map(entry => entry.managementId));
+      const installedIds = new Set(installed.map(entry => entry.managementId));
       const changes = chosen.map(id => { const row = documents.get(id); return { managementId: id, change: row.document, inputs: row.inputs, requires: row.requires }; });
       const groups = read.groups.map(group => ({ id: group.id, members: group.members.filter(id => chosen.includes(id)) })).filter(group => group.members.length);
       let request, result;
       if (operation === 'remove') {
         if (!chosen.length) return unavailable('Choose at least one change to remove.');
+        controls = { logging: 'off' };
         result = await core.prepareRemoval({ target, scope: 'project', removals: chosen.map(managementId => ({ managementId })), ...(resolutions && { resolutions }) }, controls);
       } else {
         request = { schema: 'urn:aihq:core:change-request:0.1.0', mode: 'vibe', scope: 'project', target, changes, ...(groups.length && { groups }),
@@ -242,7 +243,7 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
       const result = await core.apply(selected.handle, { approved: true, origin: 'interactive', reviewDigest, ...(selected.partial && { allowPartial: true }) }, selected.controls);
       const outcome = reviewOutcome(result);
       if (result.completion === 'complete' && selected.operation !== 'remove') {
-        await onApplied?.({ managementIds: Object.keys(selected.identities), path: selected.source.path, identities: selected.identities }).catch(() => {});
+        await Promise.resolve(onApplied?.({ managementIds: Object.keys(selected.identities), path: selected.source.path, identities: selected.identities })).catch(() => {});
       }
       if (result.completion !== 'complete' || !selected.request || typeof core.checkFiles !== 'function') return outcome;
       const verification = await core.checkFiles(selected.request, {}).catch(() => null);
