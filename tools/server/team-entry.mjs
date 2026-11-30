@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { jsonBody, sameOrigin, sendJson } from './catalog-sets.mjs';
 
@@ -94,11 +94,13 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
   }
 
   const filed = id => join(store, id + '.json');
+  const spentAt = id => join(store, id + '.used');
   async function readInvitation(code) {
     const [, id, secret] = codeIs.exec(typeof code === 'string' ? code.trim() : '') ?? [];
     const failed = refused('This invitation is not valid. Ask an administrator for a new one.');
     if (!id || !inviteId.test(id)) throw failed;
     let record;
+    if (await stat(spentAt(id)).then(() => true, error => error.code !== 'ENOENT')) throw failed;
     try { record = JSON.parse(await readFile(filed(id), 'utf8')); } catch { throw failed; }
     const expected = Buffer.from(typeof record.hash === 'string' ? record.hash : '', 'hex');
     if (record.id !== id || expected.length !== 32 || !timingSafeEqual(expected, hashOf(secret)) || !roleIs(record.role)) throw failed;
@@ -145,10 +147,12 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
       const record = await readInvitation(input.code);
       const access = await verified(record.role);
       allow(record, access);
-      // A rename succeeds for one caller only, so the invitation is spent before anyone enters.
-      const spent = join(store, record.id + '.used');
-      try { await rename(filed(record.id), spent); } catch { throw refused('This invitation is not valid. Ask an administrator for a new one.'); }
-      await writeFile(spent, JSON.stringify({ ...record, acceptedBy: access.identity, acceptedAt: new Date(now()).toISOString() }) + '\n', { mode: 0o600 });
+      // Only one caller can create the spent record, so the invitation is used before anyone enters.
+      try {
+        await writeFile(spentAt(record.id), JSON.stringify({ ...record, acceptedBy: access.identity, acceptedAt: new Date(now()).toISOString() }) + '
+', { flag: 'wx', mode: 0o600 });
+      } catch { throw refused('This invitation is not valid. Ask an administrator for a new one.'); }
+      await unlink(filed(record.id)).catch(() => {});
       await requireSessions();
       return { status: 'signed-in', role: record.role, organization: record.organization, identity: access.identity, headers: grant(request, response, access, record.role) };
     },

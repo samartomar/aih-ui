@@ -1,5 +1,5 @@
 import { action, downloadJson, facts, hint, node, section } from './dom.js';
-import { managedMode, readManagedPolicy } from './managed-policy.js';
+import { policyRequest } from './policy-decisions.js';
 
 async function read(path, signal) {
   const response = await fetch(path, { signal, cache: 'no-store' });
@@ -26,7 +26,7 @@ export function inputIdentities(api) {
       if (api.signal.aborted) return;
       const release = value.scanRelease ?? {};
       const policy = api.role === 'individual' ? null
-        : managedMode() ? await readManagedPolicy(api.signal).catch(() => null) : api.published;
+        : await policyRequest('policy', undefined, api.signal).catch(() => api.published?.source ? null : api.published);
       if (api.signal.aborted) return;
       output.replaceChildren(
         ...(value.packages ?? []).map(row => section(row.name + ' package', facts([
