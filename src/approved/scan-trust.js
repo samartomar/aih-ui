@@ -46,22 +46,32 @@ export function notRunNotice(tools) {
 const configuredLabel = trust => trust?.source === 'configured'
   ? 'the signer list configured for this Workbench' : 'the default Scan publisher list';
 
+/** The operator's trust root, when it replaced Scan's own: which exact file, or why nothing could be checked with it. */
+export const trustRootRows = root => !root ? [] : [
+  ['Trust root', root.problem ? 'Set by this Workbench’s operator, but nothing could be checked with it: ' + root.problem + '. Scan’s default trust root is not used instead, so nothing is trusted.'
+    : 'Set by this Workbench’s operator. It replaces Scan’s default trust root: a signature that is valid here was not checked against the default.'],
+  ['Trust root SHA-256', root.sha256 ?? null],
+];
+
 /** Rows that keep validity, identity, configured trust and signing times apart. */
 export function verificationRows(evidence) {
   const verification = evidence.verification;
   if (!verification) return [];
   const signer = verification.signer;
   const valid = verification.verified === true;
+  const root = verification.trust?.root;
   const rows = [
     ['Signature validity', valid ? 'Valid · the signature verifies for these exact summary bytes'
+      : root?.problem ? 'Not checked · ' + root.problem
       : verification.status === 'unavailable' ? 'Unavailable · ' + (verification.reason ?? 'no signature bundle')
       : 'Not valid · ' + (verification.reason ?? verification.status ?? 'unverified')],
+    ...trustRootRows(root),
   ];
   if (valid && signer) {
     const identity = [signer.issuer, signer.subject].filter(Boolean).join(' · ');
     rows.push(['Signer identity', identity || 'The certificate carries no issuer or subject.']);
     rows.push(['Configured signer trust', verification.withdrawn ? 'Not trusted · the publisher withdrew this assessment'
-      : signer.trusted === true ? 'Trusted · matches ' + configuredLabel(verification.trust) + (signer.identity ? ' as ' + signer.identity : '')
+      : signer.trusted === true ? 'Trusted · matches ' + configuredLabel(verification.trust) + (signer.identity ? ' as ' + signer.identity : '') + (root ? ', under the configured trust root' : '')
       : 'Not trusted · this signer is not in ' + configuredLabel(verification.trust) + '. The signature is still valid.']);
   }
   return rows;

@@ -45,11 +45,12 @@ export async function sourceAssociation({ files, outDirs, reference }) {
     else {
       const [row] = matchSummaries([evidence.assessment.summary], repo);
       const verification = evidence.verification;
-      const signature = verification?.verified === true ? (verification.withdrawn ? 'valid · withdrawn by the publisher' : verification.signer?.trusted === true ? 'valid · trusted signer' : 'valid · signer not trusted')
+      const root = verification?.trust?.root;
+      const signature = verification?.verified === true ? (verification.withdrawn ? 'valid · withdrawn by the publisher' : verification.signer?.trusted === true ? 'valid · trusted signer' : 'valid · signer not trusted') + (root ? ', under the trust root configured for this Workbench' : '')
         : 'not verified' + (verification?.reason ? ' · ' + verification.reason : '');
       const exact = covers(row);
       referenced = { ...row, matched: exact, coversSource: exact, ...(row.matched && !exact ? { reason: 'It covers the folder "' + row.folder + '", not this whole source.' } : {}), found: true, origin: 'published', signature, summarySha256: evidence.sha256, scannedAt: evidence.assessment.summary.scannedAt,
-        authenticated: exact && verification?.verified === true && !verification.withdrawn && verification.signer?.trusted === true };
+        authenticated: exact && verification?.verified === true && !verification.withdrawn && verification.signer?.trusted === true && !root };
       if (exact) associations.push(referenced);
     }
   }
