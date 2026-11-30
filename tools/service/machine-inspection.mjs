@@ -55,7 +55,8 @@ export async function inspectAgainstProfile({ tools, profile }) {
     if (published) profiles.push(published);
     else missing.push(id);
   }
-  const answer = await core.inspect({ target: ids, offline: true, profiles }, { budgetMs: 8000 });
+  // Node and Git ride along so the offline probes Core skips (their network checks) are listed beside the version comparison.
+  const answer = await core.inspect({ target: [...new Set([...ids, 'node', 'git'])], offline: true, profiles }, { budgetMs: 20000 });
   if (answer.status !== 'ok') return { status: text(answer.status, 30) ?? 'failed', reason: text(answer.reason), problems: rows(answer.problems, 10, row => text(row?.message ?? row?.path)) };
   return {
     status: 'ok', observation: text(answer.observation, 20), package: { name: text(answer.package?.name, 60), version: text(answer.package?.version, 40) },

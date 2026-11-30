@@ -60,8 +60,8 @@ export function profileComparison(api) {
   const status = live(hint(''));
   const choices = node('fieldset', null, 'ix-stack');
   choices.append(node('legend', 'Tools to compare'));
-  const picked = new Set(['claude-code', 'codex', 'gemini'].filter(id => (api.data.tools ?? []).some(tool => tool.id === id)));
-  for (const tool of api.data.tools ?? []) {
+  const picked = new Set(['claude-code', 'codex', 'gemini'].filter(id => (api.fullData.tools ?? []).some(tool => tool.id === id)));
+  for (const tool of api.fullData.tools ?? []) {
     const row = checkbox(tool.label ?? tool.id, picked.has(tool.id), value => { if (value) picked.add(tool.id); else picked.delete(tool.id); });
     choices.append(row);
   }
@@ -75,7 +75,7 @@ export function profileComparison(api) {
     clear.hidden = false;
     status.textContent = selected.name + ' will be compared in place of that tool’s published profile.';
   }, message => { status.textContent = message; });
-  const run = action('Compare installed versions with Catalog profiles', async () => {
+  const run = action('Compare versions', async () => {
     if (!picked.size) { status.textContent = 'Choose at least one tool.'; return; }
     run.disabled = true;
     status.textContent = 'Reading installed versions offline…';
@@ -135,7 +135,7 @@ export function bindingInspection(api) {
   const output = node('div', null, 'ix-stack');
   const status = live(hint(''));
   const tool = node('select');
-  for (const entry of api.data.tools ?? []) tool.append(new Option(entry.label ?? entry.id, entry.id));
+  for (const entry of api.fullData.tools ?? []) tool.append(new Option(entry.label ?? entry.id, entry.id));
   const filter = node('input');
   filter.type = 'search';
   const choices = node('select');
@@ -188,14 +188,15 @@ export function bindingInspection(api) {
 
 function reviewFacts(review) {
   return facts([['Repair or export', review.environment?.repair ?? review.environment?.job], ['Targets', review.environment?.targets?.join(', ')],
-    ['Route', review.environment?.route], ['Network', review.environment?.network], ['Review digest', review.reviewDigest]]);
+    ['Route', review.environment?.route ?? review.request], ['Network', review.environment?.network], ['Review digest', review.reviewDigest]]);
 }
 
 function trustLines(review) {
   const trust = review.trust;
   if (!trust) return [];
   const counts = ['added', 'retained', 'removed', 'provenance-changed', 'excluded'].map(name => name + ' ' + (trust.dispositions[name] ?? 0));
-  return [group('Trust sources and exclusions', [...trust.sources.map(source => [source.id, source.kind, source.completeness,
+  return [group('Files Core would write', trust.outputs?.map(output => [output.effect, output.format, output.certificateCount + ' certificates', output.path].filter(Boolean).join(' · ')) ?? [], 'Core reviewed no output file.'),
+  group('Trust sources and exclusions', [...trust.sources.map(source => [source.id, source.kind, source.completeness,
     source.reason && 'not used: ' + source.reason, source.certificates !== undefined && source.certificates + ' certificates'].filter(Boolean).join(' · ')),
   'Certificates · ' + counts.join(' · '),
   ...trust.certificates.filter(certificate => certificate.disposition === 'excluded').map(certificate => 'Excluded · ' + certificate.subject + ' · ' + certificate.reasons.join(', '))], 'Core reported no trust source.'),
@@ -408,8 +409,6 @@ export function certificateExportControls(api) {
         ...(text === undefined ? { source: 'os' } : { certificate: text }) }, api.signal);
       if (api.signal.aborted) return;
       status.textContent = ['Core preparation', result.status, result.reason ?? result.code].filter(Boolean).join(' · ');
-      const refusal = result.review?.environment?.unavailable?.length || result.problems?.length;
-      if (!result.id && refusal) output.append(hint('Core refused this export on this platform. Nothing was written.'));
       reviewPanel(api, output, result, { label: 'Write reviewed export', inspected: written => {
         const block = section('Inspected export', facts([['File', '~/' + written.path], ['Format', written.format], ['Size', written.bytes + ' bytes'], ['SHA-256', written.sha256],
           ['Certificates', written.certificates !== undefined ? written.certificates + ' of ' + written.blocks + ' PEM blocks parse as certificates' : written.derSequence === true ? 'DER sequence header present' : undefined]]));
@@ -417,6 +416,7 @@ export function certificateExportControls(api) {
         if (written.status !== 'read') block.append(hint(written.reason));
         return block;
       } });
+      if (!result.id && (result.review?.environment?.unavailable?.length || result.problems?.length)) output.append(hint('Core refused this export on this platform. Nothing was written.'));
     } catch (error) { if (!api.signal.aborted) status.textContent = error.message; }
     finally { preview.disabled = false; }
   }, true);

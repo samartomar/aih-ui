@@ -260,6 +260,7 @@ label.ix-tool-label {cursor:pointer}
   .ix-summary>div {grid-template-columns:minmax(80px,.52fr) minmax(0,1fr)}
 }
 @media(max-width:360px){
+  .ix-brand-divider,.ix-brand>span:last-child {display:none}
   .ix-mobile-steps select {max-width:68%}
 }
 @media(prefers-reduced-motion:reduce){
