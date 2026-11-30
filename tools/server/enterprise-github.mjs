@@ -641,5 +641,52 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
     }
     return true;
   }
-  return { handle, readPolicy, readProfiles, readConfig, access, setPolicyHandlers, hasDestination, destination: problem ? null : destination };
+  // Read-only access to the configured repository for an organization self-scan: a revision the signed-in
+  // account may read, its tree, and the exact bytes of its files. Nothing here writes to the repository.
+  const refName = /^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,200}$/;
+  async function selectRevision({ ref: requested, path = '' } = {}) {
+    configured();
+    checked(requested == null || requested === '' || SHA.test(requested) || (refName.test(requested) && pathIs(requested)), 'Choose a branch name or a full commit.', 400);
+    checked(path === '' || pathIs(path), 'Choose a repository folder.', 400);
+    const [identity, repository] = await Promise.all([signedInIdentity(), repositoryMetadata()]);
+    checked(repository.permissions?.pull === true, 'This account cannot read the repository.', 403);
+    const name = requested || destination.baseBranch;
+    const commitSha = SHA.test(name) ? name : await ref(name);
+    const commit = await gitCommit(commitSha);
+    let treeSha = commit.tree.sha;
+    if (path) {
+      const entry = await entryAt(treeSha, path);
+      checked(entry?.type === 'tree' && entry.mode === '040000' && SHA.test(entry.sha), 'The chosen path is not a folder at this revision.', 404);
+      treeSha = entry.sha;
+    }
+    return { repository: destination.repository, identity, canPropose: repository.permissions?.push === true,
+      ref: name, commitSha, rootTreeSha: commit.tree.sha, treeSha, path };
+  }
+  async function revisionFiles(treeSha, { maxFiles = 1000, maxTrees = 300, maxBytes = 16 * 1024 * 1024 } = {}) {
+    const files = [], folders = new Map([['', treeSha]]), problems = [];
+    const queue = [['', treeSha]];
+    let trees = 0, bytes = 0;
+    while (queue.length) {
+      const [prefix, sha] = queue.shift();
+      checked(++trees <= maxTrees, 'The repository has too many folders to scan here.', 413);
+      for (const entry of await gitTree(sha)) {
+        const path = prefix ? prefix + '/' + entry.path : entry.path;
+        if (entry.type === 'tree' && entry.mode === '040000' && SHA.test(entry.sha)) { folders.set(path, entry.sha); queue.push([path, entry.sha]); }
+        else if (entry.type === 'blob' && ['100644', '100755'].includes(entry.mode) && SHA.test(entry.sha)) {
+          checked(files.length < maxFiles, 'The repository has too many files to scan here.', 413);
+          files.push({ path, mode: entry.mode, sha: entry.sha });
+        } else problems.push({ path, reason: entry.mode === '120000' ? 'link' : entry.type === 'commit' ? 'submodule' : 'unsupported entry' });
+      }
+    }
+    const read = [];
+    for (const file of files) {
+      const content = await readBlob(file.sha);
+      bytes += content.length;
+      checked(bytes <= maxBytes, 'The repository is too large to scan here.', 413);
+      read.push({ ...file, bytes: content, sha256: digestOf(content) });
+    }
+    return { files: read, folders: Object.fromEntries(folders), problems };
+  }
+  return { handle, readPolicy, readProfiles, readConfig, access, setPolicyHandlers, hasDestination, destination: problem ? null : destination,
+    selfScan: { selectRevision, revisionFiles } };
 }
