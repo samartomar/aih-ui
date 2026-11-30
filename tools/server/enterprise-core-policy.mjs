@@ -333,7 +333,8 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     }));
     const subjects = [...new Set([...draft.selection.items, ...(compare?.items ?? [])])].slice(0, 32);
     const decisions = compare && await decide({ organization: draft.content, ids: subjects,
-      clients: compare.clients ?? draft.selection.clients, repositories: compare.repositories });
+      clients: compare.clients ?? draft.selection.clients, repositories: compare.repositories,
+      ...(compare.installed && { installed: compare.installed.inventory, project: compare.installed.project }) });
     const requiredInputs = subjects.flatMap(id => (items.get(id)?.inputDefinitions ?? [])
       .map(({ name, required, secret, hasDefault }) => ({ item: id, name, required, secret, hasDefault })));
     return { status: 'preview', ...draft, admission, itemAdmission, requiredInputs, ...(decisions && { decisions }) };

@@ -1,3 +1,5 @@
+import { managedMode } from './managed-policy.js';
+import { explainChoice } from './policy-decisions.js';
 import { renderEvidenceMap } from './evidence-map.js';
 import { findingDecisions } from './scan-decisions.js';
 import { action, download, facts, field, fileField, hint, input, node, section } from './dom.js';
@@ -259,6 +261,7 @@ export function renderScan(host, api) {
       if (evidence.sha256) summary.append(...evidenceActions(evidence, item, revision, map.signal));
       const decisions = findingDecisions(item, evidence, api);
       if (decisions) summary.append(decisions);
+      if (api.role !== 'individual' && managedMode()) summary.append(explainChoice(api, item));
     } catch (error) {
       if (attempt === pending && !api.signal.aborted) status.textContent = error.message;
     } finally {

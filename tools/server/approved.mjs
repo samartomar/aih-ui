@@ -42,7 +42,9 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
     return { evidence, catalog: identities.catalogPin ?? (({ repository, commit }) => ({ repository, commit }))((await catalogPlanner()).catalog.data),
       sources: (identities.sources ?? []).filter(row => used.has(row.sha256)).map(({ framework, sha256, pins }) => ({ framework, sha256, pins })) };
   };
-  const activate = () => enterpriseGithub?.setPolicyHandlers({ ...policyHandlers, evidenceFor, recordFacts, installed: () => enterprise.installed() });
+  const activate = () => enterpriseGithub?.setPolicyHandlers({ ...policyHandlers, evidenceFor,
+    reviewPolicy: async (selection, compare) => policyHandlers.reviewPolicy(selection, compare && { ...compare, installed: await enterprise.installed() }),
+    recordFacts, installed: () => enterprise.installed() });
   activate();
   const catalog = { ...published, items: published.items.map(({ scanKey, ...item }) => item) };
   const reply = (response, status, value) => response.writeHead(status, {

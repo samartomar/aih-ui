@@ -93,7 +93,7 @@ export function createPolicyExchange({ checked, exactKeys, comparisonIs, configu
   async function explain(input) {
     configured();
     const policy = ready();
-    checked(exactKeys(input, ['items', 'clients', 'repositories']) && input.items?.length === 1 && comparisonIs(input), 'Choose one item to explain.', 400);
+    checked(exactKeys(input, ['items', 'clients']) && input.items?.length === 1 && comparisonIs(input), 'Choose one item to explain.', 400);
     const { content, source, recordStatus, record } = await readPublished();
     const organization = JSON.parse(content);
     const [publisher, [scan], core] = await Promise.all([publisherOf(source.commitSha, source.path), policy.evidenceFor(input.items),

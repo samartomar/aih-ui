@@ -1,12 +1,18 @@
 import {checkedFiles, sourceFiles} from './source-files.js';
 import { action, checkbox, download, downloadJson, facts, field, fileField, hint, input, link, node, section } from './dom.js';
 import { repositoryScan } from './repository-scan.js';
-import { renderVersionSets, versionUnavailable } from './versions.js';
+import { installedVersionInputs, installedVersions, renderVersionSets, versionUnavailable } from './versions.js';
+import { catalogSets, pinnedInputs } from './catalog-sets.js';
+import { contractMatrix, inputIdentities, planInputs } from './input-identities.js';
+import { organizationIdentity } from './policy-identity.js';
+import { compareDecisions } from './policy-decisions.js';
+import { recordCheck } from './record-check.js';
+import { teamEntry } from './team-entry.js';
 import { readVersionInputs } from './version-inputs.js';
 import { renderCatalog, verifyCatalogDocument } from './catalog.js';
 import { savedCatalogChoices } from './catalog-choices.js';
 import { personalFilePermission, showEnterprisePolicy, reviewTeamSelection } from './organization.js';
-import { renderPolicyAuthoring } from './policy-authoring.js';
+import { renderPolicyAuthoring, sourceMenu } from './policy-authoring.js';
 import { renderToolSetup } from './tool-setup.js';
 import { checkedOwnSources, ownSources, ownSourceSummary } from './own-sources.js';
 import { guidedSetup } from './guided-setup.js';
@@ -50,7 +56,7 @@ export function stepsFor(role) {
 const draftFormat = 'aih-workbench-setup/1';
 export const emptyDraft = () => ({
   format: draftFormat, personalFilePermission: undefined, clients: [], items: [], catalogChoices: {}, organization: '', source: '', instructions: '', instructionUpdates: 'review', firstTask: '', files: [], tools: [], bases: {}, toolExclusions: [], toolClientExclusions: [], guides: 'included', toolPlatform: 'windows-x64', versions: {}, versionSet: '', reviewed: '',
-  versionInputs: {},
+  versionInputs: {}, organizationId: '', accountable: '', accountableContact: '', policyRepository: '', policyLabel: '',
   registrySurface: 'cli', scope: 'project', goal: '', assistance: 'direct',
   ownSources: [], baseItems: {}, inputValues: {},
 });
@@ -256,7 +262,8 @@ function baseReview(api, client, select) {
 function files(api) {
   const buttons = node('div', null, 'ix-buttons');
   buttons.append(action('Export setup', () => downloadJson('workbench-setup.json', {
-    ...api.draft, inputValues: checkedOrdinaryValues(api.draft.inputValues, api.fullData.items),
+    ...api.draft, ...(api.role === 'individual' && !Object.keys(api.draft.versions).length &&
+      { versions: installedVersions(api.data), versionInputs: installedVersionInputs(api.data) }), inputValues: checkedOrdinaryValues(api.draft.inputValues, api.fullData.items),
   }), true),
     fileField('Open a saved setup', '.json,application/json', async file => {
       if (file.size > 1024 * 1024) throw new Error('Choose a saved setup smaller than 1 MB.');
@@ -359,22 +366,30 @@ export function renderJourney(host, step, api) {
       link('Choose installed versions', api.route('versions'))));
     return;
   }
+  const prepared = data.hostMode === 'read-only';
+  const pins = role === 'individual' && pinnedInputs(api);
+  if (pins && (step === 'start' || step === 'files' || versionUnavailable(draft.versions, data, draft.versionInputs))) host.append(pins);
   if (step === 'start') {
     if (role === 'enterprise') {
+      host.append(teamEntry(api));
       showEnterprisePolicy(host, api);
+      if (prepared) host.append(...(api.published?.source ? [compareDecisions(api, data.items, data.clients)] : []), inputIdentities(api), contractMatrix(api));
       host.append(...guidedSetup(api), link('Choose a Profile', api.route('profiles')));
     }
     else host.append(section('Start a personal setup',
       hint('Select your CLI targets now or choose a reusable starting point.'),
       field('First task', input(draft.firstTask, value => change('firstTask', value))),
-      link('Choose a Profile', api.route('profiles')), files(api)), ...guidedSetup(api));
+      link('Choose a Profile', api.route('profiles')), files(api)), ...guidedSetup(api),
+    ...(prepared ? [catalogSets(api), contractMatrix(api)] : []));
   } else if (step === 'org') {
-    host.append(section('Organization details',
+    host.append(teamEntry(api), section('Organization details',
       field('Organization name', input(draft.organization, value => change('organization', value))),
-      section('CLI targets', clients(api))), ...guidedSetup(api));
+      section('CLI targets', clients(api))), organizationIdentity(api), ...guidedSetup(api));
     host.append(renderPolicyAuthoring(api));
   } else if (step === 'versions') {
     renderVersionSets(host, api);
+    if (prepared) host.append(catalogSets(api), planInputs(api, data.items.filter(item => draft.items.includes(item.id)),
+      data.clients.filter(client => draft.clients.includes(client.id))), inputIdentities(api), contractMatrix(api));
   } else if (step === 'clients') {
     host.append(...targets(api));
   } else if (step === 'content' || step === 'catalog') {
@@ -383,7 +398,8 @@ export function renderJourney(host, step, api) {
     renderCatalog(panel, api);
     if (data.hostMode === 'read-only') {
       panel.append(verifyCatalogDocument(api));
-      if (step === 'catalog') panel.append(recipeDocuments(api));
+      if (step === 'catalog') { panel.append(recipeDocuments(api)); host.append(sourceMenu(api)); }
+      else panel.append(recordCheck(api));
     }
     if (step === 'content') {
       sourceFiles(host, api);
@@ -391,7 +407,7 @@ export function renderJourney(host, step, api) {
     }
   } else if (step === 'byo') {
     sourceFiles(host, api);
-    host.append(ownSources(api));
+    host.append(ownSources(api), ...(prepared ? [recordCheck(api)] : []));
     const importedGrant = draft.policyAuthoring?.base?.entries?.some(entry =>
       entry.id === 'workbench-personal-file' && entry.obligation === 'permitted' && entry.change);
     const permission = personalFilePermission(draft);
@@ -414,12 +430,14 @@ export function renderJourney(host, step, api) {
     host.append(workspaceSetup(api));
   } else if (step === 'preview') {
     plan(host, api);
+    if (prepared) host.append(planInputs(api, data.items.filter(item => draft.items.includes(item.id)),
+      data.clients.filter(client => draft.clients.includes(client.id))));
     host.append(workspaceSetup(api));
   } else if (step === 'files' || step === 'publish') {
     if (step === 'publish') {
       reviewTeamSelection(host, api, true);
 
     }
-    host.append(section(step === 'publish' ? 'Keep the draft' : 'Saved setup files', files(api)), workspaceSetup(api));
+    host.append(section(step === 'publish' ? 'Keep the draft' : 'Saved setup files', files(api)), ...(role === 'individual' && prepared ? [catalogSets(api)] : []), workspaceSetup(api));
   }
 }
