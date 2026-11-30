@@ -28,7 +28,7 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
   });
   const catalogSets = await createCatalogSets({ packages: summary?.packages ?? [],
     service: (request, env) => callServiceAsync(consumerDir, request, { env }),
-    build: async inputs => await createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project, inputs }) ??
+    build: async inputs => await createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project, inputs, stateDirectory: dirname(settingsPath ?? SETTINGS_PATH) }) ??
     await createAuthoringAdapter(consumerDir, { coreState, frameworkFixtureInventories, frictionEvidence: await journalFrictionEvidence(consumerDir, () => readiness.records()) }) });
   const teamEntry = createTeamEntry({ enterpriseGithub, directory: (settingsPath ?? SETTINGS_PATH).replace(/\.json$/, '') + '-team-entry',
     sharedInvitations: join(dirname(settingsPath ?? SETTINGS_PATH), 'team-invitations') });

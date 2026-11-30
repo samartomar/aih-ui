@@ -22,6 +22,8 @@ import { recipeDocuments } from './tool-documents.js';
 import { checkedOrdinaryValues, setupInputsPanel } from './setup-inputs.js';
 import { renderScan } from './scan.js';
 import { personalPreparation } from './personal.js';
+import { authoredChanges } from './installed-changes.js';
+import { maintenancePanel } from './installed-maintenance.js';
 import { enterprisePreparation } from './enterprise.js';
 
 const personalSteps = [
@@ -404,10 +406,12 @@ export function renderJourney(host, step, api) {
     if (step === 'content') {
       sourceFiles(host, api);
       host.append(ownSources(api));
+      if (role === 'individual' && data.hostMode === 'read-only') host.append(authoredChanges(api));
     }
   } else if (step === 'byo') {
     sourceFiles(host, api);
     host.append(ownSources(api), ...(prepared ? [recordCheck(api)] : []));
+    if (data.hostMode === 'read-only') host.append(authoredChanges(api, { review: false }));
     const importedGrant = draft.policyAuthoring?.base?.entries?.some(entry =>
       entry.id === 'workbench-personal-file' && entry.obligation === 'permitted' && entry.change);
     const permission = personalFilePermission(draft);
@@ -439,5 +443,6 @@ export function renderJourney(host, step, api) {
 
     }
     host.append(section(step === 'publish' ? 'Keep the draft' : 'Saved setup files', files(api)), ...(role === 'individual' && prepared ? [catalogSets(api)] : []), workspaceSetup(api));
+    if (step === 'files' && role !== 'admin' && data.hostMode === 'read-only') host.append(maintenancePanel(api), ...(role === 'individual' ? [authoredChanges(api)] : []));
   }
 }

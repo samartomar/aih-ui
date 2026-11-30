@@ -5,8 +5,9 @@ import { createEnterprisePolicy } from './enterprise-core-policy.mjs';
 import { createEnterpriseExecution } from './enterprise-core-execution.mjs';
 import { callServiceAsync as callService } from './service-client.mjs';
 import { createToolHostCheck } from './tool-host-check.mjs';
+import { createInstalledRoutes } from './installed-routes.mjs';
 
-export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT, inputs } = {}) {
+export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT, inputs, stateDirectory } = {}) {
   const callServiceAsync = (dir, request) => callService(dir, request, { env: inputs?.env });
   const published = await callServiceAsync(consumerDir, { op: 'approvedCatalog' });
   if (!published.ok) throw new Error(`Catalog interface could not load: ${published.error}`);
@@ -49,6 +50,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
     reviewPolicy: async (selection, compare) => policyHandlers.reviewPolicy(selection, compare && { ...compare, installed: await enterprise.installed() }),
     recordFacts, installed: () => enterprise.installed() });
   activate();
+  const installedRoutes = createInstalledRoutes({ consumer: consumerDir, project, managed: managedProject, catalog: catalogPlanner, stateDirectory });
   const catalog = { ...published, items: published.items.map(({ scanKey, ...item }) => item) };
   const reply = (response, status, value) => response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
@@ -59,6 +61,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
     activate,
     close() { void enterprise.close(); },
     async handle(request, response, pathname) {
+      if (await installedRoutes.handle(request, response, pathname)) return true;
       const importing = pathname === '/api/repository-scan-import';
       const evidenceAction = pathname === '/api/approved-evidence-action';
       const projectRoute = /^\/api\/approved-(personal|enterprise)(?:-(prepare|apply|cancel|inventory|observe-native))?$/.exec(pathname);
