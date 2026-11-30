@@ -14,6 +14,35 @@ export function toolOutcome(report) {
   return outcome;
 }
 
+const notRun = report => (report.result ?? report.outcome) === 'not-run';
+
+/**
+ * What produced a detector's result, each as Scan recorded it. Scan records the release it requires for an analyzer that
+ * did not run, so for that analyzer the version is labelled as expected and never offered as one that was read.
+ */
+export function producerFacts(report) {
+  const mode = { static: 'Static', ai: 'AI' }[report.mode] ?? report.mode;
+  const version = report.version && notRun(report) ? 'expected ' + report.version : report.version;
+  return [mode, version, report.ai?.provider, report.ai?.via, report.ai?.model,
+    report.ai?.client?.name, report.ai?.client?.version, report.ai?.effort].filter(Boolean);
+}
+
+/** The coverage of a whole result in words, only when it is not complete. */
+export function coverageNote(report) {
+  const rows = [...(report.rollups ?? (report.rollup ? [report.rollup] : [])), ...(report.results ?? []).filter(item => item.status === 'assessed')]
+    .filter(row => row.coverage && row.coverage !== 'complete');
+  if (!rows.length) return null;
+  const reasons = [...new Set(rows.map(row => row.reason).filter(Boolean))];
+  return 'coverage ' + [...new Set(rows.map(row => row.coverage))].join(', ') + (reasons.length ? ' (' + reasons.join(', ') + ')' : '');
+}
+
+/** One sentence for the notes Scan attaches to an item, when an analyzer did not run: a note about what was attempted is not a result. */
+export function notRunNotice(tools) {
+  const missing = (tools ?? []).filter(notRun);
+  if (!missing.length) return null;
+  return 'The analyzer rows state what ran, whatever a note above says it attempted: ' + missing.map(tool => tool.tool + ' · ' + toolOutcome(tool)).join('; ') + '.';
+}
+
 const configuredLabel = trust => trust?.source === 'configured'
   ? 'the signer list configured for this Workbench' : 'the default Scan publisher list';
 

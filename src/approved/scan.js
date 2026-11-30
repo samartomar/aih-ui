@@ -4,7 +4,7 @@ import { renderEvidenceMap } from './evidence-map.js';
 import { findingDecisions } from './scan-decisions.js';
 import { action, download, facts, field, fileField, hint, input, node, section } from './dom.js';
 import { advisoryPanel } from './scan-advisories.js';
-import { toolOutcome, verificationRows } from './scan-trust.js';
+import { producerFacts, toolOutcome, verificationRows } from './scan-trust.js';
 
 function evidenceSummary(evidence) {
   const assessment = evidence?.assessment ?? evidence?.value?.assessment;
@@ -64,9 +64,7 @@ export function evidenceDetails(evidence, { mapSignal } = {}) {
       const counts = Object.entries(report.counts ?? {}).map(([severity, count]) => count + ' ' + severity);
       const detector = node('th', report.tool ?? report.detectorId);
       detector.scope = 'row';
-      const mode = { static: 'Static', ai: 'AI' }[report.mode] ?? report.mode;
-      const producer = [mode, report.version, report.ai?.provider, report.ai?.via, report.ai?.model,
-        report.ai?.client?.name, report.ai?.client?.version, report.ai?.effort].filter(Boolean);
+      const producer = producerFacts(report);
       if (producer.length) detector.append(node('small', producer.join(' · ')));
       tr.append(detector, node('td', toolOutcome(report)), node('td', counts.join(', ') || 'No counts supplied'));
       rows.append(tr);

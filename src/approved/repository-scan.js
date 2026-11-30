@@ -5,7 +5,7 @@ import { orgSelfScan } from './org-self-scan.js';
 import { advisoryPanel } from './scan-advisories.js';
 import { scanCoverage } from './scan-coverage.js';
 import { outputView, retainedRuns } from './scan-output.js';
-import { toolOutcome } from './scan-trust.js';
+import { coverageNote, notRunNotice, toolOutcome } from './scan-trust.js';
 
 const format = 'aih-workbench-repository-scan/1';
 
@@ -160,7 +160,7 @@ export function repositoryScan(host, api) {
     results = new AbortController();
     const refused = report.results.filter(item => item.status !== 'assessed');
     const limited = refused.filter(item => item.resourceLimit).length;
-    status.textContent = [report.results.length + ' items reported', report.status, report.reason,
+    status.textContent = [report.results.length + ' items reported', report.status, report.reason, coverageNote(report),
       refused.length ? refused.length + ' not scanned' + (limited ? ' (' + limited + ' by a resource limit)' : '') : null].filter(Boolean).join(' · ');
     output.replaceChildren(node('h3', 'Scan results'));
     if (imported === 'native') output.append(hint('Reopened from saved Scan bytes. Scan checked the saved summaries and matched the supplied SARIF. Publisher identity is unverified. Nothing was scanned again, so every scan date shown is the original one.'));
@@ -189,6 +189,7 @@ export function repositoryScan(host, api) {
         hint(item.resourceLimit ? 'Scan refused this input because it exceeds a published size or count limit. Nothing was assessed, so this is not a clean result.' : 'Scan did not assess this input. Nothing was assessed, so this is not a clean result.'));
       else if (item.coverage || item.reason) details.append(hint(item.reason || item.coverage + ' coverage'));
       if (item.notes?.length) details.append(...item.notes.map(hint));
+      if (item.notes?.length && notRunNotice(item.summary?.tools)) details.append(hint(notRunNotice(item.summary.tools)));
       if (item.summary && imported !== true) details.append(...evidenceDetails({ assessment: { summary: item.summary, findings: item.findings,
         ...(item.findingProblems?.length ? { findingsStatus: 'partial', findingProblems: item.findingProblems } : {}) },
         authentication: 'not-verified', ...(imported ? { acquisition: 'supplied' } : {}),
