@@ -71,6 +71,7 @@ export function verificationRows(evidence) {
     const identity = [signer.issuer, signer.subject].filter(Boolean).join(' · ');
     rows.push(['Signer identity', identity || 'The certificate carries no issuer or subject.']);
     rows.push(['Configured signer trust', verification.withdrawn ? 'Not trusted · the publisher withdrew this assessment'
+      : verification.withdrawalUnreadable ? 'Not trusted · a configured withdrawal could not be read'
       : signer.trusted === true ? 'Trusted · matches ' + configuredLabel(verification.trust) + (signer.identity ? ' as ' + signer.identity : '') + (root ? ', under the configured trust root' : '')
       : 'Not trusted · this signer is not in ' + configuredLabel(verification.trust) + '. The signature is still valid.']);
   }

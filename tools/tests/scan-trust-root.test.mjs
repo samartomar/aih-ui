@@ -138,7 +138,9 @@ test('a setting that cannot be used checks nothing, and a request cannot set it'
     const rows = Object.fromEntries(verificationRows(evidence));
     assert.match(rows['Signature validity'], /^Not checked/);
     assert.match(rows['Trust root'], /not used instead, so nothing is trusted/);
-    assert.equal((await host.read({ [SETTING]: value }, { action: { kind: 'match', sha256: evidence.sha256, files: [] } })).signer, null);
+    const match = await host.read({ [SETTING]: value }, { action: { kind: 'match', sha256: evidence.sha256, files: [] } });
+    assert.equal(match.signer, null);
+    assert.deepEqual(match.trustRoot, evidence.verification.trust.root);
   }
   assert.match((await host.read({ [SETTING]: malformed })).verification.trust.root.problem, /Scan refused .*invalid · trusted-root/);
   const asked = await host.read({}, { trustRoot: malformed, trustedRoot: malformed, options: { trustedRoot: null } });
@@ -157,6 +159,22 @@ test('a Scan that ignores the option trusts nobody, and the withdrawals are chec
   const options = { withdrawn: [Buffer.from('w')], withdrawnBundle: [Buffer.from('b')] };
   await verifyWithRoot(scan, root, { bytes: summary, signature: bundle, signers: [], options });
   assert.deepEqual(calls.at(-1)[3], { ...options, trustedRoot: Buffer.from('r') });
+});
+
+test('a withdrawal that cannot be read takes the trust away and is named as the reason', async t => {
+  const host = await consumer(t, stubScan);
+  const folder = join(host.root, 'withdrawals', scanKey.replace(':', '-'), 'one');
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, 'withdrawn.json'), '{}');
+  const setting = { AIH_APPROVED_SCAN_WITHDRAWALS: join(host.root, 'withdrawals') };
+  for (const settings of [setting, { ...setting, [SETTING]: await host.file('root.json', 'shipped') }]) {
+    const evidence = await host.read(settings);
+    assert.deepEqual([evidence.verification.withdrawalUnreadable, evidence.verification.signer.trusted, evidence.authentication], [true, false, 'not-verified']);
+    assert.equal(Object.fromEntries(verificationRows(evidence))['Configured signer trust'], 'Not trusted · a configured withdrawal could not be read');
+    assert.equal((await host.read(settings, { action: { kind: 'match', sha256: evidence.sha256, files: [] } })).signer, null);
+  }
+  await writeFile(join(folder, 'withdrawn.sigstore'), '{}');
+  assert.equal('withdrawalUnreadable' in (await host.read(setting)).verification, false);
 });
 
 // The real package, when its archive is supplied the way it is to the preview.
