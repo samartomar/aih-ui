@@ -1,3 +1,4 @@
+import { sourceFacts } from './policy-decisions.js';
 import { action, checkbox, downloadJson, facts, field, hint, node, section } from './dom.js';
 import { originRow, recipePreparation, reviewFacts } from './recipe-setup.js';
 
@@ -121,7 +122,8 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
         const details = node('details');
         details.append(node('summary', 'Open the full Core review'), node('pre', JSON.stringify(review, null, 2)));
         output.append(facts([['Project folder', result.project ?? project], ['CLI target', client], ['Scope', scope],
-          ['GitHub commit', result.source?.commitSha], ['Core review digest', review.reviewDigest],
+          ['GitHub commit', result.source?.commitSha],
+          ...(enterprise ? sourceFacts('Policy source at Prepare', result.source) : []), ['Core review digest', review.reviewDigest],
           ['Catalog data commit', review.plan?.data?.commit], ...reviewFacts(result)]));
         if (review.steps?.length) output.append(node('h4', 'Core reviewed changes'),
           list(review.steps.map(step => step.sentence ?? [step.op, step.path].filter(Boolean).join(' '))));
@@ -195,7 +197,8 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
           ? outcome.fileState === 'match' ? 'Core applied the change and matched the reviewed files.' : 'Core completed the reviewed operation.'
           : note(outcome);
         output.append(facts([['Core outcome', outcome.status], ['File check', outcome.fileState], ['Run receipt', outcome.runId],
-          ['Changed since review', outcome.changed]]), ...diagnostics(outcome));
+          ['Changed since review', outcome.changed],
+          ...(enterprise ? sourceFacts('Policy source at Apply', outcome.source) : [])]), ...diagnostics(outcome));
         if (outcome.runId) {
           output.append(action('Save Core run result', () => downloadJson('workbench-run-result.json', outcome)));
         }

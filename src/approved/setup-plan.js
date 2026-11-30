@@ -23,7 +23,7 @@ export function planResult(client, result) {
     const list = node('ol');
     for (const operation of operations) {
       const label = { acquire: 'Prepare tool', write: 'Write file', merge: 'Update configuration',
-        'tool-command': 'Set tool option', 'upstream-installer': 'Run upstream installer' }[operation.op] ?? operation.op;
+        'tool-command': 'Set tool option', 'upstream-installer': 'Run upstream installer', 'upstream-setup': 'Run pinned upstream setup' }[operation.op] ?? operation.op;
       const location = operation.path ?? operation.file ?? operation.into;
       const summary = node('summary', [label, operation.root, typeof location === 'string' ? location : operation.aiSetup ?? operation.item]
         .filter(Boolean).join(' · '));

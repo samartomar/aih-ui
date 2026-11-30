@@ -43,7 +43,7 @@ for (const mode of ['personal', 'enterprise']) {
     await mkdir(project);
     globalThis.__applyCalls = globalThis.__applyCalls ?? [];
     globalThis.__applyCalls.length = 0;
-    const catalog = async () => ({ authored: [], prepareSelection: (items, client, cell, scope) => ({ response: { plan: {} },
+    const catalog = async () => ({ authored: [], prepareSelection: (items, client, cell, upstream, scope) => ({ response: { plan: {} },
       requestParts: { plan: { status: 'ok', plan: [{ op: 'merge', root: scope, item: 'one' }] }, contents: [], profiles: [], files: [] } }) });
     const options = { consumer: root, catalog, sourceConsumer: root, project };
     const api = mode === 'personal' ? createApprovedPersonal(options)

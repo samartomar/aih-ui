@@ -28,7 +28,7 @@ export function checkedRecipe(value) {
 }
 
 export function catalogSelection(source, { items, client, scope, recipe }) {
-  return recipe ? source.prepareRecipe(recipe, client, scope) : source.prepareSelection(items, client, undefined, scope);
+  return recipe ? source.prepareRecipe(recipe, client, scope) : source.prepareSelection(items, client, undefined, [], scope);
 }
 
 // Catalog's renderer supplies its own authored content and refuses it from a caller, while Core needs it in the request.

@@ -2,7 +2,9 @@ import { managedMode, managedNotice, previewPolicyDraft, publishPolicy } from '.
 import {checkedFiles} from './source-files.js';
 import { findingDecisionExports } from './scan-decisions.js';
 import { readPolicyAuthoring, renderPolicyAuthoring, renderPolicyImport, renderPolicyWorkspace } from './policy-authoring.js';
-import { action, downloadJson, facts, fileField, hint, node, readStored, section, store } from './dom.js';
+import { action, downloadJson, facts, field, fileField, hint, input, node, readStored, section, store } from './dom.js';
+import { policyHistory, policyPackage, policyReview } from './policy-identity.js';
+import { decisionRows, problemRows, repositoryList } from './policy-decisions.js';
 import { pinnedInputsUnavailable, readVersionInputs } from './version-inputs.js';
 
 const format = 'aih-workbench-team-selection/1';
@@ -51,6 +53,7 @@ export function normalizeSelection(value) {
   const policyAuthoring = readPolicyAuthoring(value.policyAuthoring);
   return {
     format, organization: value.organization.trim(),
+    ...(typeof value.organizationId === 'string' && value.organizationId.trim() && { organizationId: value.organizationId.trim() }),
     ...(typeof value.allowPersonal === 'boolean' && { allowPersonal: value.allowPersonal }),
     source: value.source.trim(), files: checkedFiles(value.files), clients: [...new Set(value.clients)],
     items: [...new Set(value.items)], versions: { ...value.versions },
@@ -81,7 +84,7 @@ export function personalFilePermission(draft) {
 }
 
 export function selectionFor(draft) {
-  return normalizeSelection({ format, organization: draft.organization, source: draft.source, files: draft.files,
+  return normalizeSelection({ format, organization: draft.organization, organizationId: draft.organizationId, source: draft.source, files: draft.files,
     allowPersonal: personalFilePermission(draft),
     clients: draft.clients, items: draft.items, versions: draft.versions, versionInputs: draft.versionInputs, policyAuthoring: draft.policyAuthoring });
 }
@@ -119,6 +122,10 @@ function coreDraftPreview(api, problems, onPreview) {
   const output = node('div');
   const status = node('p', null, 'ix-hint');
   status.setAttribute('role', 'status');
+  const repositories = input('', () => {});
+  const denied = node('select');
+  denied.append(new Option('Selected items only', ''), ...api.data.items.filter(item => !api.draft.items.includes(item.id)).map(item =>
+    new Option(item.title + ' · ' + item.frameworkName, item.id)));
   const preview = action('Preview exact policy with Core', async () => {
     preview.disabled = true;
     output.replaceChildren();
@@ -127,10 +134,17 @@ function coreDraftPreview(api, problems, onPreview) {
       const selection = selectionFor(api.draft);
       const validation = checkSelection(selection, api.data);
       if (validation.length) throw new Error(validation.join(' '));
-      const result = await previewPolicyDraft(selection, api.signal);
+      const compare = denied.value || repositories.value.trim()
+        ? { items: denied.value ? [denied.value] : [], repositories: [null, ...repositoryList(repositories.value)] } : undefined;
+      const result = await previewPolicyDraft(selection, api.signal, compare);
       if (api.signal.aborted) return;
       const signature = JSON.stringify(selection);
       if (signature !== JSON.stringify(selectionFor(api.draft))) return;
+      if (result.status === 'contradiction') {
+        output.append(...problemRows(result.problems));
+        status.textContent = 'Core rejected this draft. Change the conflicting rules before review or publication.';
+        return;
+      }
       const details = node('details');
       details.append(node('summary', 'Complete Core policy'), node('pre', JSON.stringify(result.content, null, 2)));
       const decisions = node('div');
@@ -156,7 +170,11 @@ function coreDraftPreview(api, problems, onPreview) {
         decisions.append(facts([['Exception item', item?.title ?? row.item], ['Core decision', decision], ['Draft rule', row.rule]]));
         for (const denial of row.value?.denials ?? []) decisions.append(hint(denial.message));
       }
-      output.append(changes, decisions, details, action('Export Core policy', () => downloadJson('organization.json', result.content)));
+      const names = new Map(api.data.items.map(item => [item.id, item.title]));
+      const inputs = section('Required inputs', ...(result.requiredInputs?.length ? [facts(result.requiredInputs.map(row =>
+        [(names.get(row.item) ?? row.item) + ' · ' + row.name, [row.required ? 'Required' : 'Optional', row.secret ? 'Secret supplied by each member' : row.hasDefault ? 'Has a default' : '']
+          .filter(Boolean).join(' · ')]))] : [hint('The selected items declare no inputs.')]));
+      output.append(changes, decisions, inputs, ...(result.decisions ? [section('Compared requests', ...decisionRows(result.decisions, api.data))] : []), details, action('Export Core policy', () => downloadJson('organization.json', result.content)));
       status.textContent = 'Core policy preview is ready.';
       onPreview?.(signature);
     } catch (error) {
@@ -168,7 +186,7 @@ function coreDraftPreview(api, problems, onPreview) {
     output.replaceChildren();
     status.textContent = 'Draft changed. Open a current Core preview before review.';
   }, { signal: api.signal });
-  return section('Core policy preview', preview, status, output);
+  return section('Core policy preview', field('Also check this item', denied), field('Repositories to compare', repositories), preview, status, output);
 }
 
 export function reviewTeamSelection(host, api, publish = false) {
@@ -176,7 +194,7 @@ export function reviewTeamSelection(host, api, publish = false) {
   const problems = checkSelection(current, api.data);
   const review = JSON.stringify(current);
   const reviewed = api.draft.reviewed === review;
-  if (publish) publishPolicy(host, api, current, reviewed && !problems.length);
+  if (publish) publishPolicy(host, api, current, reviewed && !problems.length, () => policyReview(api, current));
   const latest = publishedSelection();
   const output = node('p', null, 'ix-hint');
   output.setAttribute('role', 'status');
@@ -238,7 +256,8 @@ export function reviewTeamSelection(host, api, publish = false) {
     ...companions, list, buttons, ...(!publish || !managed ? [output] : [])));
   host.append(findingDecisionExports(api, current.items));
   if (publish && api.data.hostMode === 'read-only') {
-    host.append(coreDraftPreview(api, problems), renderPolicyImport(api), renderPolicyWorkspace(api, current, normalizeSelection));
+    host.append(coreDraftPreview(api, problems), renderPolicyImport(api), renderPolicyWorkspace(api, current, normalizeSelection),
+      ...(managed ? [policyPackage(api, () => selectionFor(api.draft)), policyHistory(api)] : []));
   }
 }
 

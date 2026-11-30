@@ -38,9 +38,9 @@ export function callService(consumerDir, request) {
 /** The same request without blocking the server: for the start-up contract check, which the page shows as loading meanwhile. */
 // A check that never answers would leave the page loading for good; past this it is the failed state.
 export const ASYNC_SERVICE_TIMEOUT_MS = 120_000;
-export function callServiceAsync(consumerDir, request, { timeoutMs = ASYNC_SERVICE_TIMEOUT_MS } = {}) {
+export function callServiceAsync(consumerDir, request, { timeoutMs = ASYNC_SERVICE_TIMEOUT_MS, env = {} } = {}) {
   return new Promise((resolveAnswer) => {
-    const child = spawn(process.execPath, [SERVICE_ENTRY], { cwd: consumerDir, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [SERVICE_ENTRY], { cwd: consumerDir, env: { ...process.env, ...env }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     const timer = setTimeout(() => { child.kill(); resolveAnswer({ ok: false, error: `core service did not answer within ${Math.round(timeoutMs / 1000)}s` }); }, timeoutMs);
     timer.unref?.();
     child.on("close", () => clearTimeout(timer));
