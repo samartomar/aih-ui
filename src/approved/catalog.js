@@ -16,6 +16,15 @@ const categoryLabels = new Map([
 
 const typeLabel = kind => kind === 'ai-setup' ? 'AI setup' : iconFor('kind', kind).label;
 
+// Where the pointer last was on screen. A browser also dispatches pointerenter when a list scrolls under a pointer that is
+// resting, which is not a hover. A document-level pointermove in the bubble phase runs after the pointerenter of the same
+// movement, so a row sees the previous position and can tell a real movement from a scroll.
+let pointerAt;
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointermove', event => { pointerAt = [event.screenX, event.screenY]; }, { passive: true });
+}
+const pointerMoved = event => !pointerAt || event.screenX !== pointerAt[0] || event.screenY !== pointerAt[1];
+
 function disclosure(title, value) {
   const details = node('details');
   details.append(node('summary', title), node('pre', typeof value === 'string' ? value : JSON.stringify(value, null, 2)));
@@ -395,7 +404,7 @@ export function renderCatalog(host, api) {
         void inspect(item, inspectButton, true);
       });
       row.addEventListener('pointerenter', event => {
-        if (event.pointerType === 'mouse') void inspect(item, inspectButton);
+        if (event.pointerType === 'mouse' && pointerMoved(event)) void inspect(item, inspectButton);
       });
       inspectButtons.set(item.id, inspectButton);
       controls.append(inspectButton, pin);
