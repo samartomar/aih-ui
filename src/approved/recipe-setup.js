@@ -17,7 +17,7 @@ export function recipeRecord(value) {
     ['Type', value.kind], ['Required frameworks', [value.framework, ...(value.frameworks ?? [])].filter(Boolean).join(', ')],
     ['Depends on', value.requires?.join(', ') || 'No other recipe'],
     ['Upstream pins', pins(value.content)], ['Catalog data', pin(value.data)],
-    ['Client routes', Object.entries(value.routes ?? {}).map(([client, route]) => client + ' · ' + route).join(', ') || 'None declared'],
+    ['Client routes', Object.entries(value.routes ?? {}).map(([client, route]) => client + ' · ' + route).join(', ') || 'None named. Every client uses items.'],
     ['Type limits by client', Object.entries(value.clis ?? {}).map(([client, kinds]) => client + ' · ' + kinds.join(', ')).join(' · ') || 'None'],
     ['Replaces built-ins', value.overrides?.map(entry => entry.item + ' replaces ' + entry.replaces).join(' · ') || 'None'],
   ]), node('h4', 'Members'), list(members.map(member => member.item + (member.preTicked ? ' · included' : ' · left out unless chosen'))),
@@ -29,10 +29,11 @@ export function routeCards(result, api) {
   const grid = node('div', null, 'ix-compare-grid');
   const name = id => api.data.clients.find(client => client.id === id)?.name ?? id;
   for (const route of result.routes) {
-    const state = !route.declared ? 'No route' : route.reviewable ? 'Can be reviewed by this host' : 'Preview only';
+    const state = route.reviewable ? 'Can be reviewed by this host' : 'Preview only';
     grid.append(section(name(route.client), facts([
-      ['Route', route.declared ?? 'None declared'],
-      ['Route used', route.used && route.used !== route.declared ? route.used + ' (declared ' + route.declared + ' is unavailable here)' : route.used],
+      ['Route', route.declared ?? 'Not named by this recipe'],
+      ['Route used', !route.declared ? route.used + ' (Catalog’s route for a client the recipe does not name)'
+        : route.used !== route.declared ? route.used + ' (declared ' + route.declared + ' is unavailable here)' : route.used],
       ['This host', state],
       ['Plan', route.status], ['Steps', route.steps === undefined ? null : String(route.steps)],
       ['Operations', route.operations?.join(', ') || null],

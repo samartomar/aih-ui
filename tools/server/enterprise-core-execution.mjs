@@ -9,7 +9,7 @@ import { loadPublic } from '../workbench/local-packages.mjs';
 import { organizationFileChange, personalFileChange, validPersonalFile } from './enterprise-core-policy.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
 import { projectNativeObservation } from './project-native.mjs';
-import { affectedScope, catalogControls, catalogSelection, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
+import { affectedScope, catalogControls, catalogSelection, ordinaryInputsChanged, requestScope, reviewOnly, staleInputs } from './project-request.mjs';
 
 const unavailable = reason => ({status:'unavailable',reason});
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
@@ -131,7 +131,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         return { ...prepared, reason };
       }
       review = {session,id:randomUUID(),project:bound.project,directory,handle:result.handle,
-        digest:result.review.reviewDigest,source:managed.source,request,controls,staging,partial:prepared.status === 'partial'};
+        digest:result.review.reviewDigest,source:managed.source,request,scope,controls,staging,partial:prepared.status === 'partial'};
       staging = undefined;
       return {...prepared,id:review.id,project:bound.project,source:review.source,operation,...(members && {members}),
         affected:await affectedScope(core, {scope, project:bound.project, review:result.review})};
@@ -186,6 +186,10 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
     if (review.partial && allowPartial !== true) return unavailable('Explicitly approve the partial Core review to continue.');
     const selected = review;
     review = undefined;
+    if (selected.scope !== 'project') {
+      await cleanup(selected.staging);
+      return reviewOnly();
+    }
     if (ordinaryInputsChanged(selected.request, inputs)) {
       await cleanup(selected.staging);
       return staleInputs();

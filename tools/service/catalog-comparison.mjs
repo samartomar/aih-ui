@@ -85,7 +85,7 @@ export async function itemAvailability({ record, contents, data }, { clients, pl
       ({ platform: subject.cell, status: result.status, reason: result.reason ?? null, date: result.date ?? null })) };
 }
 
-// The same members and choices through every client the recipe or the caller names. One client's route covers only that client.
+// The same members and choices for every client. Catalog uses the items route for a client the recipe does not name.
 export function recipeRoutes({ recipe, sha256 }, { contents, data }, { clients, scope, source, choices }) {
   const ids = [...new Set([...Object.keys(recipe.routes ?? {}), ...clientList(clients)])].slice(0, 16);
   const frameworks = new Set([recipe.framework, ...(recipe.frameworks ?? [])].filter(Boolean));
@@ -98,8 +98,6 @@ export function recipeRoutes({ recipe, sha256 }, { contents, data }, { clients, 
     const profile = readProfile(client);
     const declared = recipe.routes?.[client] ?? null;
     if (!profile) return { client, declared, reviewable: false, reasons: ['Catalog publishes no tool profile for this client.'] };
-    if (!declared) return { client, declared, profileVersion: profile.version, reviewable: false, operations: [], usable: [], omitted: wanted,
-      prerequisites: [], warnings: [], reasons: ['This recipe declares no route for this client.'] };
     const result = reader.planRecipe(recipe, documents, [profile], choices ?? {}, { scope, source, data });
     const steps = result.plan ?? [];
     const fallback = (result.warnings ?? []).find(warning => warning.route)?.route ?? null;
@@ -107,12 +105,13 @@ export function recipeRoutes({ recipe, sha256 }, { contents, data }, { clients, 
     // A native plugin or an upstream program installs the framework as one unit, so its members are not separate steps.
     const whole = operations.some(op => op === 'plugin' || op === 'upstream-setup');
     const placed = new Set(steps.flatMap(step => [step.item, ...(step.items ?? []), ...(step.contains ?? [])]).filter(Boolean));
-    return { client, declared, used: fallback?.to ?? declared, status: result.status, profileVersion: profile.version,
+    return { client, declared, used: fallback?.to ?? declared ?? 'items', status: result.status, profileVersion: profile.version,
       operations, steps: steps.length, whole, usable: whole ? wanted : wanted.filter(id => placed.has(id)),
       omitted: whole ? [] : wanted.filter(id => !placed.has(id)), kinds: recipe.clis?.[client] ?? null, fallback,
       prerequisites: [...(recipe.requires ?? []), ...(recipe.setup?.[client]?.needs ?? [])],
       reviewable: result.status === 'ok' && steps.length > 0 && operations.every(op => ['write', 'merge', 'link'].includes(op)),
-      warnings: [...new Set((result.warnings ?? []).map(warning => warning.code))], reasons: reasons(result), origin: result.recipe ?? null,
+      warnings: [...new Set((result.warnings ?? []).map(warning => warning.code))], reasons: [...reasons(result), ...(result.references ?? []).filter(row => row.kind === 'path')
+        .map(row => [row.item, 'needs a file this route does not place', row.path].join(': '))].slice(0, 24), origin: result.recipe ?? null,
       commands: steps.filter(step => step.op === 'upstream-setup').map(step => step.command),
       plugin: recipe.plugins?.[client] ?? null, setup: recipe.setup?.[client] ?? null };
   });

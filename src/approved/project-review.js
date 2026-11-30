@@ -172,6 +172,15 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   }
 
   function showApproval(result, currentValues) {
+    if (scope !== 'project') {
+      output.append(section(null, hint('User-scope changes can be reviewed here. This host applies project changes only.'), action('Cancel review', async () => {
+        if (active !== result || working) return;
+        await invalidate();
+        output.replaceChildren();
+        status.textContent = 'Review cancelled. No changes were applied.';
+      })));
+      return;
+    }
     const apply = action(enterprise ? 'Apply reviewed Enterprise changes' : 'Apply reviewed project files', async () => {
       if (active !== result || working) return;
       active = undefined;

@@ -90,7 +90,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         }
         const chunks = [];
         let size = 0;
-        const limit = importing ? 24 * 1024 * 1024 : enterprisePath || personalPath || batchPath ? 1024 * 1024 : 65536;
+        const limit = importing ? 24 * 1024 * 1024 : enterprisePath || (personalPath && projectRoute[2] === 'prepare') ? 1024 * 1024 : 65536;
         for await (const chunk of request) {
           size += chunk.length;
           if (size > limit) { reply(response, 413, { reason: 'Request too large.' }); return true; }

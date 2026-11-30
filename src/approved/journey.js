@@ -311,7 +311,7 @@ function plan(host, api) {
   }
   const output = node('div', null, 'ix-stack');
   if (data.hostMode === 'read-only') details.append(setupInputsPanel(api, selected, eligibleClients));
-  if (draft.scope === 'user') details.append(hint('User scope changes this account’s client folders. Core’s review names the exact folder before you approve it.'));
+  if (draft.scope === 'user') details.append(hint('User scope changes this account’s client folders. Core’s review names the exact folder. This host applies project changes only.'));
   if (role === 'enterprise' && data.hostMode === 'read-only') {
     host.append(details);
     enterprisePreparation(host, api, selected, eligibleClients);

@@ -11,6 +11,9 @@ const plain = value => value !== null && typeof value === 'object' && !Array.isA
 
 export const requestScope = value => value === 'user' ? 'user' : 'project';
 
+export const reviewOnly = () => ({ status: 'unavailable', code: 'USER_SCOPE_REVIEW_ONLY',
+  reason: 'This host reviews user-scope changes and applies project changes only. Nothing was written.' });
+
 export function checkedRecipe(value) {
   if (!plain(value)) return null;
   const plugin = decode(value.plugin, 64 * 1024), recipe = decode(value.recipe, 384 * 1024);

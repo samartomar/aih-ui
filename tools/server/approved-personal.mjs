@@ -8,7 +8,7 @@ import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
 import { projectNativeObservation } from './project-native.mjs';
-import { affectedScope, catalogControls, catalogSelection, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
+import { affectedScope, catalogControls, catalogSelection, ordinaryInputsChanged, requestScope, reviewOnly, staleInputs } from './project-request.mjs';
 
 const unavailable = reason => ({ status: 'unavailable', reason });
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
@@ -91,7 +91,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
         return { ...prepared, reason: prepared.reason ?? 'Core did not prepare an applicable change.' };
       }
       review = { session, id: randomUUID(), project: bound.project, directory, handle: result.handle,
-        digest: result.review.reviewDigest, request, controls, partial: prepared.status === 'partial' };
+        digest: result.review.reviewDigest, request, scope, controls, partial: prepared.status === 'partial' };
       return { ...prepared, id: review.id, project: bound.project, operation, ...(members && { members }),
         affected: await affectedScope(core, { scope, project: bound.project, review: result.review }) };
     } catch (error) {
@@ -139,6 +139,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
     if (review.partial && allowPartial !== true) return unavailable('Explicitly approve the partial Core review to continue.');
     const selected = review;
     review = undefined;
+    if (selected.scope !== 'project') return reviewOnly();
     if (ordinaryInputsChanged(selected.request, inputs)) return staleInputs();
     processing = true;
     try {

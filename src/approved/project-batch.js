@@ -71,7 +71,7 @@ export function projectBatch(api, items, clients) {
         ['Core review digest', target.review?.reviewDigest]]));
       for (const step of target.review?.steps ?? []) card.append(hint(step.sentence ?? step.op));
       for (const row of target.diagnostics ?? []) card.append(hint(row.message ?? row.reason ?? row.code));
-      if (target.id) card.append(checkbox('Apply to ' + target.label, false, on => {
+      if (target.id && api.draft.scope === 'project') card.append(checkbox('Apply to ' + target.label, false, on => {
         if (on) approved.set(target.path, { path: target.path, reviewDigest: target.review.reviewDigest, allowPartial: target.status === 'partial' });
         else approved.delete(target.path);
         apply.disabled = !approved.size;
@@ -99,7 +99,7 @@ export function projectBatch(api, items, clients) {
       } finally { working = false; }
     }, true);
     apply.disabled = true;
-    if ((result.targets ?? []).some(target => target.id)) output.append(field('After a failure', continuation), apply);
+    if (api.draft.scope === 'project' && (result.targets ?? []).some(target => target.id)) output.append(field('After a failure', continuation), apply);
   }
 
   panel.append(node('summary', 'Apply to several projects'),
