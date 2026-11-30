@@ -37,6 +37,18 @@ const OPS = {
     const { approvedAssessments } = await import('./approved-source.mjs');
     return approvedAssessments(request);
   },
+  async policyEvidence(request) {
+    const { policyEvidence } = await import('./input-identities.mjs');
+    return policyEvidence(request);
+  },
+  async inputIdentities() {
+    const { inputIdentities } = await import('./input-identities.mjs');
+    return inputIdentities();
+  },
+  async contractMatrix(request) {
+    const { contractMatrix } = await import('./input-identities.mjs');
+    return contractMatrix(request);
+  },
   async approvedEvidence(request) {
     const { approvedEvidence } = await import('./approved-source.mjs');
     return approvedEvidence(request);

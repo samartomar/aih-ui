@@ -1,4 +1,4 @@
-import { action, download, downloadJson, facts, field, fileField, hint, node, section } from './dom.js';
+import { action, checkbox, download, downloadJson, facts, field, fileField, hint, input, node, section } from './dom.js';
 import { inspectPolicyDraft, readManagedPolicy } from './managed-policy.js';
 import { exportFindingNotes, restoreFindingNotes } from './scan-decisions.js';
 
@@ -6,18 +6,37 @@ const workspaceFormat = 'aih-workbench-policy-review/1';
 const mcpChoices = [['inherit', 'Keep existing policy'], ['grant', 'Grant in chosen frameworks'], ['decline', 'Decline project MCP configuration']];
 export const emptyPolicyAuthoring = () => ({ rules: [], mcp: 'inherit' });
 
+const obligations = [['permitted', 'Permit'], ['recommended', 'Recommend'], ['required', 'Require'], ['prohibited', 'Prohibit']];
+const repositoryIs = value => /^[a-z0-9.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value) && value.length <= 300 && !value.includes('..');
+const selector = (value, check) => value === undefined || Array.isArray(value) && value.length > 0 && value.length <= 32 &&
+  value.every(entry => typeof entry === 'string' && check(entry)) && new Set(value).size === value.length;
+const narrowed = rule => Boolean(rule.clients || rule.scopes || rule.repositories);
+const ruleKey = ({ kind, subject, obligation, clients, scopes, repositories }) =>
+  JSON.stringify([kind, subject, obligation, clients ?? null, scopes ?? null, repositories ?? null]);
+const ruleOf = ({ kind, subject, obligation, clients, scopes, repositories }) => ({ kind, subject, obligation,
+  ...(clients && { clients }), ...(scopes && { scopes }), ...(repositories && { repositories }) });
+
+// Saving an unnarrowed permit or prohibition replaces the earlier one for the same subject.
+export function withRule(rules, rule) {
+  const direct = row => !narrowed(row) && ['permitted', 'prohibited'].includes(row.obligation);
+  return [...rules.filter(row => ruleKey(row) !== ruleKey(rule) &&
+    !(direct(row) && direct(rule) && row.kind === rule.kind && row.subject === rule.subject)), ruleOf(rule)];
+}
+
 export function readPolicyAuthoring(input) {
   const value = input ?? emptyPolicyAuthoring();
   if (typeof value !== 'object' || Array.isArray(value) || !mcpChoices.some(([id]) => id === value.mcp) ||
-    !Array.isArray(value.rules) || value.rules.length > 32 ||
+    !Array.isArray(value.rules) || value.rules.length > 64 ||
     value.rules.some(rule => !rule || !['framework', 'item', 'kind'].includes(rule.kind) ||
       typeof rule.subject !== 'string' || !rule.subject || rule.subject.length > 300 ||
-      !['permitted', 'prohibited'].includes(rule.obligation)) ||
-    new Set(value.rules.map(rule => rule.kind + ':' + rule.subject)).size !== value.rules.length ||
+      !obligations.some(([id]) => id === rule.obligation) ||
+      !selector(rule.clients, entry => entry.length <= 128) || !selector(rule.scopes, entry => ['project', 'user'].includes(entry)) ||
+      !selector(rule.repositories, repositoryIs)) ||
+    new Set(value.rules.map(ruleKey)).size !== value.rules.length ||
     (value.base !== undefined && (value.base?.schema !== 'urn:aihq:core:organization:0.1.0' || !Array.isArray(value.base.entries)))) {
     throw new Error('Open a valid policy editing draft.');
   }
-  return { rules: value.rules.map(({ kind, subject, obligation }) => ({ kind, subject, obligation })), mcp: value.mcp,
+  return { rules: value.rules.map(ruleOf), mcp: value.mcp,
     ...(value.base && { base: value.base }) };
 }
 
@@ -81,7 +100,14 @@ export function renderPolicyAuthoring(api) {
   const mode = select('rule-scope', [['framework', 'Framework default'], ['item', 'Exact item exception'], ['kind', 'Content kind']]);
   const subject = select('rule-subject', []);
   subject.required = true;
-  const obligation = select('rule-obligation', [['permitted', 'Permit'], ['prohibited', 'Prohibit']]);
+  const obligation = select('rule-obligation', obligations);
+  const limited = select('rule-placement', [['project', 'Project'], ['user', 'User'], ['project,user', 'Project and user']]);
+  const ruleClients = new Set();
+  const clientChoices = node('fieldset');
+  clientChoices.append(node('legend', 'Only for these CLIs · every chosen CLI when empty'), ...api.data.clients.map(client =>
+    checkbox(client.name, false, checked => { if (checked) ruleClients.add(client.id); else ruleClients.delete(client.id); })));
+  const ruleRepositories = input('', () => {});
+  ruleRepositories.placeholder = 'github.com/owner/name';
   function setSubjects() { subject.replaceChildren(new Option('Choose policy scope', ''), ...choices[mode.value].map(option)); }
   mode.addEventListener('change', setSubjects);
   setSubjects();
@@ -90,14 +116,19 @@ export function renderPolicyAuthoring(api) {
   form.setAttribute('aria-label', 'Edit a policy rule');
   const save = node('button', 'Save draft rule', 'ix-secondary');
   save.type = 'submit';
-  form.append(field('Rule scope', mode), field('Rule subject', subject), field('Rule effect', obligation), save);
+  form.append(field('Rule scope', mode), field('Rule subject', subject), field('Rule effect', obligation), field('Rule placement', limited), clientChoices,
+    field('Only in these repositories', ruleRepositories), save);
   form.addEventListener('submit', event => {
     event.preventDefault();
     const current = draft();
-    const rule = { kind: mode.value, subject: subject.value, obligation: obligation.value };
-    const rules = current.rules.filter(row => row.kind !== rule.kind || row.subject !== rule.subject);
-    if (rules.length >= 32) { status.textContent = 'Remove a draft rule before adding another.'; return; }
-    draftUpdate(api, { ...current, rules: [...rules, rule] });
+    const repositories = ruleRepositories.value.split(/[\s,]+/).filter(Boolean);
+    if (repositories.some(value => !repositoryIs(value))) { status.textContent = 'Name each repository as host/owner/name.'; return; }
+    const rule = { kind: mode.value, subject: subject.value, obligation: obligation.value,
+      ...(ruleClients.size && { clients: [...ruleClients] }), ...(limited.value !== 'project' && { scopes: limited.value.split(',') }),
+      ...(repositories.length && { repositories: [...new Set(repositories)] }) };
+    const rules = withRule(current.rules, rule);
+    if (rules.length > 64) { status.textContent = 'Remove a draft rule before adding another.'; return; }
+    draftUpdate(api, { ...current, rules });
     draw();
     status.textContent = 'Saved the draft rule for ' + label(rule) + '.';
   });
@@ -114,12 +145,12 @@ export function renderPolicyAuthoring(api) {
     for (const rule of current.rules) {
       const row = node('div', null, 'ix-stack');
       const title = label(rule);
-      const description = [rule.kind, title, rule.obligation].join(' · ');
+      const description = [rule.kind, title, rule.obligation, rule.scopes?.join(' and '), rule.clients?.join(', '), rule.repositories?.join(', ')].filter(Boolean).join(' · ');
       row.append(hint(description), action('Review reversion for ' + title, () => {
         row.replaceChildren(hint('Restore the starting policy for ' + title + '.'),
           action('Revert rule for ' + title, () => {
             const active = draft();
-            draftUpdate(api, { ...active, rules: active.rules.filter(entry => entry.kind !== rule.kind || entry.subject !== rule.subject) });
+            draftUpdate(api, { ...active, rules: active.rules.filter(entry => ruleKey(entry) !== ruleKey(rule)) });
             draw();
             status.textContent = 'Reverted the draft rule for ' + title + '.';
           }));
@@ -134,6 +165,29 @@ export function renderPolicyAuthoring(api) {
     disclosure('MCP configuration permission', field('MCP configuration', mcp), saveMcp,
       hint('The configured publisher still authorizes publication. CLI targets and this choice affect the policy draft.')),
     status);
+}
+
+// A menu approves complete sources. Each member still chooses what to install from it.
+export function sourceMenu(api) {
+  const status = hint('');
+  status.setAttribute('role', 'status');
+  const tools = new Set(api.data.items.filter(item => item.kind === 'ai-setup').map(item => item.framework));
+  const permitted = id => readPolicyAuthoring(api.draft.policyAuthoring).rules.some(rule =>
+    rule.kind === 'framework' && rule.subject === id && rule.obligation === 'permitted' && !narrowed(rule));
+  const group = (title, rows) => {
+    const choices = node('fieldset', null, 'ix-stack');
+    choices.append(node('legend', title));
+    for (const row of rows) choices.append(checkbox(row.name + ' · all members', permitted(row.id), checked => {
+      const current = readPolicyAuthoring(api.draft.policyAuthoring);
+      const rule = { kind: 'framework', subject: row.id, obligation: 'permitted' };
+      draftUpdate(api, { ...current, rules: checked ? withRule(current.rules, rule) : current.rules.filter(entry => ruleKey(entry) !== ruleKey(rule)) });
+      status.textContent = (checked ? 'Approved ' : 'Removed ') + row.name + (checked ? ' for the member menu.' : ' from the member menu.');
+    }));
+    return choices;
+  };
+  return section('Approved source menu', group('Complete framework sources', api.data.frameworks.filter(row => !tools.has(row.id))),
+    group('Complete tool sources', api.data.frameworks.filter(row => tools.has(row.id))),
+    hint('Members choose from the approved sources. Nothing is installed until they review it.'), status);
 }
 
 export function renderPolicyImport(api) {
