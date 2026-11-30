@@ -31,7 +31,9 @@ export function inputIdentities(api) {
       output.replaceChildren(
         ...(value.packages ?? []).map(row => section(row.name + ' package', facts([
           ['Package version', row.version], ['Package build SHA-256', row.sha256], ['Source commit', row.commit ?? 'Not recorded for this build']]))),
-        section('Catalog data', facts([['Data repository', value.catalogPin?.repository], ['Data revision', value.catalogPin?.commit ?? 'No pinned data']])),
+        section('Catalog data', facts([['Data repository', value.catalogPin?.repository], ['Data revision', value.catalogPin?.commit ?? 'No pinned data'],
+          ['Checked', value.verification?.checked ? value.verification.checked.documents + ' documents against commit ' + value.verification.checked.commit
+            : value.verification?.reason ?? 'Not checked against a Git commit']])),
         section('Scan evidence', facts([
           ['Evidence release', release.latest?.tag ?? (release.status === 'not-supplied' ? 'No release index is configured' : release.reason ?? 'Unavailable')],
           ['Release repository', release.latest?.repository], ['Release index SHA-256', release.latest?.indexSha256],
@@ -90,7 +92,7 @@ export function planInputs(api, items, clients) {
       for (const { client, value } of plans) {
         const { pins } = value;
         output.append(section(client.name, facts([['Plan', value.status], ['Reason', value.reason ?? value.plan?.reason],
-          ['Catalog data commit', pins?.catalog.commit],
+          ['Catalog data commit', pins && (pins.catalog?.commit ?? 'None · not checked against a Git commit')],
           ...(pins?.sources ?? []).flatMap(row => row.pins.map(pin => [row.framework + ' source ' + pin.id, pin.commit ?? pin.version ?? pin.kind])),
           ...(pins?.packages ?? []).map(row => [row.name + ' package', row.version + ' · ' + row.sha256]),
           ...(pins?.profiles ?? []).map(row => ['Tool profile ' + row.id, 'Version ' + row.version])])));

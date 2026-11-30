@@ -68,6 +68,13 @@ export function buildRecord({ policyText, policyPath, repository, selection, rev
   };
 }
 
+// Names in a record are the author's statement. Only the account that opened the merged pull request can agree with one of them.
+export function preparedByOf(record, publisher) {
+  if (!record) return null;
+  const { login, id } = record.attribution.preparedBy;
+  return { login, status: publisher?.status === 'verified' && Number.isSafeInteger(publisher.openedBy?.id) && publisher.openedBy.id === id ? 'opened-the-merged-pull-request' : 'declared' };
+}
+
 // Returns null for anything this format does not describe. A record never carries authority.
 export function readRecord(value) {
   if (!plain(value) || value.format !== recordFormat || !optional(value.label, 80) || !plain(value.policy) ||
@@ -95,7 +102,7 @@ export function parseRecord(bytes, policyText) {
   try { value = readRecord(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes))); } catch { value = null; }
   if (!value) return { status: 'invalid' };
   if (value.policy.sha256 !== sha256(policyText)) return { status: 'policy-changed', record: value };
-  return { status: 'verified', record: value };
+  return { status: 'matches-policy', record: value };
 }
 
 const stable = value => Array.isArray(value) ? value.map(stable) : plain(value)
@@ -124,7 +131,7 @@ export function readPackage(value) {
     !Array.isArray(value.effective.items) || value.version.policySha256 !== sha256(value.policy) ||
     value.version.recordSha256 !== sha256(value.record)) return null;
   const parsed = parseRecord(Buffer.from(value.record), value.policy);
-  return parsed.status === 'verified' ? { policyText: value.policy, record: parsed.record, version: value.version, effective: value.effective, source: value.source } : null;
+  return parsed.status === 'matches-policy' ? { policyText: value.policy, record: parsed.record, version: value.version, effective: value.effective, source: value.source } : null;
 }
 
 export function compareEvidence(recorded, current) {

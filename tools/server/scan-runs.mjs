@@ -79,9 +79,8 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], e
   let advisoryRead; // Where a live advisory check would go, read once per configured value.
   let listing; // The last listing and the folder signature it was read at; dropped whenever a run starts or ends.
 
-  async function service(request) {
-    return startService(consumerDir, request, env, 2 * 60 * 1000).promise;
-  }
+  // Through the shared client: it stops a child that does not answer in time and attaches the Catalog inputs this host verified to the operations that read them.
+  const service = request => callServiceAsync(consumerDir, request, { env });
 
   const providerName = () => { const name = aiProvider(); return typeof name === 'string' && /^[a-z0-9_-]{1,40}$/i.test(name) ? name : null; };
   const refuseAi = reason => Object.assign(new Error(reason), { aiRefusal: true });

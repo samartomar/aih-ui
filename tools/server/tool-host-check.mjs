@@ -1,3 +1,4 @@
+import { publicMessage } from './public-message.mjs';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
@@ -125,7 +126,7 @@ export function createToolHostCheck({ consumer, catalog, project, readPolicy, ar
         ...(Array.isArray(result.problems) && { problems: result.problems.slice(0, 20) }) };
       return { status: result.handle && result.review ? 'prepared' : 'refused', cell, core: core_, cache, installed: await installed(core, bound.project), discarded: true };
     } catch (error) {
-      return unavailable(error?.message ?? 'Core could not check this computer.');
+      return unavailable(publicMessage(error, 'Core could not check this computer.'));
     } finally {
       if (staging) await rm(staging, { recursive: true, force: true }).catch(() => {});
       checking = false;

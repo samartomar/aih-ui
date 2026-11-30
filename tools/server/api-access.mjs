@@ -10,7 +10,7 @@ const GITHUB = '/api/enterprise/github/';
  */
 export const endpointAccess = new Map(Object.entries({
   ...Object.fromEntries(['state', 'sign-in', 'inspect', 'accept', 'sign-out'].map(name => ['/api/team-entry/' + name, 'entry'])),
-  '/api/team-entry/invite': 'admin',
+  ...Object.fromEntries(['invite', 'invitations', 'revoke'].map(name => ['/api/team-entry/' + name, 'admin'])),
   ...Object.fromEntries(['config', 'policy', 'profiles', 'record', 'history'].map(name => [GITHUB + name, 'read'])),
   ...Object.fromEntries(['inspect', 'compare', 'explain', 'package-check'].map(name => [GITHUB + name, 'member'])),
   ...Object.fromEntries(['preview', 'propose', 'status', 'recovery', 'draft', 'package'].map(name => [GITHUB + name, 'admin'])),
@@ -46,7 +46,8 @@ export const endpointAccess = new Map(Object.entries({
   '/api/authoring-': 'admin',
   '/api/catalog-sets': 'read',
   '/api/catalog-sets/compare': 'member',
-  '/api/catalog-sets/select': 'admin', // Changes the inputs of every page this host serves.
+  // Changes the inputs of every page this host serves. A member may open only the verified set the published policy names; the route enforces it.
+  '/api/catalog-sets/select': 'member',
   '/api/input-identities': 'read',
   '/api/contract-matrix': 'read',
   '/api/contract-check': 'read',

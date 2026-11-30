@@ -52,7 +52,7 @@ export function planPreview(api, selected, clients, shared = {}) {
         const view = planResult({ name }, row.plan);
         output.append(section(name, facts([
           ['Source', row.source.kind === 'local' ? row.source.path : row.source.repository],
-          ['Source digest', row.source.kind === 'local' ? row.source.fingerprint : row.source.commit],
+          ['Source digest', row.source.kind === 'local' ? row.source.fingerprint : row.source.commit ?? 'None · not checked against a Git commit'],
           ['Catalog data', row.plan.data ? row.plan.data.commit : 'None · own content'],
           ['Policy admission', row.admission && (row.admission.status !== 'ok' ? 'Not evaluated' : row.admission.admitted ? 'Admitted' : 'Denied')]]),
         ...planFindings(row.plan), operationList(row.operations), fold('What this client supports', profileFacts(row)), view));

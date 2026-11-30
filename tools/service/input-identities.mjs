@@ -8,7 +8,7 @@ import * as harness from '@aihq/core/harness';
 import * as scanContracts from '@aihq/scan/contracts';
 import * as scan from '@aihq/scan/read';
 import { approvedEvidence, loadApprovedCatalog } from './approved-source.mjs';
-import { readCatalogSnapshot } from './catalog-snapshot.mjs';
+import { readCatalogSnapshot, verifiedSnapshot } from './catalog-snapshot.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const inputRoot = () => process.env.AIH_APPROVED_CATALOG_INPUTS ?? process.env.AIH_APPROVED_TOOL_CONSUMER;
@@ -89,7 +89,9 @@ export async function contractMatrix({ versions }) {
   const rows = [];
   let documents = [], data, snapshotProblem;
   try {
-    ({ data, documents } = JSON.parse(await readFile(join(root, 'public', 'catalog.json'), 'utf8')));
+    const held = verifiedSnapshot(root);
+    ({ data, documents } = held ?? JSON.parse(await readFile(join(root, 'public', 'catalog.json'), 'utf8')));
+    if (!held) data = undefined;
     await readCatalogSnapshot(root, reader.readContent);
   } catch (error) { snapshotProblem = error.code === 'CATALOG_INPUT_INVALID' ? error.message : 'The prepared Catalog data could not be read.'; }
   const contents = [];
@@ -123,7 +125,7 @@ export async function contractMatrix({ versions }) {
     const profile = reader.readToolProfile(Buffer.from(catalogContracts.toolProfiles['claude-code'] ?? '')).profile;
     const content = contents.find(entry => entry.items.some(item => item.kind === 'skill' && reader.availability(item, profile).available));
     const item = content?.items.find(entry => entry.kind === 'skill' && reader.availability(entry, profile).available);
-    const plan = item && reader.planInstall([item.id], contents, [profile], { scope: 'project', data: { repository: data.repository, commit: data.commit } });
+    const plan = item && reader.planInstall([item.id], contents, [profile], { scope: 'project', data: data ? { repository: data.repository, commit: data.commit } : null });
     if (plan?.status !== 'ok') problems.push('Catalog could produce no plan to check with Core.');
     else {
       const read = coreContracts.validateFormat({ schema, scope: 'project', target: { project: '/project', client: { id: 'claude-code', surface: 'cli' } }, mode: 'enterprise',

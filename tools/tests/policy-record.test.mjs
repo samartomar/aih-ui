@@ -37,7 +37,7 @@ test('a record binds the exact policy bytes and holds no shared file text', () =
   const value = record(), bytes = Buffer.from(JSON.stringify(value));
   assert.equal(value.organization.accountable.name, 'Robin');
   assert.equal(bytes.includes('private text'), false);
-  assert.equal(parseRecord(bytes, policyText).status, 'verified');
+  assert.equal(parseRecord(bytes, policyText).status, 'matches-policy');
   assert.equal(parseRecord(bytes, policyText + ' ').status, 'policy-changed');
   assert.equal(parseRecord(Buffer.from('{}'), policyText).status, 'invalid');
   assert.equal(readRecord({ ...value, selection: { ...value.selection, versions: { other: '1' } } }), null);

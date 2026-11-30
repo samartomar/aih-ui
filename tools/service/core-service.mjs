@@ -123,7 +123,10 @@ async function main() {
     return;
   }
   try {
-    const value = await operation(request);
+    const { hostCatalog, ...input } = request;
+    const { setHostCatalog } = await import('./catalog-snapshot.mjs');
+    setHostCatalog(hostCatalog);
+    const value = await operation(input);
     process.stdout.write(JSON.stringify({ ok: true, ...value }));
   } catch (error) {
     // Report the failure; never substitute a success or a generated stand-in.

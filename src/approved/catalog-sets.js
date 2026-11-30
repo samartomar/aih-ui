@@ -53,7 +53,7 @@ export function catalogSets(api) {
   const status = hint('');
   status.setAttribute('role', 'status');
   const panel = section('Catalog data on this host', output, status);
-  request('', undefined, api.signal).then(({ sets }) => {
+  request('', undefined, api.signal).then(({ sets, refused = [] }) => {
     const known = sets.filter(set => set.commit);
     const picker = node('select');
     for (const set of known) picker.append(new Option(label(set) + (set.active ? ' · open' : ''), set.commit));
@@ -73,10 +73,39 @@ export function catalogSets(api) {
     const update = () => { const set = known.find(row => row.commit === picker.value); open.disabled = compare.disabled = !set || set.active; review.replaceChildren(); };
     picker.addEventListener('change', update);
     update();
-    output.replaceChildren(facts([['Open data revision', known.find(set => set.active)?.commit ?? 'No pinned data'], ['Prepared revisions', String(known.length)]]),
+    output.replaceChildren(facts([['Open data revision', known.find(set => set.active)?.commit ?? 'No pinned data'], ['Prepared revisions', String(known.length)], ['Checked against', checkedText(known.find(set => set.active))]]),
+      ...refused.map(row => hint((row.commit ? row.commit.slice(0, 12) + ' · ' : '') + row.reason)),
       field('Choose Catalog data', picker), open, compare, review, savedRevisions(api));
   }).catch(error => { if (!api.signal.aborted) output.replaceChildren(hint(error.message)); });
   return panel;
+}
+
+const checkedText = set => set?.checked ? set.checked.documents + ' documents of commit ' + set.checked.commit.slice(0, 12) +
+  (set.checked.source === 'local-clone' ? ' in the local clone this host names' : ' in the Catalog repository') : 'Not checked · plans carry no data pin';
+
+/** On an organization's host, the one set a member may open: the verified one the published policy names. */
+export function policyCatalogSet(api) {
+  const host = node('div');
+  request('', undefined, api.signal).then(({ policy }) => {
+    if (!policy || policy.active || policy.status === 'unavailable') return;
+    const panel = section('Catalog data for the published policy');
+    if (policy.status === 'not-held') panel.append(hint('The published policy names Catalog data this host does not hold and has not checked. Ask the host operator to add it.'));
+    else {
+      const open = action('Open the published policy’s Catalog data', async () => {
+        open.disabled = true;
+        try { await openCatalogSet(policy.commit); } catch (error) { api.status(error.message); open.disabled = false; }
+      });
+      panel.append(facts([['Catalog data revision', policy.commit]]), hint('This host has other Catalog data open. Nothing can be prepared until they agree.'), open);
+    }
+    host.append(panel);
+  }).catch(() => {});
+  return host;
+}
+
+/** Saves the draft and then opens the data, or does neither. Each step that fails puts back what was saved before it. */
+export async function commitVersionChange({ save, restore, select }) {
+  if (!save()) { restore(); throw new Error('The browser could not save this revision. The open Catalog data is unchanged.'); }
+  try { await select(); } catch (error) { restore(); throw error; }
 }
 
 async function changeFor(api, commit) {
@@ -135,7 +164,6 @@ async function applyChange(api, change, accepted, affected) {
   const frameworks = new Map(change.frameworkIds);
   const { draft } = api;
   const before = { items: draft.items, versions: draft.versions, versionInputs: draft.versionInputs, rules: draft.policyAuthoring?.rules ?? [] };
-  await request('/select', { commit: change.commit });
   const response = await fetch('/api/packages', { cache: 'no-store' });
   const { packages } = await response.json();
   const data = { packages: Object.fromEntries(packages.map(row => [row.name, row])), catalogPin: change.to };
@@ -147,8 +175,11 @@ async function applyChange(api, change, accepted, affected) {
   const saved = readStored(revisionsKey(api), []);
   const revision = { id: crypto.randomUUID(), savedAt: new Date().toISOString(), from: change.from, to: change.to, affected, before,
     after: { items: next.items, versions: next.versions, versionInputs: next.versionInputs, rules: next.policyAuthoring?.rules ?? [] } };
-  if (!store(revisionsKey(api), [...(Array.isArray(saved) ? saved : []), revision].slice(-10))) throw new Error('The browser could not save this revision.');
-  api.replaceDraft(next);
+  await commitVersionChange({
+    save: () => store(revisionsKey(api), [...(Array.isArray(saved) ? saved : []), revision].slice(-10)) && api.storeDraft(next),
+    restore: () => { store(revisionsKey(api), saved); api.storeDraft(draft); },
+    select: () => request('/select', { commit: change.commit }),
+  });
   location.reload();
 }
 
