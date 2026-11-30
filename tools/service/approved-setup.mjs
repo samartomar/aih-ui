@@ -7,6 +7,7 @@ import * as contracts from '@aihq/catalog/contracts';
 import * as reader from '@aihq/catalog/reader';
 import * as catalogNode from '@aihq/catalog/node';
 import * as source from '@aihq/catalog/source';
+import { checkRecord } from './record-check.mjs';
 import { observeCheckout } from '../consumer/workspace-host.mjs';
 import { bindCheckout, exportWorkspace, planBinding, readWorkspace, verifyBindings } from '../consumer/workspace.mjs';
 import { inputDefinitions, loadApprovedCatalog } from './approved-source.mjs';
@@ -379,6 +380,7 @@ const setupActions = {
   'inspect-fit': inspectFit,
   'preview-selections': previewSelections,
   'verify-content': verifyContent,
+  'check-record': checkRecord,
   'profile-example': profileExample,
   'inspect-recipe': inspectRecipe,
   'inspect-qualification': inspectQualification,
