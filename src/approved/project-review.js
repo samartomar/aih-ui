@@ -214,7 +214,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
           output.append(action('Save Core run result', () => downloadJson('workbench-run-result.json', outcome)));
         }
         if (outcome.members?.length) output.append(list(outcome.members.map(member =>
-          [member.path, member.application, member.check].filter(Boolean).join(' · '))));
+          [member.path, member.outcome ?? member.application, member.check].filter(Boolean).join(' · '))));
       } catch (error) {
         if (!api.signal.aborted) status.textContent = error.message;
       } finally { working = false; update(); }
