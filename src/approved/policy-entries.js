@@ -31,10 +31,11 @@ export function sameRuleEntry(entry, rule, data) {
     (!rule.clients || same(written.clients, rule.clients));
 }
 
-/** The starting policy's entries that no draft or starting rule owns, each with the rule that could replace it. */
+/** The starting policy's entries that none of its rules owns (or no draft rule, when its rules are unknown), each with the rule that could replace it. */
 export function importedEntries({ base, rules, starting }, data) {
   const owned = new Set();
-  for (const rule of [...starting?.rules ?? [], ...rules]) {
+  // A rule that names its CLIs first: one without them can be any entry with the same values. A kept rule is counted once.
+  for (const rule of (starting?.rules ?? rules).toSorted((a, b) => Number(!a.clients) - Number(!b.clients))) {
     const entry = base.entries.find(row => !owned.has(row.id) && sameRuleEntry(row, rule, data));
     if (entry) owned.add(entry.id);
   }
