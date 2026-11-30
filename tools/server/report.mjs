@@ -3,18 +3,21 @@
 // (src/report/render.js), the same one tools/render-report.mjs uses. Rendering reads no file and
 // collects nothing; the snapshot is the only input.
 import { captureSnapshot, coreCommandHelp, loadReportRenderer, projectReportClaims, renderSnapshotText, SNAPSHOT_MAX_BYTES } from '../report/core-report.mjs';
+import { createMachineTrust } from './machine-trust.mjs';
 import { callServiceAsync } from './service-client.mjs';
 
 const ROUTE = '/api/report-render';
 const CAPTURE = '/api/report-capture';
 const CLAIMS = '/api/report-claims';
 const DIAGNOSTICS = '/api/report-diagnostics';
-const ROUTES = new Set([ROUTE, CAPTURE, CLAIMS, DIAGNOSTICS]);
+const MACHINE = '/api/machine-trust';
+const ROUTES = new Set([ROUTE, CAPTURE, CLAIMS, DIAGNOSTICS, MACHINE]);
 const MODES = new Set(['report', 'demo']);
 const OVERAGE = 64 * 1024;
 
 export function createReportAdapter(consumerDir, { project } = {}) {
   let renderer = null;
+  const machine = createMachineTrust({ consumer: consumerDir });
   const reply = (response, code, payload) => response.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
     .end(JSON.stringify(payload));
   const refuse = (response, code, reason, message) => reply(response, code, { status: 'error', diagnostics: [{ code: reason, message }] });
@@ -32,6 +35,7 @@ export function createReportAdapter(consumerDir, { project } = {}) {
   }
 
   return {
+    close: () => machine.close(),
     async handle(request, response, pathname) {
       if (!ROUTES.has(pathname)) return false;
       if (request.method !== 'POST') { refuse(response, 405, 'METHOD_NOT_ALLOWED', `${pathname} accepts POST only.`); return true; }
@@ -53,6 +57,13 @@ export function createReportAdapter(consumerDir, { project } = {}) {
           const claims = await projectReportClaims(consumerDir, text);
           reply(response, claims.status === 'ok' ? 200 : 422, claims);
         } catch { refuse(response, 502, 'CLAIMS_UNAVAILABLE', 'Core could not project the supplied claims.'); }
+        return true;
+      }
+      if (pathname === MACHINE) {
+        let input;
+        try { input = JSON.parse(text); }
+        catch { refuse(response, 400, 'INVALID_REQUEST', 'Choose a valid machine trust request.'); return true; }
+        reply(response, 200, await machine.run(input, request.headers['x-aih-client']));
         return true;
       }
       if (pathname === DIAGNOSTICS) {

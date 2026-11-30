@@ -43,6 +43,6 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
       response.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ error: `Authoring host unavailable: ${error.message}` })); return true;
     }
   });
-  server.on('close', () => { authoring.close(); readiness.close(); batch.close(); });
+  server.on('close', () => { authoring.close(); readiness.close(); batch.close(); report.close(); });
   return { server, catalog: await authoring.catalog() };
 }
