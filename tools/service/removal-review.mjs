@@ -20,6 +20,9 @@ export async function removalReview({ project }) {
       { target, scope: 'project', removals: [{ managementId: entry.managementId }] }, controls);
     reviewed.push({ entry, removal: { status, code, reason: reason ?? problems?.[0]?.message, entries, review } });
   }
+  // Core takes no lock to review. A change by anyone, in this process or another, shows in a second reading.
+  const again = await core.list({ target, scope: 'project' }, { signal: controls.signal });
+  if (JSON.stringify(again.entries) !== JSON.stringify(inventory.entries)) return { inventory: { status: 'changed' } };
   return { inventory: { status: 'ok', observation: inventory.observation }, reviewed,
     unreviewed: changes.length - reviewed.length, otherInstalls: inventory.entries.length - changes.length };
 }
