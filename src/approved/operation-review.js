@@ -153,7 +153,7 @@ export function operationPanel(api, { title, label, build, clients, onPrepared }
     } finally { working = false; update(); }
   }
   const run = action(label, () => prepare());
-  const confirmation = checkbox('Use this project folder', false, value => { confirmed = value; reset(); });
+  const confirmation = checkbox('Confirm the project folder for this change', false, value => { confirmed = value; reset(); });
   function update() { run.disabled = working || !project || !confirmed || !target.value; }
   target.addEventListener('change', reset);
   api.signal.addEventListener('abort', () => {
