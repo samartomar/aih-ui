@@ -92,7 +92,7 @@ export function teamEntry(api) {
     if (state.status === 'signed-out') {
       body.replaceChildren(facts([['Team workspace', 'Signed out']]), hint('Team data on this host stays closed until GitHub verifies access again.'),
         action('Sign in with the configured GitHub account', run(async () => {
-          const { role } = await request('sign-in', { role: api.role }, api.signal);
+          const { role } = await request('sign-in', { role: api.role === 'admin' ? 'admin' : 'enterprise' }, api.signal);
           enter(role);
         }), true), invitationEntry());
       return;

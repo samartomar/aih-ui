@@ -7,6 +7,7 @@ import { contractMatrix, inputIdentities, planInputs } from './input-identities.
 import { organizationIdentity } from './policy-identity.js';
 import { compareDecisions } from './policy-decisions.js';
 import { recordCheck } from './record-check.js';
+import { managedWorkspace } from './managed-policy.js';
 import { teamEntry } from './team-entry.js';
 import { readVersionInputs } from './version-inputs.js';
 import { renderCatalog, verifyCatalogDocument } from './catalog.js';
@@ -365,6 +366,11 @@ function plan(host, api) {
 
 export function renderJourney(host, step, api) {
   const { draft, data, role, change } = api;
+  // Nothing of the team is shown, or can be read, until GitHub verifies access again.
+  if (managedWorkspace().status === 'signed-out') {
+    host.append(teamEntry(api));
+    return;
+  }
   if (role === 'admin' && step !== 'versions' && step !== 'org' && versionUnavailable(draft.versions, data, draft.versionInputs)) {
     host.append(section('Version set unavailable', hint('This draft refers to a version set that is not installed.'),
       link('Choose installed versions', api.route('versions'))));
