@@ -77,7 +77,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         ownInstructions = await clientInstructions(catalog, target.id);
         const claim = await currentClaim(core, bound.project, target.id, managementId, scope, ownInstructions);
         if (!claim) return unavailable('This Core-managed item has no claim for the selected CLI in this project.');
-        if (operation === 'update' && claim.claims.some(owner => ![target.id, null].includes(owner.cli) || owner.project !== bound.project)) {
+        if (operation === 'update' && claim.claims?.some(owner => owner.cli !== target.id || owner.project !== bound.project)) {
           return unavailable('This installed item has multiple claims. An update must include all current owners.');
         }
       }

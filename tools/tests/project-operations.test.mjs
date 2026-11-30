@@ -86,11 +86,11 @@ test('instructions use the published entry file and one marked block', () => {
 });
 
 test('a claim without a client belongs only to the instructions block or the switch-off of this client', async () => {
-  const entry = { managementId: 'note', claims: [{ cli: null, project: 'p' }] };
+  const entry = { managementId: 'note', change: { identity: 'sha256:x' } };
   const core = { async list() { return { status: 'ok', entries: [entry] }; } };
   assert.ok(!await currentClaim(core, 'p', 'codex', 'note'));
   assert.ok(await currentClaim(core, 'p', 'codex', 'note', 'project', 'note'));
-  assert.ok(!await currentClaim(core, 'other', 'codex', 'note', 'project', 'note'));
+  assert.ok(!await currentClaim(core, 'p', 'codex', 'note', 'user', 'note'));
   entry.switchOff = { cli: 'codex' };
   assert.ok(await currentClaim(core, 'p', 'codex', 'note', 'user'));
   assert.ok(!await currentClaim(core, 'p', 'claude-code', 'note', 'user'));

@@ -237,8 +237,8 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
         const plugin = entry.localPlugin ?? entry.plugins?.[0];
         if (plugin) details.append(hint('Plugin members: ' + (plugin.contains?.join(', ') ?? plugin.files?.join(', '))));
         if (entry.switchOff && scope === selectedScope) details.append(hint(entry.switchOff.name + ' is switched off. Removing this entry turns it back on.'));
-        if (scope === selectedScope && entry.claims?.some(owner => (owner.cli === client && owner.project === inventory.project) ||
-          (owner.cli === null && (owner.project === inventory.project || entry.switchOff?.cli === client)))) {
+        if (scope === selectedScope && (entry.switchOff?.cli === client || entry.managementId.startsWith('project-instructions-') ||
+          entry.claims?.some(owner => owner.cli === client && owner.project === inventory.project))) {
           for (const item of plugin?.contains ?? []) details.append(action('Review removing ' + item,
             () => prepare({ operation: 'remove', managementId: entry.managementId, item })));
           details.append(action('Review removal for this CLI', () => prepare({ operation: 'remove', managementId: entry.managementId })));

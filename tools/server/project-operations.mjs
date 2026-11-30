@@ -272,10 +272,13 @@ export async function buildProjectRequest(modules, { source, items, client, proj
   if (reason) throw refuse(plan.reason ?? reason, { plan, diagnostics: plan.problems ?? [] });
   const files = await verifiedPlanFiles(modules, { parts: planned.parts, supplied: planned.supplied, prepared, staging,
     acquire: options.acquire, data: source.planning.data });
+  // A mixed plan also places Catalog's own duplicate report and resolver, which its library content documents.
+  const library = files.some(file => file.sourceId === 'aih') ? [modules.reader.aihContent.content] : [];
+  const contents = [...planned.parts.contents, ...library];
   return {
-    request: { ...planned.parts, ...common, schema: 'urn:aihq:core:plan-request:0.1.0', files,
+    request: { ...planned.parts, contents, ...common, schema: 'urn:aihq:core:plan-request:0.1.0', files,
       ...(inputs && { inputs }), ...(resolutions && { resolutions }) },
-    operations: describePlan(plan, planned.parts.contents), planSource: planned.source, recipe: planned.recipe,
+    operations: describePlan(plan, contents), planSource: planned.source, recipe: planned.recipe,
     // Own folders can change after the review. The reviewed identity is checked again before Apply.
     ...(options.folder && { recheck: async () => {
       const now = await readOwnFolder(modules, project, options.folder).catch(() => null);
