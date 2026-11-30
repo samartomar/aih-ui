@@ -7,6 +7,8 @@ export function checkedFiles(files = []) {
   return files.map(({name, text, allowUpdates, allowRemoval}) => ({name, text, allowUpdates, ...(allowRemoval && {allowRemoval})}));
 }
 
+export const changedFiles = (files, name, patch) => checkedFiles(checkedFiles(files).map(entry => entry.name === name ? {...entry, ...patch} : entry));
+
 export function sourceFiles(host, api) {
   const list = node('div', null, 'ix-stack');
   function render() {
@@ -14,7 +16,7 @@ export function sourceFiles(host, api) {
     list.replaceChildren();
     for (const file of files) {
       const row = node('details');
-      const changeFile = patch => api.change('files', checkedFiles(api.draft.files).map(entry => entry.name === file.name ? {...entry,...patch} : entry));
+      const changeFile = patch => api.change('files', changedFiles(api.draft.files, file.name, patch));
       row.append(node('summary',file.name),
         field('Supporting instructions', input(file.text, text => changeFile({text}), true)),
         checkbox('Allow suggested updates to this file',file.allowUpdates, allowUpdates => changeFile({allowUpdates})),

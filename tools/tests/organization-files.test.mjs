@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createEnterpriseExecution } from '../server/enterprise-core-execution.mjs';
+import { checkedFiles, changedFiles } from '../../src/approved/source-files.js';
 import { preparedReview } from '../server/project-review.mjs';
 import { fileManagementId, groupReviewProblem, ORGANIZATION_GROUP, readLeaveOut } from '../server/organization-files.mjs';
 
@@ -61,6 +62,15 @@ test('a removal Core refuses for a dependant says so, and one it prepares keeps 
   assert.equal(preparedReview({ status: 'ok', entries, reason: 'Core said more.' }).reason, 'Core said more.');
   assert.equal(preparedReview({ status: 'ok', entries, handle: {}, review: { reviewDigest: 'd' } }).reason, undefined);
   assert.equal(preparedReview({ status: 'ok', entries: [{ managementId: 'base', disposition: 'absent' }] }).reason, undefined);
+});
+
+test('a draft file keeps the permission only while it is on, and nothing else is kept', () => {
+  const files = checkedFiles([{ ...guide, clients: ['codex'] }, { ...guide, name: 'b.md', allowRemoval: false }]);
+  assert.deepEqual(files, [{ name: 'guide.md', text: 'Guide\n', allowUpdates: true }, { name: 'b.md', text: 'Guide\n', allowUpdates: true }]);
+  const on = changedFiles(files, 'guide.md', { allowRemoval: true });
+  assert.deepEqual(on.map(file => file.allowRemoval), [true, undefined]);
+  assert.deepEqual(changedFiles(on, 'guide.md', { allowRemoval: false }), files, 'clearing it leaves no trace');
+  for (const allowRemoval of ['yes', 1, null]) assert.throws(() => checkedFiles([{ ...files[0], allowRemoval }]));
 });
 
 test('only a short list of distinct names is read as files to leave out', () => {
