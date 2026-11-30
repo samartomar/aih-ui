@@ -380,6 +380,8 @@ export function renderJourney(host, step, api) {
     if (data.hostMode === 'read-only') {
       panel.append(verifyCatalogDocument(api));
       if (step === 'catalog') panel.append(recipeDocuments(api));
+      if (step === 'catalog') panel.append(planPreview(api, data.items.filter(item => draft.items.includes(item.id)),
+        data.clients.filter(client => draft.clients.includes(client.id))).node);
     }
     if (step === 'content') {
       sourceFiles(host, api);
