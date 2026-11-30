@@ -193,26 +193,40 @@ function reviewFacts(review) {
     ['Route', review.environment?.route ?? review.request], ['Network', review.environment?.network], ['Review digest', review.reviewDigest]]);
 }
 
+// A repair preview carries Core's own trust facts; the other reviews carry the host's summary of them.
+function trustOf(review) {
+  const facts = review.environment?.facts?.trust;
+  if (review.trust || !facts) return review.trust;
+  const dispositions = {};
+  for (const { disposition } of facts.certificates ?? []) dispositions[disposition] = (dispositions[disposition] ?? 0) + 1;
+  return { ...facts, dispositions, certificates: facts.certificates ?? [], targets: facts.targets ?? [], outputs: facts.outputs ?? [],
+    sources: (facts.sources ?? []).map(source => ({ ...source, certificates: source.fingerprints?.length })) };
+}
+
 function trustLines(review) {
-  const trust = review.trust;
+  const trust = trustOf(review);
   if (!trust) return [];
   const counts = ['added', 'retained', 'removed', 'provenance-changed', 'excluded'].map(name => name + ' ' + (trust.dispositions[name] ?? 0));
+  const exact = value => node('pre', JSON.stringify(value, null, 2));
   return [group('Files Core would write', trust.outputs?.map(output => [output.effect, output.format, output.certificateCount + ' certificates', output.path].filter(Boolean).join(' · ')) ?? [], 'Core reviewed no output file.'),
   group('Trust sources and exclusions', [...trust.sources.map(source => [source.id, source.kind, source.completeness,
     source.reason && 'not used: ' + source.reason, source.certificates !== undefined && source.certificates + ' certificates'].filter(Boolean).join(' · ')),
   'Certificates · ' + counts.join(' · '),
   ...trust.certificates.filter(certificate => certificate.disposition === 'excluded').map(certificate => 'Excluded · ' + certificate.subject + ' · ' + certificate.reasons.join(', '))], 'Core reported no trust source.'),
   group('Target admission', trust.targets.map(target => [target.id, target.route, target.admission, target.reason, 'verification ' + target.verification?.status,
-    target.verification?.reason].filter(Boolean).join(' · ')), 'No target was reviewed.')];
+    target.verification?.reason].filter(Boolean).join(' · ')), 'No target was reviewed.'),
+  disclosure('Trust sources and target admission', exact({ targets: trust.targets, sources: trust.sources })),
+  ...(trust.certificates.length || trust.outputs?.length ? [disclosure('Proposed certificate changes', exact({ certificates: trust.certificates, outputs: trust.outputs }))] : []),
+  ...(review.steps?.length ? [disclosure('Proposed changes and checks', exact(review.steps))] : [])];
 }
 
 function effectLines(review) {
-  return group('Effective configuration Core proposes', review.steps.map(step => [step.sentence, step.effect, step.path && (step.root === 'user' ? '~/' : '') + step.path,
+  return group('Effective configuration Core proposes', (review.steps ?? []).map(step => [step.sentence, step.effect, step.path && (step.root === 'user' ? '~/' : '') + step.path,
     step.cantPromise].filter(Boolean).join(' · ')), 'Core reviewed no change.');
 }
 
 function programSteps(review) {
-  const rows = review.steps.filter(step => step.op === 'process.run' || /persist|environment|registry/i.test(step.sentence ?? ''));
+  const rows = (review.steps ?? []).filter(step => step.op === 'process.run' || /persist|environment|registry/i.test(step.sentence ?? ''));
   return group('Steps that run a program or persist environment settings', rows.map(step => [step.op === 'process.run' ? 'runs a program' : 'writes a persistent setting', step.sentence,
     step.cantPromise].filter(Boolean).join(' · ')), 'No reviewed step runs a program or persists an environment setting.');
 }
@@ -229,20 +243,20 @@ function reviewPanel(container, result) {
   container.append(hint(result.applyRefused?.reason ?? reviewNotice));
   if (problems.length) container.append(group('Refusals and prerequisites', problems.map(row => [row.reason ?? row.code, row.path, row.message].filter(Boolean).join(' · ')), ''));
   if (result.review?.conflicts?.length) container.append(group('Conflicts', result.review.conflicts.map(row => [row.kind, row.path].filter(Boolean).join(' · ')), ''));
-  const guidance = (result.guidance ?? []).map(row => row.summary).filter(Boolean);
+  const guidance = (result.guidance?.items ?? []).map(row => row.summary).filter(Boolean);
   if (guidance.length) container.append(group('Repair guidance from Core', guidance, ''));
   if (result.review) container.append(disclosure('Core review details', node('pre', JSON.stringify(result.review, null, 2))));
 }
 
 // One review request: its status text, the rejected certificate marked and focused, and a lost connection reported.
-async function review(api, { button, status, output, certificate, request, shown }) {
+async function review(api, { button, status, output, certificate, request, send = machine, shown }) {
   button.disabled = true;
   output.replaceChildren();
   let rejected = false;
   try {
-    const result = await machine(await request(), api.signal);
+    const result = await send(await request(), api.signal);
     if (api.signal.aborted) return;
-    status.textContent = ['Core preparation', result.status, result.reason ?? result.code, 'review only'].filter(Boolean).join(' · ');
+    status.textContent = ['Core preparation', result.status, result.reason ?? result.code, 'Preview only'].filter(Boolean).join(' · ');
     rejected = result.code === 'CERTIFICATE_INPUT_INVALID';
     reviewPanel(output, result);
     shown?.(result);
@@ -315,9 +329,9 @@ export function trustRepairControls(api) {
   const inventory = inventorySection(api);
   const preview = action('Preview repair', () => {
     status.textContent = 'Preparing the offline repair review…';
-    return review(api, { button: preview, status, output, certificate, async request() {
+    return review(api, { button: preview, status, output, certificate, send: inspect, async request() {
       const text = route.value === 'file' ? await certificate.read() : undefined;
-      return { action: 'prepare-repair', repair: repair.value, target: target.value, route: route.value, ...(text === undefined ? { source: 'os' } : { certificate: text }) };
+      return { action: 'repair', repair: repair.value, target: target.value, route: route.value, ...(text !== undefined && { certificate: text }) };
     } });
   }, true);
   const effective = node('div', null, 'ix-stack');

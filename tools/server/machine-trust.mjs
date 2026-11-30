@@ -1,16 +1,17 @@
-// Machine trust reviews on this host: CA repairs, their removal, certificate export and the macOS trust session.
+// Machine trust reviews on this host: removal of a CA repair, certificate export and the macOS trust session. A repair
+// itself is previewed by the diagnostics endpoint.
 //
-// Every review is prepared through Core's public `prepare`, `prepareRemoval`, `list` and `verifyMacosSession`, and is
-// shown only. These changes reach this account, run programs or both, so no prepared handle is kept, no staged
-// certificate file outlives its review, and Apply is refused on every host and for every role.
+// These changes reach this account, run programs or both, so they are shown only: Apply is refused on every host and for
+// every role. Each review is prepared in a service process that ends with its answer (tools/service/machine-review.mjs),
+// so no prepared handle and nothing Core generated for a review stays with this host or in the account home.
 // Nothing here reads or writes a secret. Certificate input is public CA PEM only, up to 64 KiB.
 import { platform } from 'node:os';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { applyLimit } from './apply-guard.mjs';
 import { preparedReview } from './project-review.mjs';
-import { readPublicCaPem, withRepairCertificate } from '../service/repair-certificate.mjs';
+import { readPublicCaPem } from '../service/repair-certificate.mjs';
+import { callServiceAsync } from './service-client.mjs';
 
-const REQUEST = 'urn:aihq:core:repair-request:0.1.0';
 const EXPORT = 'urn:aihq:core:export-request:0.1.0';
 const SESSION = 'urn:aihq:core:macos-session-request:0.1.0';
 const VERIFY = 'urn:aihq:core:macos-session-verification-request:0.1.0';
@@ -66,15 +67,18 @@ const sessionRefusal = { status: 'refused', code: 'MANAGED_HOST', reason: 'This 
 export function createMachineTrust({ consumer, managed = () => false }) {
   let modules, busy = false;
   const managedHost = () => typeof managed === 'function' ? managed() === true : managed === true;
-  const load = () => modules ??= Promise.all([loadPublic(consumer, '@aihq/core', '.'), loadPublic(consumer, '@aihq/core', './harness'),
-    loadPublic(consumer, '@aihq/core', './contracts')]).then(([core, harness, contracts]) => ({ core: core.api, harness: harness.api, contracts: contracts.api }));
+  const load = () => modules ??= Promise.all([loadPublic(consumer, '@aihq/core', '.'), loadPublic(consumer, '@aihq/core', './harness')])
+    .then(([core, harness]) => ({ core: core.api, harness: harness.api }));
 
-  // The staged certificate is removed as soon as Core has reviewed it.
-  async function prepareWith(input, core, build) {
-    const run = sources => core.prepare(build(sources), { logging: 'off' });
-    if (input.source === 'os' || input.certificate === undefined) return run({ os: true, supplied: [] });
-    const pem = readPublicCaPem(input.certificate);
-    return pem ? withRepairCertificate(pem, run) : null;
+  async function review(request) {
+    const answer = await callServiceAsync(consumer, { op: 'machineReview', ...request });
+    if (answer.ok !== true) throw new Error('The review process did not answer.');
+    return answer.prepared ?? null;
+  }
+  // Null for input that is not public CA certificates, which never reaches Core.
+  async function reviewWith(input, request) {
+    const certificate = input.source === 'os' ? undefined : input.certificate;
+    return certificate !== undefined && !readPublicCaPem(certificate) ? null : review({ request, certificate });
   }
   const badCertificate = { status: 'invalid', code: 'CERTIFICATE_INPUT_INVALID', reason: 'Choose a PEM file containing only public CA certificates, up to 64 KiB.' };
 
@@ -87,27 +91,16 @@ export function createMachineTrust({ consumer, managed = () => false }) {
       ...(['ready', 'partial'].includes(status) && { applyRefused: { ...reviewOnly, reach: limit?.kind ?? 'user' } }), ...extra };
   }
 
-  async function prepareRepair(input, { harness, core, contracts }) {
-    const record = harness.repairIndex?.find(row => row.id === input.repair);
-    if (!record?.targets?.includes(input.target)) return invalid('Choose a published repair and target.');
-    if (!['file', 'native'].includes(input.route)) return invalid('Choose the file or native trust route.');
-    const build = sources => ({ schema: REQUEST, repair: record.id, targets: [input.target], route: input.route, network: 'off', ...(sources && { sources }) });
-    const prepared = input.route === 'file' ? await prepareWith(input, core, build) : await core.prepare(build(), { logging: 'off' });
-    if (!prepared) return badCertificate;
-    const guidance = contracts.getGuidance?.({ kind: 'prepare', result: prepared, repair: { id: record.id, targets: [input.target] } }, { platform: platform() });
-    return shown(prepared, { guidance: (guidance?.items ?? []).slice(0, 20).map(item => ({ summary: text(item?.summary) })) });
-  }
-
-  async function prepareExport(input, { core }) {
+  async function prepareExport(input) {
     if (!['pem', 'pkcs7-der'].includes(input.format)) return invalid('Choose PEM or PKCS7 DER.');
     if (input.output !== undefined && (typeof input.output !== 'string' || !limitedOutput.test(input.output))) {
       return invalid('Name a relative destination of letters, digits, dots, dashes and slashes, such as exports/company.pem.');
     }
-    const prepared = await prepareWith(input, core, sources => ({ schema: EXPORT, format: input.format, ...(input.output && { output: input.output }), sources, network: 'off' }));
+    const prepared = await reviewWith(input, { schema: EXPORT, format: input.format, ...(input.output && { output: input.output }), network: 'off' });
     return prepared ? shown(prepared) : badCertificate;
   }
 
-  async function prepareSession(input, { harness, core }) {
+  async function prepareSession(input, { harness }) {
     const record = harness.repairIndex?.find(row => row.id === input.repair);
     if (!record?.targets?.includes(input.target) || !CONTEXTS.includes(input.context)) return invalid('Choose a published repair, target and session context.');
     const applications = Array.isArray(input.applications) ? input.applications.slice(0, 8) : [];
@@ -117,17 +110,17 @@ export function createMachineTrust({ consumer, managed = () => false }) {
     }
     const session = { context: input.context, applications: input.context === 'terminal' ? [] :
       applications.map(app => ({ clientId: app.clientId, appPath: app.appPath, targets: app.targets, launch: app.launch })) };
-    const prepared = await prepareWith(input, core, sources => ({ schema: SESSION, repair: record.id, targets: [input.target], route: 'file', network: 'off', sources, session }));
+    const prepared = await reviewWith(input, { schema: SESSION, repair: record.id, targets: [input.target], route: 'file', network: 'off', session });
     if (!prepared) return badCertificate;
     return shown(prepared, { request: { ...session, repair: record.id, targets: [input.target], route: 'file', hostPlatform: platform() } });
   }
 
-  async function prepareRemoval(input, { core, harness }) {
+  async function prepareRemoval(input, { harness }) {
     const published = new Set(harness.repairIndex?.map(row => row.id));
     if (typeof input.managementId !== 'string' || !(published.has(input.managementId) || EXPORT_ID.test(input.managementId))) {
       return invalid('Choose a published repair or a certificate export that Core manages.');
     }
-    const prepared = await core.prepareRemoval({ target: {}, scope: 'user', removals: [{ managementId: input.managementId }] }, { logging: 'off' });
+    const prepared = await review({ removal: { target: {}, scope: 'user', removals: [{ managementId: input.managementId }] } });
     return shown(prepared, { entries: (prepared.entries ?? []).map(entry => ({ managementId: text(entry.managementId, 140), disposition: text(entry.disposition, 40),
       status: text(entry.status, 30), reason: text(entry.reason, 120) })) });
   }
@@ -162,8 +155,7 @@ export function createMachineTrust({ consumer, managed = () => false }) {
         const api = await load();
         for (const name of ['prepare', 'prepareRemoval', 'list']) if (typeof api.core[name] !== 'function') return unavailable('The installed Core does not publish ' + name + '.');
         switch (input.action) {
-          case 'prepare-repair': return await prepareRepair(input, api);
-          case 'prepare-export': return await prepareExport(input, api);
+          case 'prepare-export': return await prepareExport(input);
           case 'prepare-session': return await prepareSession(input, api);
           case 'prepare-removal': return await prepareRemoval(input, api);
           case 'inventory': return await inventory(api);

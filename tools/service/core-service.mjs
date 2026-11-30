@@ -96,6 +96,10 @@ const OPS = {
     const { toolInspection } = await import("./tools.mjs");
     return toolInspection();
   },
+  async machineReview(request) {
+    const { machineReview } = await import('./machine-review.mjs');
+    return machineReview(request);
+  },
   async approvedDiagnostics(request) {
     const { approvedDiagnostics } = await import('./approved-diagnostics.mjs');
     return approvedDiagnostics(request);

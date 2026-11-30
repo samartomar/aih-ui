@@ -126,7 +126,7 @@ const definitions = { status: 'ok', repairs: [{ id: 'node-npm-ca', targets: ['np
 const trustReview = { request: 'repair', steps: [{ op: 'file.write', root: 'user', path: '.npmrc', sentence: 'Writes' }], environment: {}, reviewDigest: 'd' };
 
 test('a machine trust review says it is review only, offers nothing to apply and shows Core’s guidance', async t => {
-  const { view, sent, press } = await trust(t, { definitions, 'prepare-repair': { status: 'ready', id: 'held', review: trustReview, guidance: [{ summary: 'Ask your administrator.' }] } });
+  const { view, sent, press } = await trust(t, { definitions, repair: { status: 'ready', id: 'held', review: trustReview, guidance: { items: [{ summary: 'Ask your administrator.' }] } } });
   await press('Preview repair');
   assert.ok(!view.all().some(element => element.tag === 'button' && /apply|discard/i.test(element.own)));
   assert.match(view.textContent, /does not offer Apply/);
@@ -136,7 +136,7 @@ test('a machine trust review says it is review only, offers nothing to apply and
 });
 
 test('a certificate the host rejects is marked and focused', async t => {
-  const { view, press } = await trust(t, { definitions, 'prepare-repair': { status: 'invalid', code: 'CERTIFICATE_INPUT_INVALID', reason: 'Choose a PEM file.' } });
+  const { view, press } = await trust(t, { definitions, repair: { status: 'invalid', code: 'CERTIFICATE_INPUT_INVALID', reason: 'Choose a PEM file.' } });
   await press('Preview repair');
   const certificate = labelled(view, 'Public CA certificate');
   assert.equal(certificate.attributes['aria-invalid'], 'true');
@@ -145,7 +145,7 @@ test('a certificate the host rejects is marked and focused', async t => {
 
 test('a lost connection during a trust review or inventory is reported', async t => {
   const lost = () => { throw new TypeError('Failed to fetch'); };
-  const { view, press } = await trust(t, { definitions, 'prepare-repair': lost, inventory: lost });
+  const { view, press } = await trust(t, { definitions, repair: lost, inventory: lost });
   await press('Preview repair');
   await press('Show what Core manages');
   assert.match(view.textContent, /The host did not answer this review\./);

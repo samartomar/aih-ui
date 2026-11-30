@@ -4,7 +4,7 @@ import * as core from '@aihq/core';
 import * as contracts from '@aihq/core/contracts';
 import * as harness from '@aihq/core/harness';
 import * as runtime from '@aihq/core/harness/runtime';
-import { inspectAgainstProfile, inspectBinding } from './machine-inspection.mjs';
+import { reviewControls } from './machine-review.mjs';
 import { readPublicCaPem, withRepairCertificate } from './repair-certificate.mjs';
 
 function isRepairTarget(input) {
@@ -35,9 +35,9 @@ export async function approvedDiagnostics({ input, hostProject }) {
         return { status: 'invalid', reason: 'Choose the type of Core document.' };
       } catch { return { status: 'invalid', reason: 'The document could not be read as JSON.' }; }
     case 'inspect-profile':
-      return inspectAgainstProfile(input);
+      return (await import('./machine-inspection.mjs')).inspectAgainstProfile(input);
     case 'inspect-binding':
-      return inspectBinding({ ...input, hostProject });
+      return (await import('./machine-inspection.mjs')).inspectBinding({ ...input, hostProject });
     case 'repair-inspect': {
       if (!isRepairTarget(input)) return { status: 'invalid', reason: 'Choose a published repair and target.' };
       if (!core.inspect) return { status: 'unavailable', reason: 'Core does not publish machine inspection.' };
@@ -56,7 +56,7 @@ export async function approvedDiagnostics({ input, hostProject }) {
         return { status: 'invalid', code: 'CERTIFICATE_INPUT_INVALID', reason: 'Choose a PEM file containing only public CA certificates, up to 64 KiB, for the file trust route.' };
       }
       const prepare = sources => core.prepare({ schema: 'urn:aihq:core:repair-request:0.1.0', repair: input.repair,
-        targets: [input.target], route: input.route, network: 'off', ...(sources && { sources }) }, { logging: 'off' });
+        targets: [input.target], route: input.route, network: 'off', ...(sources && { sources }) }, reviewControls());
       const result = certificatePem ? await withRepairCertificate(certificatePem, prepare) : await prepare();
       const { status, review, reason, code, problems } = result;
       const guidance = contracts.getGuidance?.({ kind: 'prepare', result, repair: { id: input.repair, targets: [input.target] } },
