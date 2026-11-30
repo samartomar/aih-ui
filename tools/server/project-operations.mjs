@@ -225,6 +225,19 @@ export function describePlan(plan, contents) {
   });
 }
 
+const libraryFramework = reader => reader.aihContent.content.framework.id;
+
+/** The documents a plan names, with Catalog's own library content when the plan places any of it. */
+export function planContents(reader, { plan, contents }) {
+  const used = (plan.plan ?? []).some(step => step.from?.sourceId === 'aih' || [step.item, ...(step.items ?? [])].some(id => id?.startsWith('aih.')));
+  return used ? [...contents, reader.aihContent.content] : contents;
+}
+
+/** Core passes a request's documents back to the renderer, which supplies its own library content and refuses another copy. */
+export const catalogControls = (reader, version) => ({ version, readRecipe: reader.readRecipe, planRecipe: reader.planRecipe,
+  renderStep: (step, contents, ...rest) => reader.renderStep(step,
+    contents.filter(content => content.framework.id !== libraryFramework(reader)), ...rest) });
+
 function altered(bytes) {
   const copy = Buffer.from(bytes);
   if (!copy.length) return Buffer.from('changed');
@@ -273,8 +286,7 @@ export async function buildProjectRequest(modules, { source, items, client, proj
   const files = await verifiedPlanFiles(modules, { parts: planned.parts, supplied: planned.supplied, prepared, staging,
     acquire: options.acquire, data: source.planning.data });
   // A mixed plan also places Catalog's own duplicate report and resolver, which its library content documents.
-  const library = files.some(file => file.sourceId === 'aih') ? [modules.reader.aihContent.content] : [];
-  const contents = [...planned.parts.contents, ...library];
+  const contents = planContents(modules.reader, planned.parts);
   return {
     request: { ...planned.parts, contents, ...common, schema: 'urn:aihq:core:plan-request:0.1.0', files,
       ...(inputs && { inputs }), ...(resolutions && { resolutions }) },

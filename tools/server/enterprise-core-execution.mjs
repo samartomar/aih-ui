@@ -8,7 +8,7 @@ import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { organizationFileChange, personalFileChange, validPersonalFile } from './enterprise-core-policy.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
-import { authoredOperation, buildProjectRequest, clientInstructions, loadOperationModules, operationRefusal, previewProjectOperation, removalSelection,
+import { authoredOperation, buildProjectRequest, catalogControls, clientInstructions, loadOperationModules, operationRefusal, planContents, previewProjectOperation, removalSelection,
   renderedClients, reviewDetails } from './project-operations.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 
@@ -100,7 +100,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
           change:organizationFiles ? organizationFileChange(name) : personalFileChange, inputs:{name,text}, requires:[],
         })), ...(resolutions && { resolutions }) };
       } else {
-        if (!options.instructions) controls.catalog = {version, readRecipe:reader.readRecipe, renderStep:reader.renderStep, planRecipe:reader.planRecipe};
+        if (!options.instructions) controls.catalog = catalogControls(reader, version);
         const catalogSource = await catalog();
         if (!catalogSource) return unavailable('Start the host with prepared Catalog inputs.');
         if (authoredOperation(options) || items.every(item => item.kind !== 'ai-setup')) {
@@ -171,7 +171,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       const admit = async ({ client, parts }) => {
         if (parts.plan.status !== 'ok') return { status:'unavailable' };
         const result = await contracts.previewAdmission({ organization, request:{ plan:parts.plan, profiles:parts.profiles,
-          contents:parts.contents, files:[], schema:'urn:aihq:core:plan-request:0.1.0', mode:'enterprise', scope,
+          contents:planContents(reader, parts), files:[], schema:'urn:aihq:core:plan-request:0.1.0', mode:'enterprise', scope,
           target:{ project:bound.project, client:selectedClientTarget(harness, client) } } });
         return result.status === 'ok' ? { status:'ok', admitted:result.value.admitted, denials:result.value.denials }
           : { status:result.status, problems:result.problems };

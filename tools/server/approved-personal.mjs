@@ -7,7 +7,7 @@ import { catalogInstallReason, verifiedCatalogFiles } from '../workbench/catalog
 import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
-import { authoredOperation, buildProjectRequest, clientInstructions, loadOperationModules, operationRefusal,
+import { authoredOperation, buildProjectRequest, catalogControls, clientInstructions, loadOperationModules, operationRefusal,
   previewProjectOperation, removalSelection, renderedClients, reviewDetails } from './project-operations.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 
@@ -49,8 +49,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       const bound = await check(core, contracts);
       if (bound.status !== 'ok' || !safePath(bound.project)) return unavailable(bound.reason ?? 'The project folder is unavailable.');
       const directory = await stat(bound.project, { bigint: true });
-      const controls = { logging: 'off', catalog: { version, readRecipe: reader.readRecipe,
-        renderStep: reader.renderStep, planRecipe: reader.planRecipe }, ...(privateInputs && { privateInputs }) };
+      const controls = { logging: 'off', catalog: catalogControls(reader, version), ...(privateInputs && { privateInputs }) };
       const common = { mode: 'vibe', scope, target: { project: bound.project, client: target } };
       if (operation !== 'install') {
         ownInstructions = await clientInstructions(catalog, target.id);
