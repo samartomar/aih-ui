@@ -112,7 +112,7 @@ async function fixture(t) {
       exports: Object.fromEntries(Object.keys(files).map(key => [key, './' + (key.slice(2) || 'index') + '.mjs'])) }));
     for (const [key, text] of Object.entries(files)) await writeFile(join(folder, (key.slice(2) || 'index') + '.mjs'), text);
   };
-  const state = globalThis.__guard = { calls: [], steps: [], entries: [], wait: null };
+  const state = globalThis.__guard = { calls: [], steps: [file], entries: [], wait: null };
   await publish('core', {
     '.': `import { writeFile } from 'node:fs/promises';
       const state = globalThis.__guard;
@@ -394,4 +394,22 @@ test('a Catalog set that was left and chosen again revives no personal or author
     assert.equal((await post(apply, { ...extra, id: again.id, reviewDigest: 'digest', confirmed: true })).status, 'unavailable', prepare + ' after choosing a set');
   }
   assert.ok(!state.calls.includes('apply'));
+});
+
+test('a drive-relative, empty, absolute or stream path, and a review with no steps, are refused', () => {
+  const removal = { step: 0, op: 'remove', managementId: 'a', sentence: '', cantPromise: null, effect: 'remove-file' };
+  for (const path of ['C:evil', 'c:', 'C:', 'C:../evil', 'a/.. /../b', 'a/.../b', '', ' ', '.', './', '.\\', '/', '\\evil', '/evil', 'a.md:stream', 'a/b.md::$DATA', 'a:b/c.md', 'a\0.md', join(project, 'a.md')]) {
+    const step = { ...file, path };
+    assert.ok(applyLimit(reviewOf([step]), project), JSON.stringify(path));
+    assert.equal(preparedLimit({ status: 'ready' }, reviewOf([file, step]), project).status, 'review-only', JSON.stringify(path));
+    assert.equal(applyRefusal(reviewOf([step]), project).status, 'unavailable', JSON.stringify(path));
+  }
+  for (const path of ['a.md', 'C:evil', '', join(project, 'a.md') + ':stream', project + '/', resolve(project, '..', 'a.md')]) {
+    assert.ok(applyLimit(reviewOf([{ ...removal, path }]), project), 'removal ' + JSON.stringify(path));
+  }
+  for (const path of ['.claude/settings.json', '.mcp.json', 'a.b/..c.md', 'sp ace/a.md', '.aihq\\x.md']) assert.equal(applyLimit(reviewOf([{ ...file, path }]), project), null, path);
+  assert.equal(applyLimit(reviewOf([{ ...removal, path: join(project, '.claude', 'a.md') }]), project), null);
+  assert.equal(applyLimit(reviewOf([]), project).kind, 'unknown');
+  assert.equal(preparedLimit({ status: 'ready' }, reviewOf([]), project).status, 'review-only');
+  assert.equal(applyRefusal(reviewOf([]), project).status, 'unavailable');
 });

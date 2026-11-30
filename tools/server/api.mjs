@@ -3,6 +3,7 @@
  * handling only. Authoring, readiness and batch routes have their own adapters
  * (see workbench.mjs).
  */
+import { publicMessage } from "./public-message.mjs";
 import { createSettingsStore } from "./settings.mjs";
 
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
@@ -88,7 +89,7 @@ export function createApi({ summary, settingsPath, contractCheck, tools, toolIns
       send(value?.ok === false ? (value.status ?? 422) : 200, value);
     } catch (error) {
       // Surface the failure; never substitute a success.
-      send(400, { ok: false, error: error?.message ?? String(error) });
+      send(400, { ok: false, error: publicMessage(error, "The request could not be completed.") });
     }
     return true;
   };

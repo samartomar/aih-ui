@@ -4,6 +4,7 @@
 // collects nothing; the snapshot is the only input.
 import { captureSnapshot, coreCommandHelp, loadReportRenderer, projectReportClaims, renderSnapshotText, SNAPSHOT_MAX_BYTES } from '../report/core-report.mjs';
 import { createMachineTrust } from './machine-trust.mjs';
+import { publicMessage } from './public-message.mjs';
 import { callServiceAsync } from './service-client.mjs';
 
 const ROUTE = '/api/report-render';
@@ -14,6 +15,8 @@ const MACHINE = '/api/machine-trust';
 const ROUTES = new Set([ROUTE, CAPTURE, CLAIMS, DIAGNOSTICS, MACHINE]);
 const MODES = new Set(['report', 'demo']);
 const OVERAGE = 64 * 1024;
+// A machine-trust request carries a few fields and one bounded public certificate bundle.
+const MACHINE_MAX_BYTES = 512 * 1024;
 
 export function createReportAdapter(consumerDir, { project, managed, role } = {}) {
   let renderer = null;
@@ -23,15 +26,15 @@ export function createReportAdapter(consumerDir, { project, managed, role } = {}
   const refuse = (response, code, reason, message) => reply(response, code, { status: 'error', diagnostics: [{ code: reason, message }] });
   // Nothing past the cap is buffered. A body up to OVERAGE past it is drained so the client can read the 413;
   // beyond that (or a declared length beyond it) reading stops and the connection is closed after the 413.
-  async function readText(request) {
-    if (Number(request.headers['content-length']) > SNAPSHOT_MAX_BYTES + OVERAGE) return { tooLarge: true, close: true };
+  async function readText(request, limit = SNAPSHOT_MAX_BYTES) {
+    if (Number(request.headers['content-length']) > limit + OVERAGE) return { tooLarge: true, close: true };
     const chunks = []; let size = 0;
     for await (const chunk of request) {
       size += chunk.length;
-      if (size > SNAPSHOT_MAX_BYTES + OVERAGE) return { tooLarge: true, close: true };
-      if (size <= SNAPSHOT_MAX_BYTES) chunks.push(chunk);
+      if (size > limit + OVERAGE) return { tooLarge: true, close: true };
+      if (size <= limit) chunks.push(chunk);
     }
-    return size > SNAPSHOT_MAX_BYTES ? { tooLarge: true } : { text: Buffer.concat(chunks).toString('utf8') };
+    return size > limit ? { tooLarge: true } : { text: Buffer.concat(chunks).toString('utf8') };
   }
 
   return {
@@ -45,11 +48,12 @@ export function createReportAdapter(consumerDir, { project, managed, role } = {}
       if (!/^application\/json\s*(;|$)/i.test(request.headers['content-type'] ?? '')) { refuse(response, 415, 'UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json.'); return true; }
       const mode = new URL(request.url, 'http://127.0.0.1').searchParams.get('mode') ?? 'report';
       if (!MODES.has(mode)) { refuse(response, 400, 'INVALID_REQUEST', 'mode must be report or demo.'); return true; }
-      const read = await readText(request).catch(() => undefined);
+      const limit = pathname === MACHINE ? MACHINE_MAX_BYTES : SNAPSHOT_MAX_BYTES;
+      const read = await readText(request, limit).catch(() => undefined);
       if (read === undefined) { refuse(response, 400, 'INVALID_REQUEST', 'The request body could not be read.'); return true; }
       if (read.tooLarge) {
         if (read.close) { response.setHeader('connection', 'close'); response.on('finish', () => request.destroy()); }
-        refuse(response, 413, 'PAYLOAD_TOO_LARGE', `A snapshot is at most ${SNAPSHOT_MAX_BYTES} bytes.`); return true;
+        refuse(response, 413, 'PAYLOAD_TOO_LARGE', pathname === MACHINE ? `A machine trust request is at most ${limit} bytes.` : `A snapshot is at most ${limit} bytes.`); return true;
       }
       let { text } = read;
       if (pathname === CLAIMS) {
@@ -79,7 +83,7 @@ export function createReportAdapter(consumerDir, { project, managed, role } = {}
         return true;
       }
       try { renderer ??= await loadReportRenderer(consumerDir); } catch (error) {
-        refuse(response, 502, 'REPORT_UNAVAILABLE', `The report data interface is unavailable: ${error.message}`); return true;
+        refuse(response, 502, 'REPORT_UNAVAILABLE', publicMessage(error, 'The report data interface is unavailable.')); return true;
       }
       if (pathname === CAPTURE) {
         if (text.trim() !== '{}') { refuse(response, 400, 'INVALID_REQUEST', 'Use the Workbench capture action.'); return true; }

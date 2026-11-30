@@ -7,6 +7,7 @@ import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { organizationFileChange, personalFileChange, validPersonalFile } from './enterprise-core-policy.mjs';
 import { projectRepository } from './project-repository.mjs';
+import { publicMessage } from './public-message.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
 import { buildProjectRequest, clientInstructions, operationModules, operationRefusal, planContents, previewProjectOperation,
   removalSelection, renderedClients, reviewDetails, sharedPluginRemoval, unpermittedItems } from './project-operations.mjs';
@@ -328,7 +329,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       }
       return {status:'ready', observation:installed.observation, project:bound.project, source:managed.source, entries};
     } catch (error) {
-      return unavailable(error.message);
+      return unavailable(publicMessage(error, 'Core project ownership could not be read.'));
     }
   }
 
