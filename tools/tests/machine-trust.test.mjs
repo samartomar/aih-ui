@@ -55,7 +55,7 @@ async function answer(name, request, controls, value) {
   stage();
   const file = request.sources?.supplied?.[0]?.file;
   if (file) readFileSync(file);
-  log(name, { ...request, sources: undefined }, file ?? null, Boolean(controls?.signal));
+  log(name, { ...request, sources: undefined }, file ?? null, Boolean(controls?.signal), request.sources ?? null);
   if (process.env.AIH_TEST_MODE === 'slow') await new Promise(done => setTimeout(done, 400));
   if (process.env.AIH_TEST_MODE === 'fails') throw new Error('stuck');
   if (process.env.AIH_TEST_MODE === 'blocked') return { status: 'blocked', code: 'x' };
@@ -137,6 +137,8 @@ for (const [host, managed] of [['a personal host', false], ['a managed host', tr
     }
     const prepared = (await calls()).filter(([name]) => name === 'prepare');
     assert.equal(prepared.length, 3);
+    // Without a certificate the request names no source, so Core reviews the trust it would use itself.
+    assert.deepEqual(prepared.map(row => row[4] && { os: row[4].os, supplied: row[4].supplied.length }), [{ os: false, supplied: 1 }, null, null]);
     assert.ok(prepared.every(row => row[3] === true), 'every review can be cancelled before the host would end its process');
     for (const [, , file] of prepared) if (file) await gone(file);
     assert.ok(!(await calls()).some(([name]) => name === 'apply'));
