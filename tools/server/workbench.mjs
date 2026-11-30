@@ -4,6 +4,8 @@ import { createApprovedAdapter } from './approved.mjs';
 import { createApprovedSetup } from './approved-setup.mjs';
 import { createAuthoringAdapter, journalFrictionEvidence } from './authoring.mjs';
 import { createBatchAdapter } from './batch.mjs';
+import { createCatalogSets } from './catalog-sets.mjs';
+import { createTeamEntry } from './team-entry.mjs';
 import { createEnterpriseGithub } from './enterprise-github.mjs';
 import { createPortableProfiles } from './portable-profiles.mjs';
 import { createReadinessAdapter } from './readiness.mjs';
@@ -24,12 +26,16 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
     recoveryDirectory: join(dirname(settingsPath ?? SETTINGS_PATH), 'enterprise-github-recovery'),
     ...enterpriseGithubOptions,
   });
-  const authoring = await createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project, stateDirectory: dirname(settingsPath ?? SETTINGS_PATH) }) ??
-    await createAuthoringAdapter(consumerDir, { coreState, frameworkFixtureInventories, frictionEvidence: await journalFrictionEvidence(consumerDir, () => readiness.records()) });
+  const catalogSets = await createCatalogSets({ packages: summary?.packages ?? [],
+    service: (request, env) => callServiceAsync(consumerDir, request, { env }),
+    build: async inputs => await createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project, inputs, stateDirectory: dirname(settingsPath ?? SETTINGS_PATH) }) ??
+    await createAuthoringAdapter(consumerDir, { coreState, frameworkFixtureInventories, frictionEvidence: await journalFrictionEvidence(consumerDir, () => readiness.records()) }) });
+  const teamEntry = createTeamEntry({ enterpriseGithub, directory: (settingsPath ?? SETTINGS_PATH).replace(/\.json$/, '') + '-team-entry',
+    sharedInvitations: join(dirname(settingsPath ?? SETTINGS_PATH), 'team-invitations') });
   const batch = createBatchAdapter(consumerDir);
   const report = createReportAdapter(consumerDir, { project });
   const profiles = createPortableProfiles();
-  const approvedSetup = createApprovedSetup(consumerDir, { project });
+  const approvedSetup = createApprovedSetup(consumerDir, { project, env: () => catalogSets.env() });
   // Started now and answered when done, so the page can show it loading; it never delays the server.
   const contractCheck = callServiceAsync(consumerDir, { op: 'contractCheck' }).then(contractCheckSummary);
   // Asked for when the page first loads and kept for this host's life: a restart reads Core again.
@@ -38,11 +44,11 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
   const toolInspection = () => callServiceAsync(consumerDir, { op: 'toolInspection' }).then(toolInspectionSummary);
   const existingApi = createApi({ summary, settingsPath, contractCheck, tools, toolInspection });
   const server = createStaticServer(runDir, async (request, response, pathname) => {
-    try { return await enterpriseGithub.handle(request, response, pathname) || await batch.handle(request, response, pathname) || await readiness.handle(request, response, pathname) || await report.handle(request, response, pathname) || await profiles(request, response, pathname) || await approvedSetup(request, response, pathname) || await authoring.handle(request, response, pathname) || await existingApi(request, response, pathname); }
+    try { return await teamEntry.handle(request, response, pathname) || await enterpriseGithub.handle(request, response, pathname) || await batch.handle(request, response, pathname) || await readiness.handle(request, response, pathname) || await report.handle(request, response, pathname) || await profiles(request, response, pathname) || await approvedSetup(request, response, pathname) || await catalogSets.handle(request, response, pathname) || await catalogSets.current().handle(request, response, pathname) || await existingApi(request, response, pathname); }
     catch (error) {
       response.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ error: `Authoring host unavailable: ${error.message}` })); return true;
     }
   });
-  server.on('close', () => { authoring.close(); readiness.close(); batch.close(); });
-  return { server, catalog: await authoring.catalog() };
+  server.on('close', () => { catalogSets.close(); readiness.close(); batch.close(); });
+  return { server, catalog: await catalogSets.current().catalog() };
 }

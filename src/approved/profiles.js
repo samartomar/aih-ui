@@ -1,8 +1,8 @@
 import { action, checkbox, facts, field, fileField, hint, input, link, node, section, readStored, store } from './dom.js';
 import { make as icon } from './icons.js';
 import { setupMessage, setupRequest } from './setup-host.js';
-import { planResult } from './setup-plan.js';
 import { format, readProfile, readTeamProfile, resolveProfileChoices } from './profile-model.js';
+import { renderCompanions, renderProfileEffects, renderReuseCheck } from './profile-preview.js';
 import { loadPublicProfile, profileLimit, profileText, renderGitHubRecovery, renderProfileSharing, teamProfileRequest } from './profile-sharing.js';
 
 export { readProfile, readTeamProfile } from './profile-model.js';
@@ -67,41 +67,6 @@ function editProfileItems(api, draft) {
   }
   render();
   return section('Catalog selections', selected, field('Search Profile Catalog choices', query), results);
-}
-
-function profileEffects(api, profile, choices) {
-  const panel = node('details', null, 'ix-evidence-fold');
-  panel.append(node('summary', 'Preview the Profile effects'));
-  const output = node('div', null, 'ix-stack');
-  output.setAttribute('role', 'status');
-  const actionButton = action('Check Catalog placements', async () => {
-    const targets = choices.clients.map(choice => choice.value).filter(Boolean);
-    const items = choices.items.map(choice => choice.value).filter(Boolean);
-    if (!targets.length || !items.length) {
-      output.replaceChildren(hint('Select an available item and target in this Profile to see placements.'));
-      return;
-    }
-    actionButton.disabled = true;
-    output.replaceChildren(hint('Checking the published Catalog profiles…'));
-    try {
-      const plans = await Promise.all(targets.map(async client => ({
-        client, result: await setupRequest('preview-selections', { ids: items.map(item => item.id),
-          client: client.id, scope: api.draft.scope }, api.signal),
-      })));
-      if (api.signal.aborted) return;
-      output.replaceChildren(...plans.map(({ client, result }) => planResult(client, result)));
-    } catch {
-      if (!api.signal.aborted) output.replaceChildren(hint('The Catalog placement preview could not be read.'));
-    } finally {
-      actionButton.disabled = false;
-    }
-  });
-  const companions = profile.files?.length ? hint(api.role === 'enterprise' && api.published?.selection?.allowPersonal
-    ? 'Selected companion files enter the separate review for personal project files.'
-    : 'Companions travel in the Profile if selected for sharing. They require an applicable project-file review before placement.') : null;
-  panel.append(hint('This preview shows Catalog placements. Installation requires its own project review.'),
-    ...(companions ? [companions] : []), actionButton, output);
-  return panel;
 }
 
 export function renderProfiles(host, api) {
@@ -173,6 +138,7 @@ export function renderProfiles(host, api) {
     }));
     const availability = (choice, label) => profileChoiceLabel(choice, api.fullData ?? api.data, label) +
       (enterprise ? choice.value ? ' · eligible under current policy' : ' · unavailable under current policy' : choice.value ? '' : ' · unavailable');
+    const nameOf = (choice, label = 'title') => profileChoiceLabel(choice, api.fullData ?? api.data, label);
     const list = node('ul');
     for (const choice of choices.items) list.append(node('li', availability(choice, 'title')));
     const heading = node('h3', profile.name);
@@ -254,7 +220,9 @@ export function renderProfiles(host, api) {
       if (baseChoices.some(({ framework }) => framework)) inspector.append(
         checkbox('Use suggested frameworks for targets without a framework', false, checked => { include.bases = checked; }));
     }
-    inspector.append(buttons, profileEffects(api, profile, choices));
+    const companions = renderCompanions(api, profile, { onChoose: () => share('export') });
+    inspector.append(renderReuseCheck(choices, choice => nameOf(choice, choices.clients.includes(choice) ? 'name' : 'title')),
+      ...(companions ? [companions] : []), buttons, renderProfileEffects(api, profile, choices, choice => nameOf(choice, choices.clients.includes(choice) ? 'name' : 'title')));
     heading.focus();
   }
 
@@ -335,6 +303,7 @@ export function renderProfiles(host, api) {
       if (api.signal.aborted) return;
       if (example.status !== 'ok') return api.status(setupMessage(example));
       edit(readProfile({ ...example.profile, id: crypto.randomUUID() }));
+      if (example.otherRevision) api.status(example.otherRevision + ' example choices were written for an earlier Catalog revision and now name this Catalog’s current revision.');
     } catch {
       if (!api.signal.aborted) api.status('The example Profile could not be read.');
     } finally {

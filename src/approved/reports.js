@@ -1,5 +1,7 @@
+import { inputIdentities } from './input-identities.js';
 import { renderDesignSample, renderWorkbenchOverview } from '../report/render.js';
 import { action, download, facts, field, fileField, hint, link, node, section } from './dom.js';
+import { nativeClientPanel } from './native-client.js';
 
 const themeStyles = Promise.all(['/styles/tokens.css', '/styles/approved-report.css'].map(path =>
   fetch(path).then(response => response.ok ? response.text() : '').catch(() => ''))).then(files => files.join('\n'));
@@ -253,6 +255,8 @@ export function renderDiagnostics(host, api) {
   const machine = section('Machine checks', hint(scope), inspect, status, result);
   host.append(machine, section('Reports', link('Open a saved V9 snapshot', api.route('reports'))));
   host.append(coreDiagnosticsControls(api));
+  if (api.data.hostMode === 'read-only') host.append(inputIdentities(api));
+  if (api.data.hostMode === 'read-only' && api.role !== 'admin') host.append(nativeClientPanel(api));
   if (api.data.hostMode === 'legacy') {
     fetch('/api/readiness-report', { signal: api.signal }).then(response => {
       if (response.ok && !api.signal.aborted) machine.append(link('Open machine readiness', '/readiness.html'),

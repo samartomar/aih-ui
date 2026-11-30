@@ -8,9 +8,9 @@ const FORMAT = 'aih-workbench-org-self-scan/1';
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const localDrive = path => process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(path);
 
-function call(consumerDir, request) {
+function call(consumerDir, request, env = {}) {
   return new Promise(resolveAnswer => {
-    const child = spawn(process.execPath, [SERVICE_ENTRY], { cwd: consumerDir, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [SERVICE_ENTRY], { cwd: consumerDir, env: { ...process.env, ...env }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     const out = [];
     child.stdout.on('data', chunk => out.push(chunk));
     child.on('error', error => resolveAnswer({ ok: false, error: error.message }));
@@ -24,7 +24,7 @@ function call(consumerDir, request) {
  * runs here on the revision's files, or the exact command is handed to wherever the scanner runs and
  * its output returns to the same task. Either way the results are bound to the repository by content.
  */
-export function createOrgSelfScan({ consumerDir, enterpriseGithub, scanRuns, stateDirectory }) {
+export function createOrgSelfScan({ consumerDir, enterpriseGithub, scanRuns, stateDirectory, env = {} }) {
   const root = stateDirectory ? join(stateDirectory, 'org-self-scan') : undefined;
   const github = enterpriseGithub?.selfScan;
 
@@ -86,7 +86,7 @@ export function createOrgSelfScan({ consumerDir, enterpriseGithub, scanRuns, sta
       }
       const run = await scanRuns.run({ folder: source, mode: 'static' });
       task.run = { runId: run.output?.runId, status: run.status, items: run.results?.length ?? 0 };
-      const matched = run.output?.runId ? await call(consumerDir, { op: 'selfScanMatch', outDir: join(scanRuns.root, run.output.runId), repo: repoFiles(read) }) : { ok: false };
+      const matched = run.output?.runId ? await call(consumerDir, { op: 'selfScanMatch', outDir: join(scanRuns.root, run.output.runId), repo: repoFiles(read) }, env) : { ok: false };
       task.matches = matched.ok ? withTrees(matched.matches, read) : [];
       task.status = run.output?.keys?.length ? (task.matches.length && task.matches.every(row => row.matched) ? 'matched' : 'mismatch') : 'refused';
       if (!run.output?.keys?.length) task.reason = run.reason ?? 'Scan produced no result.';
@@ -106,9 +106,9 @@ export function createOrgSelfScan({ consumerDir, enterpriseGithub, scanRuns, sta
       outDir = await realpath(folder).catch(() => { throw Object.assign(new Error('That folder could not be opened.'), { status: 400 }); });
       if (!(await stat(outDir)).isDirectory()) throw Object.assign(new Error('Choose the Scan output folder.'), { status: 400 });
     }
-    const matched = await call(consumerDir, { op: 'selfScanMatch', outDir, files, repo: repoFiles(read) });
+    const matched = await call(consumerDir, { op: 'selfScanMatch', outDir, files, repo: repoFiles(read) }, env);
     if (!matched.ok || matched.status !== 'read') throw Object.assign(new Error(matched.reason ?? 'Scan could not read this report.'), { status: 422 });
-    const retained = outDir ? await call(consumerDir, { op: 'scanRetained', outDir }) : { results: [] };
+    const retained = outDir ? await call(consumerDir, { op: 'scanRetained', outDir }, env) : { results: [] };
     const results = retained.ok ? retained.results : [];
     matched.matches = withTrees(matched.matches, read);
     const kept = matched.matches.filter(row => row.matched).length;

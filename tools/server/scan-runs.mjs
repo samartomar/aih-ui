@@ -12,8 +12,8 @@ const DIGEST = /^[a-f0-9]{64}$/;
 const LIMIT = 24 * 1024 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function startService(consumerDir, request) {
-  const child = spawn(process.execPath, [SERVICE_ENTRY], { cwd: consumerDir, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+function startService(consumerDir, request, env = {}) {
+  const child = spawn(process.execPath, [SERVICE_ENTRY], { cwd: consumerDir, env: { ...process.env, ...env }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const promise = new Promise(resolveAnswer => {
     const out = [], err = [];
     child.stdout.on('data', chunk => out.push(chunk));
@@ -61,12 +61,12 @@ export function reviewedRequest(input) {
   return request;
 }
 
-export function createScanRuns({ consumerDir, stateDirectory, frameworks = [] }) {
+export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], env = {} }) {
   const root = stateDirectory ? join(stateDirectory, 'scan-output') : undefined;
   const active = new Map();
 
   async function service(request) {
-    return startService(consumerDir, request).promise;
+    return startService(consumerDir, request, env).promise;
   }
 
   async function retained(outDir, brief) {
@@ -96,7 +96,7 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [] })
     const request = reviewedRequest(input);
     await mkdir(root, { recursive: true });
     const outDir = join(root, runId);
-    const job = startService(consumerDir, { ...request, op: 'repositoryScan', outDir });
+    const job = startService(consumerDir, { ...request, op: 'repositoryScan', outDir }, env);
     active.set(runId, { child: job.child, cancelled: false });
     let answer;
     try { answer = await job.promise; } finally { /* cleanup below */ }

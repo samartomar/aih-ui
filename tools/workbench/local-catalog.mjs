@@ -32,13 +32,14 @@ async function readToolSetup(root, reader, data) {
   const metadata = { name: toolData.recipe.id, version: '1.0.0', description: 'Catalog tool combination', author: 'Workbench', license: 'Apache-2.0', keywords: [] };
   const trio = reader.readRecipe(Buffer.from(JSON.stringify(metadata)), Buffer.from(JSON.stringify(toolData.recipe)));
   if (trio.status !== 'ok' || trio.sha256 !== permittedDigest) throw invalid('The Catalog tool recipe differs from the pinned combination.');
-  const qualifications = Object.entries(toolData.qualifications).map(([digest, record]) => {
+  const qualificationList = Object.entries(toolData.qualifications).map(([digest, record]) => {
     const read = reader.readQualification(Buffer.from(JSON.stringify(record, null, 2) + '\n'));
     if (read.status !== 'ok' || read.sha256 !== digest) throw invalid('Invalid pinned tool qualification.');
-    return read.qualification;
+    return { sha256: digest, record: read.qualification };
   });
+  const qualifications = qualificationList.map(entry => entry.record);
   const combination = { id: trio.recipe.id, members: trio.recipe.members.map(member => member.item), overrides: trio.recipe.aiSetup };
-  return { source: toolData.source, recipe: trio.recipe, qualifications, combination };
+  return { source: toolData.source, recipe: trio.recipe, qualifications, qualificationList, combination };
 }
 
 // Only attribute a title when the public SARIF drivers agree on it.
@@ -249,10 +250,10 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
       scope: 'project', data: { repository: snapshot.data.repository, commit: pin },
     });
   }
-  function plan(ids, client, configureTools = false, cell = platform) {
+  function plan(ids, client, configureTools = false, cell = platform, upstream = []) {
     if (!profiles.has(client) || !Array.isArray(ids) || !ids.length || ids.some(id => !byId.has(id)) || new Set(ids).size !== ids.length) throw invalid('Choose known items and one published client');
     if (configureTools && ids.every(id => byId.get(id).entry.setup)) {
-      return { client, selection: ids, execution: 'preview-only', notice: 'Configuration preview for the selected tools on ' + cell + '.', plan: planTools(ids, client, cell) };
+      return { client, selection: ids, execution: 'preview-only', notice: 'Configuration preview for the selected tools on ' + cell + '.', plan: planTools(ids, client, cell, upstream) };
     }
     return { client, selection: ids, execution: 'preview-only', notice: 'Preview the planned project changes. Review installation verifies the required source files and asks Core for an approval review.', plan: planItems(ids, client, contents) };
   }
@@ -260,17 +261,17 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
     if (result.status !== 'ok') return null;
     return {plan:result, profiles:[profiles.get(client)], contents:contents.filter(content => content.items.some(item => ids.has(item.id))), files:[]};
   }
-  function planTools(ids, client, cell = platform) {
+  function planTools(ids, client, cell = platform, upstream = []) {
     if (!tools) return { status: 'unavailable', reason: toolState.reason };
-    const options = { scope: 'project', data: tools.source, cell, qualifications };
+    const options = { scope: 'project', data: tools.source, cell, qualifications, ...(upstream.length && { upstreamInstallers: upstream }) };
     const selected = [profiles.get(client)];
-    if (isToolCombination(ids)) {
+    if (!upstream.length && isToolCombination(ids)) {
       return reader.planRecipe(tools.recipe, contents, selected, {}, { ...options, source: tools.source });
     }
     return reader.planInstall(ids, contents, selected, options);
   }
-  function catalogPreview(ids, client, cell = platform) {
-    const response = plan(ids, client, true, cell);
+  function catalogPreview(ids, client, cell = platform, upstream = []) {
+    const response = plan(ids, client, true, cell, upstream);
     return {response, requestParts:admissionParts(response.plan, new Set(ids), client)};
   }
   function profilePreview(bundle, client) {
@@ -310,7 +311,22 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
     const requestParts = admissionParts(result, ids, client);
     return { response, requestParts };
   }
-  function previewTools(items, client, cell) {
+  // What the qualification records say about the selected tools on one platform, for review before any acceptance.
+  function qualificationRows(ids, cell) {
+    return (tools?.qualificationList ?? []).filter(({ record }) => record.subject.cell === cell &&
+      (ids.includes(record.subject.aiSetup) || (record.subject.recipe === tools.combination.id && isToolCombination(ids))))
+      .map(({ sha256, record }) => {
+        const { artifact, members, closure, interpreter, qualifications: listed } = record.observed ?? {};
+        return { sha256, subject: record.subject, status: record.result.status, date: record.result.date, run: record.result.run,
+          ...(record.result.reason && { reason: record.result.reason }),
+          ...(artifact && { artifact }),
+          ...(Array.isArray(members) && { members }),
+          ...(Array.isArray(closure) && { closure: closure.map(({ name, version, sha256: wheel }) => ({ name, version, sha256: wheel })) }),
+          ...(interpreter && { interpreter }),
+          ...(Array.isArray(listed) && { qualifications: listed }) };
+      });
+  }
+  function previewTools(items, client, cell, upstream = []) {
     if (!profiles.has(client) || !platformCell.test(cell)) {
       throw invalid('Choose a published CLI target and platform.');
     }
@@ -322,15 +338,20 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
       }
       return itemId;
     });
-    return { ...planTools(ids, client, cell), source: tools?.source ?? null,
-      recipe: isToolCombination(ids) ? tools.combination.id : null };
+    if (!Array.isArray(upstream) || upstream.some(id => !ids.includes(id) || !byId.get(id).entry.setup.doNotRun?.length) ||
+      new Set(upstream).size !== upstream.length) {
+      throw invalid('Choose an upstream installer only for a selected tool that publishes one.');
+    }
+    return { ...planTools(ids, client, cell, upstream), source: tools?.source ?? null,
+      recipe: !upstream.length && isToolCombination(ids) ? tools.combination.id : null,
+      platform: { cell, host: platform }, qualifications: qualificationRows(ids, cell), upstream };
   }
   function isToolCombination(ids) {
     const members = tools?.combination.members;
     return !!members && ids.length === members.length && members.every(id => ids.includes(id));
   }
   // A Tool Setup recipe can be planned for another qualified platform cell than this host's.
-  function prepareSelection(items, client, cell) {
+  function prepareSelection(items, client, cell, upstream = []) {
     if (cell !== undefined && !platformCell.test(cell)) throw invalid('Choose a published platform.');
     const ids = items.map(({ id, itemId }) => {
       const entry = byId.get(itemId)?.entry;
@@ -338,7 +359,8 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
       if (!entry || id !== `${framework?.sha256}/${itemId}`) throw invalid('The exact item is unavailable from the prepared Catalog source.');
       return itemId;
     });
-    return catalogPreview(ids, client, cell ?? platform);
+    return catalogPreview(ids, client, cell ?? platform, upstream);
   }
-  return { catalog, evidence, reviewEvidence, plan, assets, readAsset, profilePreview, catalogPreview, previewTools, prepareSelection };
+  return { catalog, evidence, reviewEvidence, plan, assets, readAsset, profilePreview, catalogPreview, previewTools, prepareSelection,
+    qualificationDocuments: () => qualifications };
 }

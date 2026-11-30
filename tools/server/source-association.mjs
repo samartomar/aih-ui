@@ -3,9 +3,9 @@ import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { SERVICE_ENTRY } from './service-client.mjs';
 
-function call(consumerDir, request) {
+function call(consumerDir, request, env = {}) {
   return new Promise(resolveAnswer => {
-    const child = spawn(process.execPath, [SERVICE_ENTRY], { cwd: consumerDir, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [SERVICE_ENTRY], { cwd: consumerDir, env: { ...process.env, ...env }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     const out = [];
     child.stdout.on('data', chunk => out.push(chunk));
     child.on('error', error => resolveAnswer({ ok: false, error: error.message }));
@@ -15,7 +15,7 @@ function call(consumerDir, request) {
 }
 
 /** Ties a queued source to the Scan results that cover exactly its material, optionally scanning a project folder first. */
-export function createSourceAssociation({ consumerDir, scanRuns, project }) {
+export function createSourceAssociation({ consumerDir, scanRuns, project, env = {} }) {
   const reply = (response, status, value) => response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(value));
   async function projectFolder(path) {
     if (!project || typeof path !== 'string' || path.startsWith('/') || /[\:\0]/.test(path) || path.split('/').includes('..')) return null;
@@ -46,7 +46,7 @@ export function createSourceAssociation({ consumerDir, scanRuns, project }) {
     }
     const runs = await scanRuns.runs();
     const answer = await call(consumerDir, { op: 'sourceAssociation', files: input?.files, outDirs: runs.map(run => run.directory),
-      reference: typeof input?.reference === 'string' ? input.reference.slice(0, 600) : undefined });
+      reference: typeof input?.reference === 'string' ? input.reference.slice(0, 600) : undefined }, env);
     reply(response, answer.ok ? 200 : 422, answer.ok ? { ...answer, ...(scanned ? { scanned } : {}) } : { status: 'failed', reason: 'The Scan association could not be checked.' });
     return true;
   }

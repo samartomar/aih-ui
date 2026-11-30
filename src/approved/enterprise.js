@@ -1,4 +1,5 @@
 import { hint, section } from './dom.js';
+import { maintenancePanel } from './installed-maintenance.js';
 import { projectPreparation } from './project-review.js';
 
 export function enterprisePreparation(host, api, items, clients) {
@@ -7,4 +8,5 @@ export function enterprisePreparation(host, api, items, clients) {
     return;
   }
   projectPreparation(host, api, items, clients, true);
+  host.append(maintenancePanel(api));
 }

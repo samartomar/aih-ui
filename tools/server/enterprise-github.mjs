@@ -2,6 +2,9 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readTeamProfile } from '../../src/approved/profile-model.js';
 import { createGithubRecovery, proposalId } from './enterprise-github-recovery.mjs';
+import { createPolicyExchange } from './policy-exchange.mjs';
+import { buildRecord, checkedReview, parseRecord, recordPathFor } from './policy-record.mjs';
+import { repositoryIs } from './project-repository.mjs';
 
 const PREFIX = '/api/enterprise/github/';
 const MAX_FILE = 1024 * 1024;
@@ -197,6 +200,11 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
   const sourceOf = (commitSha, path, blobSha) => ({
     repository: destination.repository, baseBranch: destination.baseBranch, commitSha, path, blobSha,
   });
+  const strings = (value, limit) => Array.isArray(value) && value.length > 0 && value.length <= limit &&
+    value.every(entry => typeof entry === 'string' && entry.length <= 600) && new Set(value).size === value.length;
+  const comparisonIs = ({ items, clients, repositories } = {}) => (items === undefined || items.length === 0 || strings(items, 16)) &&
+    (clients === undefined || strings(clients, 8)) && (repositories === undefined || Array.isArray(repositories) && repositories.length > 0 &&
+      repositories.length <= 8 && repositories.every(entry => entry === null || repositoryIs(entry)));
   async function inspectPolicy(input) {
     checked(policy, 'This Workbench host cannot open an organization policy.', 503);
     checked(exactKeys(input, ['content']) && typeof input.content === 'string' && Buffer.byteLength(input.content) <= MAX_FILE,
@@ -209,8 +217,11 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
   }
   async function reviewPolicy(input) {
     checked(typeof policy?.reviewPolicy === 'function', 'This Workbench host cannot review an organization draft.', 503);
-    checked(exactKeys(input, ['selection']), 'Supply only the organization policy selection.', 400);
-    return policy.reviewPolicy(input.selection);
+    const compare = input?.compare;
+    checked(exactKeys(input, compare === undefined ? ['selection'] : ['selection', 'compare']), 'Supply only the organization policy selection.', 400);
+    if (compare === undefined) return policy.reviewPolicy(input.selection);
+    checked(comparisonIs(compare), 'Choose up to 16 items, 8 CLI targets and 8 repositories to compare.', 400);
+    return policy.reviewPolicy(input.selection, compare);
   }
   async function readPolicy() {
     configured();
@@ -290,16 +301,19 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
 
   async function proposalOf(input) {
     if (input?.kind === 'policy') {
-      checked(exactKeys(input, ['kind', 'selection']), 'Supply only the organization policy selection.', 400);
+      const review = input.review === undefined ? undefined : checkedReview(input.review);
+      checked(exactKeys(input, review === undefined ? ['kind', 'selection'] : ['kind', 'selection', 'review']) && review !== null,
+        input.review === undefined ? 'Supply only the organization policy selection.'
+          : 'Name the accountable person and supply valid review notes for this policy.', 400);
       checked(policy, 'This Workbench host cannot build an organization policy.', 503);
-      let content, companions;
-      try { ({ content, companions } = await policy.buildPolicy(input.selection)); } catch (error) {
+      let content, companions, selection;
+      try { ({ content, companions, selection } = await policy.buildPolicy(input.selection)); } catch (error) {
         if (error?.enterpriseStatus === 422) throw error;
         checked(false, 'The policy could not be built from the supplied selection and installed package pins.', 422);
       }
       checked(content && (typeof content === 'string' || typeof content === 'object'), 'Workbench could not build a valid policy.', 422);
       return { kind: 'policy', content: typeof content === 'string' ? content : JSON.stringify(content, null, 2) + '\n', path: destination.policyPath,
-        companions: Array.isArray(companions) ? companions : [] };
+        review, selection, companions: Array.isArray(companions) ? companions : [] };
     }
     checked(input?.kind === 'profile' && exactKeys(input, ['kind', 'content']) && typeof input.content === 'string',
       'Supply a policy selection or portable Profile.', 400);
@@ -309,6 +323,53 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
     }
     checked(ID.test(profile.id), 'The portable Profile needs a stable ID.', 400);
     return { kind: 'profile', content: JSON.stringify(profile, null, 2) + '\n', path: destination.profilesDirectory + '/' + profile.id + '.json' };
+  }
+  const recordPath = () => recordPathFor(destination.policyPath);
+  async function recordContent(proposal, identity) {
+    const { review } = proposal;
+    checked(!review.policyRepository || review.policyRepository.toLowerCase() === destination.repository.toLowerCase(),
+      'The draft names a different policy repository than this host publishes to.', 422);
+    const facts = await policy.recordFacts(proposal.selection, review.notes);
+    return JSON.stringify(buildRecord({ policyText: proposal.content, policyPath: destination.policyPath, repository: destination.repository,
+      selection: proposal.selection, review, identity, ...facts }), null, 2) + '\n';
+  }
+  async function recordFor(proposal, identity, baseTree) {
+    checked(typeof policy.recordFacts === 'function', 'This Workbench host cannot record policy evidence.', 503);
+    const content = await recordContent(proposal, identity);
+    const bytes = Buffer.from(content);
+    checked(bytes.length <= MAX_FILE, 'The policy record must be smaller than 1 MB.', 400);
+    const path = recordPath(), previous = await entryAt(baseTree, path);
+    checked(!previous || plainFile(previous), 'The managed record path is occupied by a nonstandard file.');
+    return { path, content, bytes, digest: digestOf(bytes), blobSha: blobOf(bytes), previousSha: previous?.sha };
+  }
+  async function recordAt(commitSha, policyText) {
+    const entry = await entryAt((await gitCommit(commitSha)).tree.sha, recordPath());
+    if (!entry) return { status: 'missing' };
+    if (!plainFile(entry)) return { status: 'invalid' };
+    const bytes = await readBlob(entry.sha);
+    return { ...parseRecord(bytes, policyText), blobSha: entry.sha, sha256: digestOf(bytes), text: bytes.toString('utf8') };
+  }
+  // Each step starts at the first parent of the previous change, so history follows the reviewed branch.
+  async function policyHistory(limit = 5) {
+    const path = destination.policyPath, revisions = [];
+    let cursor = await ref(destination.baseBranch);
+    while (cursor && revisions.length < limit) {
+      const [change] = await repo('/commits?' + new URLSearchParams({ sha: cursor, path, per_page: '1' })) ?? [];
+      if (!SHA.test(change?.sha)) break;
+      const commit = await gitCommit(change.sha);
+      const entry = await entryAt(commit.tree.sha, path);
+      if (plainFile(entry)) {
+        const text = (await readBlob(entry.sha)).toString('utf8');
+        let parsed = null;
+        try { parsed = JSON.parse(text); } catch { /* An unreadable earlier revision has no comparable entries. */ }
+        const { status, record, sha256 } = await recordAt(change.sha, text);
+        revisions.push({ commit: change.sha, blobSha: entry.sha, sha256: digestOf(Buffer.from(text)), policy: parsed,
+          publisher: await publisherOf(change.sha, path), recordStatus: status, recordSha256: sha256 ?? null,
+          record: status === 'verified' ? record : null });
+      }
+      cursor = commit.parents?.[0]?.sha;
+    }
+    return revisions;
   }
   async function preview(input) {
     configured();
@@ -321,17 +382,22 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
     const previous = await entryAt(baseTree, proposal.path);
     checked(!previous || plainFile(previous), 'The managed proposal path is occupied by a nonstandard file.');
     const blobSha = blobOf(bytes);
-    checked(previous?.sha !== blobSha, 'The configured base branch already contains these exact bytes.');
+    const extra = proposal.review && await recordFor(proposal, account.identity, baseTree);
+    checked(previous?.sha !== blobSha || extra && extra.previousSha !== extra.blobSha, 'The configured base branch already contains these exact bytes.');
     for (const [id, record] of pending) if (record.expires < Date.now() && !inFlight.has(id)) pending.delete(id);
     checked(pending.size < MAX_PENDING, 'Too many GitHub confirmations are open. Let a preview expire before starting another.', 429);
     const confirmationId = randomUUID();
     const headBranch = 'aih-workbench/' + proposal.kind + '-' + confirmationId;
     const target = { repository: destination.repository, baseBranch: destination.baseBranch, baseSha, path: proposal.path };
     const result = { status: 'ready', confirmationId, identity: account.identity, target, digest: digestOf(bytes), content: proposal.content,
-      ...(proposal.kind === 'policy' ? { companions: proposal.companions } : {}) };
+      ...(proposal.kind === 'policy' ? { companions: proposal.companions,
+        policySource: { origin: 'configured-github', repository: target.repository, baseBranch: target.baseBranch, commitSha: baseSha,
+          path: proposal.path, blobSha: previous?.sha ?? null } } : {}),
+      ...(extra && { record: { path: extra.path, digest: extra.digest, content: extra.content } }) };
     const createdAt = Date.now();
     pending.set(confirmationId, { confirmationId, kind: proposal.kind, ...target, identity: result.identity,
-      digest: result.digest, baseTree, headBranch, blobSha, bytes, createdAt, expires: createdAt + CONFIRM_FOR });
+      digest: result.digest, baseTree, headBranch, blobSha, bytes, ...(extra && { recordBytes: extra.bytes,
+        record: { path: extra.path, blobSha: extra.blobSha, digest: extra.digest } }), createdAt, expires: createdAt + CONFIRM_FOR });
     return result;
   }
 
@@ -353,15 +419,17 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
     checked(repository.permissions?.push === true, 'The signed-in account needs repository write access to continue this proposal.', 403);
     checked(baseSha === record.baseSha, 'The base branch advanced. Preview against the new base before continuing.');
   }
-  function managedProposal({ repository, baseBranch, kind, path, headBranch, headSha, baseSha, digest }) {
-    return repository === destination.repository && baseBranch === destination.baseBranch && SHA.test(baseSha) &&
+  const recordIs = (record, blob) => record === undefined || record && record.path === recordPath() && DIGEST.test(record.digest) &&
+    (!blob || SHA.test(record.blobSha));
+  function managedProposal({ repository, baseBranch, kind, path, headBranch, headSha, baseSha, digest, record }) {
+    return (record === undefined || kind === 'policy' && recordIs(record)) && repository === destination.repository && baseBranch === destination.baseBranch && SHA.test(baseSha) &&
       SHA.test(headSha) && DIGEST.test(digest) && HEAD.test(headBranch) && headBranch.startsWith('aih-workbench/' + kind + '-') &&
       (kind === 'policy' && path === destination.policyPath ||
         kind === 'profile' && typeof path === 'string' && path.startsWith(destination.profilesDirectory + '/') &&
         path.endsWith('.json') && ID.test(path.slice(destination.profilesDirectory.length + 1, -5)));
   }
   function durableRecord(record) {
-    return record && managedProposal(record) && proposalId.test(record.confirmationId) &&
+    return record && managedProposal(record) && recordIs(record.record, true) && proposalId.test(record.confirmationId) &&
       record.headBranch === 'aih-workbench/' + record.kind + '-' + record.confirmationId && SHA.test(record.blobSha) &&
       Number.isSafeInteger(record.createdAt) && Number.isSafeInteger(record.identity?.id) && typeof record.identity.login === 'string' &&
       ['prepared', 'branch-unknown', 'branch-ready', 'branch-changed', 'branch-missing'].includes(record.branchState);
@@ -369,6 +437,7 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
   function receiptOf(record, number) {
     const { kind, repository, baseBranch, baseSha, path, digest, headBranch, headSha } = record;
     return { kind, repository, baseBranch, baseSha, path, digest, headBranch, headSha, number,
+      ...(record.record && { record: { path: record.record.path, digest: record.record.digest } }),
       url: 'https://github.com/' + repository + '/pull/' + number, status: 'pending' };
   }
   function recoveryOf(record) {
@@ -384,7 +453,7 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
       identity, createdAt, branchState, pullNumber } = record;
     try {
       await recovery.save({ confirmationId, kind, repository, baseBranch, baseSha, path, digest, headBranch, headSha, blobSha,
-        identity, createdAt, branchState, pullNumber });
+        identity, createdAt, branchState, pullNumber, ...(record.record && { record: record.record }) });
     } catch {
       checked(false, 'Workbench could not save the local recovery record for this GitHub proposal.', 503);
     }
@@ -404,6 +473,11 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
     const entry = await entryAt(commit.tree.sha, record.path);
     checked(plainFile(entry) && entry.sha === record.blobSha && digestOf(await readBlob(entry.sha)) === record.digest,
       'The exact saved proposal file could not be verified.');
+    checked(!record.record || await fileMatches(commit.tree.sha, record.record), 'The exact saved policy record could not be verified.');
+  }
+  async function fileMatches(treeSha, { path, digest }) {
+    const entry = await entryAt(treeSha, path);
+    return plainFile(entry) && digestOf(await readBlob(entry.sha)) === digest;
   }
   async function changeBranchState(record, state) {
     if (record.branchState === state) return;
@@ -416,8 +490,13 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
       await checkCurrentAccount(record);
       const blob = await repo('/git/blobs', 'POST', { encoding: 'base64', content: record.bytes.toString('base64') });
       checked(blob?.sha === record.blobSha, 'GitHub did not confirm the exact proposal blob.');
-      const tree = await repo('/git/trees', 'POST', { base_tree: record.baseTree,
-        tree: [{ path: record.path, mode: '100644', type: 'blob', sha: record.blobSha }] });
+      const files = [{ path: record.path, mode: '100644', type: 'blob', sha: record.blobSha }];
+      if (record.record) {
+        const extra = await repo('/git/blobs', 'POST', { encoding: 'base64', content: record.recordBytes.toString('base64') });
+        checked(extra?.sha === record.record.blobSha, 'GitHub did not confirm the exact policy record blob.');
+        files.push({ path: record.record.path, mode: '100644', type: 'blob', sha: record.record.blobSha });
+      }
+      const tree = await repo('/git/trees', 'POST', { base_tree: record.baseTree, tree: files });
       checked(SHA.test(tree?.sha), 'GitHub did not confirm the proposal tree.');
       const commit = await repo('/git/commits', 'POST', { message: title, tree: tree.sha, parents: [record.baseSha] });
       checked(SHA.test(commit?.sha) && commit.tree?.sha === tree.sha && commit.parents?.length === 1 &&
@@ -487,7 +566,8 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
       const receipt = await createProposal(record);
       record.pullNumber = receipt.number;
       await saveRecovery(record);
-      return { receipt };
+      return { receipt, ...(record.kind === 'policy' && { policySource: { origin: 'configured-github', repository: record.repository,
+        baseBranch: record.baseBranch, commitSha: record.baseSha, path: record.path } }) };
     } catch (error) {
       const identity = record?.durable && !error?.accountMismatch ? await signedInIdentity().catch(() => null) : null;
       if (identity && identity.id === record.identity.id) {
@@ -500,21 +580,24 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
   }
   async function statusOf(input) {
     configured();
-    const { kind, repository, baseBranch, baseSha, path, digest, headBranch, headSha, number } = input?.receipt ?? {};
+    const { kind, repository, baseBranch, baseSha, path, digest, headBranch, headSha, number, record } = input?.receipt ?? {};
     checked(managedProposal(input?.receipt ?? {}) && Number.isSafeInteger(number) && number > 0,
     'This receipt does not identify a proposal for the configured destination.', 400);
     const receipt = { kind, repository, baseBranch, baseSha, path, digest, headBranch, headSha, number,
+      ...(record && { record: { path: record.path, digest: record.digest } }),
       url: 'https://github.com/' + repository + '/pull/' + number, status: 'changed' };
     const [pull] = await Promise.all([repo('/pulls/' + number), repositoryMetadata()]);
     if (!exactPull(pull, receipt)) return { receipt };
     const commit = await gitCommit(headSha);
     const headEntry = await entryAt(commit.tree.sha, path);
     if (commit.parents?.length !== 1 || commit.parents[0]?.sha !== baseSha ||
-      !plainFile(headEntry) || digestOf(await readBlob(headEntry.sha)) !== digest) return { receipt };
+      !plainFile(headEntry) || digestOf(await readBlob(headEntry.sha)) !== digest ||
+      record && !await fileMatches(commit.tree.sha, record)) return { receipt };
     if (pull.state === 'closed' && pull.merged === true && SHA.test(pull.merge_commit_sha)) {
       const mergeCommitSha = pull.merge_commit_sha;
       const entry = await entryAt((await gitCommit(mergeCommitSha)).tree.sha, path);
-      if (!plainFile(entry) || entry.sha !== headEntry.sha) return { receipt };
+      if (!plainFile(entry) || entry.sha !== headEntry.sha ||
+        record && !await fileMatches((await gitCommit(mergeCommitSha)).tree.sha, record)) return { receipt };
       return { receipt: { ...receipt, status: 'merged', mergeCommitSha, source: sourceOf(mergeCommitSha, path, entry.sha) } };
     }
     if (pull.merged === false && pull.state === 'open') receipt.status = 'pending';
@@ -522,7 +605,10 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
     return { receipt };
   }
 
+  const exchange = createPolicyExchange({ checked, exactKeys, comparisonIs, configured, access, readPolicy, recordAt, policyHistory, publisherOf,
+    recordContent, proposalOf, handlers: () => policy, destination, problem });
   const routes = new Map([
+    ...exchange,
     ['config', ['GET', readConfig]], ['policy', ['GET', async () => {
       const { status, content, selection, source } = await readPolicy();
       return { status, content, selection, source, publisher: await publisherOf(source.commitSha, source.path) };
@@ -601,6 +687,6 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
     }
     return { files: read, folders: Object.fromEntries(folders), problems };
   }
-  return { handle, readPolicy, readProfiles, readConfig, setPolicyHandlers, hasDestination, destination: problem ? null : destination,
+  return { handle, readPolicy, readProfiles, readConfig, access, setPolicyHandlers, hasDestination, destination: problem ? null : destination,
     selfScan: { selectRevision, revisionFiles } };
 }
