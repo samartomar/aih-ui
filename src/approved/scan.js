@@ -4,7 +4,7 @@ import { renderEvidenceMap } from './evidence-map.js';
 import { findingDecisions } from './scan-decisions.js';
 import { action, download, facts, field, fileField, hint, input, node, section } from './dom.js';
 import { advisoryPanel } from './scan-advisories.js';
-import { producerFacts, toolOutcome, trustRootRows, verificationRows } from './scan-trust.js';
+import { producerFacts, signerName, toolOutcome, trustRootRows, verificationRows } from './scan-trust.js';
 
 function evidenceSummary(evidence) {
   const assessment = evidence?.assessment ?? evidence?.value?.assessment;
@@ -34,7 +34,7 @@ export function evidenceDetails(evidence, { mapSignal } = {}) {
     ['Signature', signature],
     ...verificationRows(evidence),
     ['Artifact authentication', authenticationLabel],
-    ['Publisher', publisher],
+    ['Publisher', signerName(publisher, verification?.trust?.root)],
     ['Verification details', evidence.verification?.reason],
     ['Signing times', verification?.signedAt?.join(', ')],
     ['Withdrawal checks', verification?.withdrawals?.map(row => [row.status, row.reason, row.throughRevision].filter(Boolean).join(' · ')).join(', ') || null],
@@ -135,7 +135,7 @@ function evidenceActions(evidence, item, revision, signal) {
     if (signal.aborted) return;
     status.textContent = result.matches ? 'Content matches this Scan assessment.' : 'Content differs from this Scan assessment.';
     match.replaceChildren(facts([
-      ['Scan key', result.scanKey], ['Signer', result.signer?.identity ?? 'None established'], ...trustRootRows(result.trustRoot),
+      ['Scan key', result.scanKey], ['Signer', signerName(result.signer?.identity, result.trustRoot) ?? 'None established'], ...trustRootRows(result.trustRoot),
       ...Object.entries(result.differences ?? {}).map(([kind, paths]) => [
         ({ missing: 'Missing files', extra: 'Extra files', changed: 'Changed bytes', modeChanged: 'Changed modes' }[kind] ?? kind), paths.join(', ') || 'None',
       ]),

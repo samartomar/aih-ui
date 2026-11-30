@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { verificationRows } from '../../src/approved/scan-trust.js';
+import { signerName, verificationRows } from '../../src/approved/scan-trust.js';
 import { installConsumer } from '../packages.mjs';
 import { readTrustRoot, verifyWithRoot } from '../service/trust-root.mjs';
 
@@ -104,6 +104,12 @@ test('the operator’s root is the only root, is named by its digest and never b
   assert.match(rows['Trust root'], /operator\. It replaces Scan’s default trust root/);
   assert.equal(rows['Trust root SHA-256'], sha256('shipped'));
   assert.match(rows['Configured signer trust'], /under the configured trust root$/);
+
+  assert.equal(rows['Signer identity'], 'i · s (under the configured trust root)');
+  assert.equal(Object.fromEntries(verificationRows(await host.read()))['Signer identity'], 'i · s');
+  assert.equal(signerName('aihq-scan-production', evidence.verification.trust.root), 'aihq-scan-production (under the configured trust root)');
+  assert.equal(signerName('aihq-scan-production', undefined), 'aihq-scan-production');
+  assert.equal(signerName(undefined, evidence.verification.trust.root), undefined);
 
   const association = { files: evidence.assessment.summary.files.map(({ path, mode, sha256: digest }) => ({ path, mode, sha256: digest })), outDirs: [], reference: scanKey };
   assert.equal((await host.read({}, { association })).reference.authenticated, true);
