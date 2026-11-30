@@ -203,6 +203,8 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
         } else result = await core.prepare(request, controls);
       }
       const prepared = preparedReview(result);
+      // A reviewed skip leaves part of the request undone: Core wants that approved explicitly.
+      if (prepared.status === 'ready' && resolutions?.some(entry => entry?.choice === 'skip')) prepared.status = 'partial';
       const entries = result.entries?.map(entry => ({ managementId: entry.managementId, disposition: entry.disposition, status: entry.status, reason: entry.reason,
         members: entry.members?.map(member => ({ path: member.path, kind: member.kind, action: member.action, reason: member.reason })) }));
       if (!['ready', 'partial'].includes(prepared.status) || !result.handle || typeof result.review?.reviewDigest !== 'string') {

@@ -141,7 +141,7 @@ export function authoredChanges(api, { review: canReview = true } = {}) {
     if (!result.id || !['ready', 'partial'].includes(result.status) || !result.review?.reviewDigest) { status.textContent = result.reason ?? result.code ?? result.status; return; }
     active = result;
     approval(result);
-    status.textContent = 'Core prepared the change for your review.';
+    status.textContent = result.status === 'partial' ? 'Core prepared a partial change. Review the skipped effects before deciding.' : 'Core prepared the change for your review.';
   }
 
   function conflicts(rows, operation) {
@@ -184,7 +184,7 @@ export function authoredChanges(api, { review: canReview = true } = {}) {
       reviewOutput.replaceChildren();
       status.textContent = 'Review cancelled. No changes were applied.';
     });
-    const consent = checkbox('I reviewed and approve these authored changes', false, value => { apply.disabled = !value; });
+    const consent = checkbox(result.status === 'partial' ? 'I reviewed and approve these authored changes, leaving out the skipped effects' : 'I reviewed and approve these authored changes', false, value => { apply.disabled = !value; });
     const controls = section(null, consent, apply, cancel);
     reviewOutput.append(controls);
   }
