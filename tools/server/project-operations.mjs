@@ -374,3 +374,8 @@ export async function renderedClients(modules, { clients, prepared, staging, ...
   }
   return { status: 'ready', clients: rows };
 }
+
+/** A native plugin command is the client's own program and can change files outside this project, so it is shown for review only. */
+export const runsClientProgram = review => Boolean(review?.steps?.some(step => step.op === 'plugin' || step.commands?.length));
+export const clientProgramReview = { status: 'review-only',
+  reason: 'Review only. These commands run the client itself and can change files outside this project. Run them yourself after reviewing them.' };

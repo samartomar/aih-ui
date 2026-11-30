@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkRenderedSteps, projectPlanReason, readOwnFolder, readProjectOptions, removalSelection, verifiedPlanFiles } from '../server/project-operations.mjs';
+import { checkRenderedSteps, projectPlanReason, readOwnFolder, readProjectOptions, removalSelection, runsClientProgram, verifiedPlanFiles } from '../server/project-operations.mjs';
 import { instructionsChange, instructionsFile, instructionsProblem } from '../server/project-instructions.mjs';
 import { currentClaim } from '../server/project-review.mjs';
 
@@ -94,4 +94,10 @@ test('a claim without a client belongs only to the instructions block or the swi
   entry.switchOff = { cli: 'codex' };
   assert.ok(await currentClaim(core, 'p', 'codex', 'note', 'user'));
   assert.ok(!await currentClaim(core, 'p', 'claude-code', 'note', 'user'));
+});
+
+test('native plugin commands are review only', () => {
+  assert.equal(runsClientProgram({ steps: [{ op: 'write' }] }), false);
+  assert.equal(runsClientProgram({ steps: [{ op: 'plugin', commands: [] }] }), true);
+  assert.equal(runsClientProgram({ steps: [{ op: 'remove', commands: [{}] }] }), true);
 });

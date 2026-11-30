@@ -8,7 +8,7 @@ import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
 import { authoredOperation, buildProjectRequest, catalogControls, clientInstructions, loadOperationModules, operationRefusal,
-  previewProjectOperation, removalSelection, renderedClients, reviewDetails } from './project-operations.mjs';
+  previewProjectOperation, removalSelection, clientProgramReview, runsClientProgram, renderedClients, reviewDetails } from './project-operations.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 
 const unavailable = reason => ({ status: 'unavailable', reason });
@@ -34,7 +34,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
   async function prepare({ items, client, binding, session, scope = 'project', operation = 'install', managementId,
     inputs, privateInputs, resolutions, options = {} }) {
     if (!safePath(project) || binding !== project) return unavailable('Confirm the project folder configured on the host.');
-    if (!['project', 'user'].includes(scope)) return unavailable('Choose a project or user scope.');
+    if (scope !== 'project') return unavailable('This host prepares project changes. A user-scope selection requires a separate Core review.');
     if (processing) return unavailable('A different project operation is in progress.');
     processing = true;
     review = undefined;
@@ -96,6 +96,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
         } else result = await core.prepare(request, controls);
       }
       const prepared = preparedReview(result);
+      if (runsClientProgram(result.review)) return { ...prepared, ...clientProgramReview, project: bound.project, scope, ...reviewDetails(built) };
       if (!['ready', 'partial'].includes(prepared.status) || !result.handle || typeof result.review?.reviewDigest !== 'string') {
         return { ...prepared, reason: prepared.reason ?? 'Core did not prepare an applicable change.' };
       }

@@ -2,6 +2,7 @@ import { action, checkbox, facts, field, fileField, hint, input, node } from './
 import { fileBytes, setupMessage, setupRequest } from './setup-host.js';
 import { operationPanel } from './operation-review.js';
 import { planResult } from './setup-plan.js';
+import { renderRoutes } from './tool-review.js';
 
 function documentDetails(summary, data) {
   const details = node('details');
@@ -47,6 +48,7 @@ export function recipeDocuments(api) {
       if (checked.plan) {
         const label = api.data.clients.find(client => client.id === select.value)?.name ?? select.value;
         recipeOutput.append(hint('Catalog preview for the contributor-declared recipe origin.'), planResult({ name: label }, checked.plan));
+        if (checked.plan.plan?.some(step => step.op === 'upstream-setup')) recipeOutput.append(renderRoutes(checked.plan.plan));
       }
       if (recipeSha === checked.sha256) return;
       recipeSha = checked.sha256;

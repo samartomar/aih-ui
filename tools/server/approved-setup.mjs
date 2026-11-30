@@ -1,7 +1,7 @@
 import { callServiceAsync } from './service-client.mjs';
 import { readFile } from 'node:fs/promises';
 
-export function createApprovedSetup(consumerDir, { project } = {}) {
+export function createApprovedSetup(consumerDir, { project, env } = {}) {
   return async (request, response, pathname) => {
     if (pathname !== '/api/approved-setup') return false;
     const reply = (status, value) => response.writeHead(status, {
@@ -43,7 +43,7 @@ export function createApprovedSetup(consumerDir, { project } = {}) {
       const origin = new URL(`../workbench/profiles/${input.example}.json`, import.meta.url);
       input = { action: 'profile-example', bundle: JSON.parse(await readFile(origin, 'utf8')) };
     }
-    const result = await callServiceAsync(consumerDir, { ...input, hostProject: project, op: 'approvedSetup' });
+    const result = await callServiceAsync(consumerDir, { ...input, hostProject: project, op: 'approvedSetup' }, { env: env?.() });
     reply(result.ok ? 200 : 503, result.ok ? result : { status: 'unavailable', reason: 'The installed package could not read this setup input.' });
     return true;
   };

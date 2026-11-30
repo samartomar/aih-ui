@@ -7,9 +7,10 @@ import { catalogInstallReason, verifiedCatalogFiles } from '../workbench/catalog
 import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { organizationFileChange, personalFileChange, validPersonalFile } from './enterprise-core-policy.mjs';
+import { projectRepository } from './project-repository.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
 import { authoredOperation, buildProjectRequest, catalogControls, clientInstructions, loadOperationModules, operationRefusal, planContents, previewProjectOperation, removalSelection,
-  renderedClients, reviewDetails } from './project-operations.mjs';
+  clientProgramReview, runsClientProgram, renderedClients, reviewDetails } from './project-operations.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 
 const unavailable = reason => ({status:'unavailable',reason});
@@ -18,7 +19,7 @@ const safePath = path => typeof path === 'string' && isAbsolute(path) &&
 const sourceIdentity = source => JSON.stringify([source.repository, source.baseBranch, source.path, source.commitSha, source.blobSha]);
 const stale = reason => ({status:'rejected', reason, diagnostics:[{code:'REVIEW_STALE', changed:'policy'}]});
 
-export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, project, readPolicy }) {
+export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, project, readPolicy, repository = projectRepository() }) {
   let modules, review, processing = false;
   const load = () => modules ??= Promise.all([
     loadPublic(consumer, '@aihq/core', '.'),
@@ -45,7 +46,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
   async function prepare({ items, files, organizationFiles, client, binding, source, session, scope = 'project',
     operation = 'install', managementId, inputs, privateInputs, resolutions, options = {} }) {
     if (status().status !== 'configured' || binding !== project) return unavailable('Confirm the project folder configured on this Enterprise host.');
-    if (!['project', 'user'].includes(scope)) return unavailable('Choose a project or user scope.');
+    if (scope !== 'project') return unavailable('This host prepares project changes. A user-scope selection requires a separate Core review.');
     if (processing) return unavailable('A different Enterprise project operation is in progress.');
     processing = true;
     let staging, ownInstructions;
@@ -72,7 +73,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       const controls = {
         logging:'off', organization:{provider:'local',path:policyPath}, ...(privateInputs && { privateInputs }),
       };
-      const common = { mode:'enterprise', scope, target:{project:bound.project, client:target} };
+      const common = { mode:'enterprise', scope, target:{project:bound.project, client:target, ...(repository && {repository})} };
       if (operation !== 'install') {
         ownInstructions = await clientInstructions(catalog, target.id);
         const claim = await currentClaim(core, bound.project, target.id, managementId, scope, ownInstructions);
@@ -130,6 +131,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         result = await core.prepareUpdate({ target: { project: bound.project }, scope: common.scope, updates:[{ managementIds:[managementId], request }] }, controls);
       } else if (!result) result = await core.prepare(request, controls);
       const prepared = preparedReview(result);
+      if (runsClientProgram(result.review)) return { ...prepared, ...clientProgramReview, project: bound.project, scope, ...reviewDetails(built) };
       if (!['ready', 'partial'].includes(prepared.status) || !result.handle || typeof result.review?.reviewDigest !== 'string') {
         const reason = result.code === 'AUTHORITY_DENIED'
           ? 'Core blocked this request under the current organization policy.'
@@ -139,7 +141,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       review = {session,id:randomUUID(),project:bound.project,directory,handle:result.handle,
         digest:result.review.reviewDigest,source:managed.source,request,controls,staging,scope,recheck:built?.recheck,partial:prepared.status === 'partial'};
       staging = undefined;
-      return {...prepared,id:review.id,project:bound.project,source:review.source,operation,scope,...reviewDetails(built)};
+      return {...prepared,id:review.id,project:bound.project,source:review.source,sourceOrigin:'configured-github',operation,scope,...reviewDetails(built)};
     } catch (error) {
       return operationRefusal(error);
     } finally {
@@ -242,7 +244,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       }
       const result = await core.apply(selected.handle, {approved:true,origin:'interactive',reviewDigest,
         ...(selected.partial && {allowPartial:true})}, selected.controls);
-      const outcome = { ...reviewOutcome(result), scope:selected.scope };
+      const outcome = {...reviewOutcome(result), source:managed.source, sourceOrigin:'configured-github', scope:selected.scope};
       if (result.completion !== 'complete' || !(selected.request?.plan || selected.request?.changes)) return outcome;
       const verification = await core.checkFiles(selected.request, selected.controls.catalog && {catalog:selected.controls.catalog}).catch(() => null);
       return {...outcome, fileState:verification?.fileState, diagnostics:verification?.diagnostics ?? outcome.diagnostics};
@@ -252,6 +254,18 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       await cleanup(selected.staging);
       processing = false;
     }
+  }
+
+  // Core's own inventory document, for previews that include installed context.
+  async function installed() {
+    if (status().status !== 'configured') return null;
+    try {
+      const [{api:core}, {api:contracts}] = await load();
+      const bound = await check(core, contracts);
+      if (bound.status !== 'ok') return null;
+      const result = await core.list({target:{project:bound.project},scope:'project'});
+      return result.status === 'ok' ? { project:bound.project, inventory:result } : null;
+    } catch { return null; }
   }
 
   async function impact() {
@@ -285,7 +299,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
           const files = [...new Map(requestParts.plan.plan.filter(step => step.from)
             .map(({from:{sourceId,sourcePath,sha256}}) => [JSON.stringify([sourceId,sourcePath]),{sourceId,sourcePath,sha256}])).values()];
           const request = {...requestParts, plan:{...requestParts.plan,data:record.data}, files,
-            schema:'urn:aihq:core:plan-request:0.1.0',mode:'enterprise',scope:'project',target:{project:bound.project,client:target}};
+            schema:'urn:aihq:core:plan-request:0.1.0',mode:'enterprise',scope:'project',target:{project:bound.project,client:target,...(repository && {repository})}};
           const result = await contracts.previewAdmission({organization,request,installed});
           if (result.status !== 'ok') { row.diagnostics = result.problems; continue; }
           row.status = result.value.admitted ? 'allowed' : 'denied';
@@ -298,5 +312,5 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
     }
   }
 
-  return { status, prepare, preview, apply, cancel, inventory, observeNative, close, impact };
+  return { status, prepare, preview, apply, cancel, inventory, observeNative, close, impact, installed };
 }
