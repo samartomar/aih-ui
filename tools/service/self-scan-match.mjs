@@ -1,4 +1,3 @@
-import { readSummary } from '@aihq/scan/read';
 import { scanRetained } from './scan-retained.mjs';
 
 const text = value => typeof value === 'string' && value.length < 4096;
@@ -39,6 +38,7 @@ export function matchSummaries(summaries, repo) {
 }
 
 export async function selfScanMatch({ outDir, files, repo }) {
+  const { readSummary } = await import('@aihq/scan/read');
   if (!Array.isArray(repo) || repo.length > 5000 || repo.some(file => !text(file?.path) || !/^[a-f0-9]{64}$/.test(file?.sha256 ?? '') || !['100644', '100755'].includes(file?.mode))) {
     return { status: 'invalid', reason: 'The revision files were not supplied.' };
   }

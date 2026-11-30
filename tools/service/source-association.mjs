@@ -26,7 +26,9 @@ export async function sourceAssociation({ files, outDirs, reference }) {
   if (key) {
     const { approvedEvidence } = await import('./approved-source.mjs');
     const evidence = await approvedEvidence({ itemId: 'reference', scanKey: key });
-    if (evidence.status !== 'read') referenced = { scanKey: key, found: false, reason: evidence.reason ?? 'No saved assessment for this key.' };
+    const retained = associations.find(row => row.scanKey === key);
+    if (retained) referenced = { ...retained, found: true };
+    else if (evidence.status !== 'read') referenced = { scanKey: key, found: false, reason: evidence.reason ?? 'No saved assessment for this key.' };
     else {
       const [row] = matchSummaries([evidence.assessment.summary], repo);
       const verification = evidence.verification;

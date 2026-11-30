@@ -1,7 +1,5 @@
 import { readdir } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import { checkContent } from '@aihq/catalog/producer';
-import { loadApprovedCatalog } from './approved-source.mjs';
 
 const KEY = /^git-sha(?:1:[a-f0-9]{40}|256:[a-f0-9]{64})$/;
 const FOLDER = /^(git-sha(?:1|256))-([a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -36,6 +34,7 @@ async function savedKeys() {
 
 /** Which of a framework's exact keys have no scan among the supplied keys. Catalog decides; this lists them by kind. */
 export async function scanCoverage({ framework, scannedKeys, retained, saved }) {
+  const [{ checkContent }, { loadApprovedCatalog }] = await Promise.all([import('@aihq/catalog/producer'), import('./approved-source.mjs')]);
   const supplied = [...(Array.isArray(scannedKeys) ? scannedKeys : []), ...(Array.isArray(retained) ? retained : []), ...(saved === true ? await savedKeys() : [])];
   if (supplied.length > 200_000) return { status: 'invalid', reason: 'Supply no more than 200,000 scan keys.' };
   const keys = [...new Set(supplied.filter(key => typeof key === 'string' && KEY.test(key)))];
