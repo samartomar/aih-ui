@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { organizationFileChange } from './enterprise-core-policy.mjs';
+import { organizationFileChange, personalFileChange } from './enterprise-core-policy.mjs';
 import { removalPermitted, sameName } from './organization-file-rules.mjs';
 import { projectInventory } from './project-review.mjs';
 
@@ -22,10 +22,9 @@ export const readLeaveOut = value => value === undefined ? [] : Array.isArray(va
 
 // One group for each list of CLIs. Every CLI that states a group is offered all of its files, so stating this CLI's groups
 // never drops a file that only another CLI's member sees.
-function groupId(name, policyFiles) {
-  const clients = [...new Set(policyFiles.filter(file => sameName(file.name, name)).flatMap(file => file.clients ?? []))].sort().join('.');
-  return ORGANIZATION_GROUP + '-' + (clients.length <= 100 ? clients : createHash('sha256').update(clients).digest('hex').slice(0, 24));
-}
+const clientsOf = (name, policyFiles) => [...new Set(policyFiles.filter(file => sameName(file.name, name)).flatMap(file => file.clients ?? []))].sort();
+// A CLI id may hold every character a group id may, so no separator is safe: the id is a digest of the list itself.
+export const groupIdOf = clients => ORGANIZATION_GROUP + '-' + createHash('sha256').update(JSON.stringify(clients)).digest('hex').slice(0, 24);
 
 /**
  * The sets this request states. `policyFiles` is every file row of the policy, `files` the rows of this client. A file is
@@ -35,7 +34,7 @@ export async function organizationSet(core, { contracts, document, project, poli
   for (const name of leaveOut) {
     const rows = policyFiles.filter(file => sameName(file.name, name));
     const permitted = files.some(file => file.name === name) && rows.every(file => file.allowRemoval === true) &&
-      await removalPermitted(contracts, document, name, organizationFileChange);
+      await removalPermitted(contracts, document, name, { changeFor: organizationFileChange, personal: personalFileChange });
     if (!permitted) throw refuse('The organization policy does not let members leave this file out.', { code: 'AUTHORITY_DENIED' });
   }
   const kept = files.filter(file => !leaveOut.includes(file.name));
@@ -43,7 +42,7 @@ export async function organizationSet(core, { contracts, document, project, poli
   const inventory = await projectInventory(core, project);
   if (inventory.status !== 'ready') throw refuse('Core could not read which organization files are installed.');
   const entries = new Map(inventory.entries.filter(entry => entry.managementId.startsWith(PREFIX)).map(entry => [entry.managementId, entry]));
-  const row = async name => ({ name, managementId: fileManagementId(name), group: groupId(name, policyFiles), installed: entries.has(fileManagementId(name)),
+  const row = async name => ({ name, managementId: fileManagementId(name), clients: clientsOf(name, policyFiles), group: groupIdOf(clientsOf(name, policyFiles)), installed: entries.has(fileManagementId(name)),
     onDisk: await lstat(join(project, FOLDER, name)).then(() => true, () => false) });
   const members = await Promise.all(kept.map(file => row(file.name))), leftOut = await Promise.all(leaveOut.map(row));
   const listed = new Set([...members, ...leftOut].map(entry => entry.managementId));
@@ -76,7 +75,7 @@ export const unstatedSet = set => ({ ...set, stated: false, note: EARLIER });
 /** What was stated to Core, for the review. A set that was not stated says why instead. */
 export function statedGroups({ stated, note, members, leftOut }) {
   if (!stated) return { groupNote: note };
-  return { groups: [...new Set([...members, ...leftOut].map(row => row.group))].map(id => ({ id,
+  return { groups: [...new Set([...members, ...leftOut].map(row => row.group))].map(id => ({ id, clients: [...members, ...leftOut].find(row => row.group === id).clients,
     members: members.filter(row => row.group === id), leftOut: leftOut.filter(row => row.group === id) })) };
 }
 
@@ -105,12 +104,15 @@ export function groupReviewProblem(review, { kept, leftOut }) {
   const steps = review?.steps ?? [];
   const keptIds = new Set(kept.map(file => fileManagementId(file.name)));
   const out = leftOut.filter(row => row.installed).map(row => row.managementId);
-  const removing = steps.filter(step => step.op === 'file.remove' || step.op === 'remove' || !keptIds.has(step.managementId));
+  const removing = steps.filter(step => step.effect === 'remove-file' || step.op === 'file.remove' || step.op === 'remove' || !keptIds.has(step.managementId));
   if (removing.some(step => !out.includes(step.managementId))) {
     return { kind: 'other', reason: out.length ? EARLIER_LEAVE_OUT : 'Core’s review removes a file you did not leave out. Nothing was prepared.' };
   }
   if (out.some(id => !removing.some(step => step.managementId === id))) {
-    return { kind: 'missing', reason: 'Core does not hold every file you left out as part of this set yet. Apply the whole set once, then leave a file out. A file that an earlier set still names stays.' };
+    // Core keeps every set a claim was ever stated in, and its inventory does not tell which. A set that is no longer stated
+    // holds its files for good, so only a file that was never in a set is helped by stating the whole set once.
+    return { kind: 'missing', reason: 'Core keeps a file you left out. If it was placed before these files were kept as a set, apply the whole set once and try again. ' +
+      'If it is still refused, an earlier set with another list of CLIs names it. Nothing you can do here leaves it out, and it stays.' };
   }
   return null;
 }

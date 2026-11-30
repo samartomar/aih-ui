@@ -234,10 +234,18 @@ for (const mode of ['personal', 'enterprise']) {
         for (const id of [undefined, 'x']) assert.equal((await api.apply({ id, reviewDigest: 'digest', session, confirmed: true })).status, 'unavailable');
       }
       // Anything Core would let be applied stays review only, whatever code it carries.
-      for (const answer of [{ status: 'ok', handle: {} }, { status: 'ok', handle: {}, code: 'AUTHORITY_DENIED' }, { status: 'ok', handle: {}, entries: [{ status: 'partial' }] }, { status: 'ready', handle: {} }, { status: 'partial', handle: {} }]) {
+      for (const answer of [{ status: 'ok', handle: {} }, { status: 'ok', handle: {}, entries: [{ status: 'partial' }] }, { status: 'ready', handle: {} }, { status: 'partial', handle: {} }]) {
         state.answer = answer;
         const result = await ask();
         assert.deepEqual([result.status, result.code, result.id], ['review-only', 'PROGRAM_REVIEW_ONLY', undefined], JSON.stringify(answer));
+      }
+      // A denial is never applicable, whatever else the answer carries: for a program, and for a file change the host could otherwise hold.
+      for (const request of [ask, () => api.prepare({ ...base, binding: folder })]) for (const answer of [{ status: 'ok' }, { status: 'ready' }, { status: 'partial' }, { status: 'ok', entries: [{ status: 'partial' }] }]) {
+        state.answer = { ...answer, handle: {}, code: 'AUTHORITY_DENIED', reason: 'Core denies this.' };
+        state.steps = request === ask ? [shown] : [file];
+        const result = await request();
+        assert.deepEqual([result.status, result.code, result.id], ['blocked', 'AUTHORITY_DENIED', undefined], JSON.stringify(answer));
+        assert.ok(result.reason.includes('Core denies this.'));
       }
       assert.ok(!state.calls.includes('apply'));
     }

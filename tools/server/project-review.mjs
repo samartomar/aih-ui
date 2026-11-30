@@ -3,9 +3,11 @@ export const reviewMatches = (review, { id, reviewDigest, session }) =>
 
 export function preparedReview(result) {
   const review = result.review;
-  const status = result.status === 'ok' && result.handle
+  const read = result.status === 'ok' && result.handle
     ? result.entries?.some(entry => entry.status === 'partial') ? 'partial' : 'ready'
     : result.status;
+  // A denial is never applicable, whatever else the answer carries.
+  const status = result.code === 'AUTHORITY_DENIED' && ['ready', 'partial'].includes(read) ? 'blocked' : read;
   // Core says which change it kept. The reason is the one a person needs to act on.
   const retained = !result.handle && result.entries?.some(entry => entry.disposition === 'retained');
   const reason = result.reason ?? (retained ? 'Core kept a change that another installed change still requires.' : undefined);

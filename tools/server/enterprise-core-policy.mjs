@@ -506,7 +506,7 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
         if (canUse(entry, target) && await acceptsFile(change, file, target)) clients.push(target.id);
       }
       if (clients.length) files.push({...file, allowUpdates:entry.lifecycle?.replace === true, clients,
-        ...(await removalPermitted(contracts, document, file.name, organizationFileChange) && {allowRemoval:true})});
+        ...(await removalPermitted(contracts, document, file.name, {changeFor:organizationFileChange, personal:personalFileChange}) && {allowRemoval:true})});
     }
     const clients = [...new Set([...itemClients.values()].flat().concat(personalClients, files.flatMap(file => file.clients)))];
     return { format:selectionFormat, organization:document.id, catalogPin, items:[...itemClients.keys()],

@@ -7,7 +7,8 @@ import { createEnterpriseExecution } from '../server/enterprise-core-execution.m
 import { checkedFiles, changedFiles } from '../../src/approved/source-files.js';
 import { effectiveOf } from '../server/policy-record.mjs';
 import { preparedReview } from '../server/project-review.mjs';
-import { fileManagementId, groupReviewProblem, ORGANIZATION_GROUP, readLeaveOut } from '../server/organization-files.mjs';
+import { removalPermitted } from '../server/organization-file-rules.mjs';
+import { fileManagementId, groupIdOf, groupReviewProblem, readLeaveOut } from '../server/organization-files.mjs';
 
 const session = '0'.repeat(36);
 const source = { repository: 'o/r', baseBranch: 'main', path: 'p', commitSha: 'a'.repeat(40), blobSha: 'b'.repeat(40) };
@@ -19,7 +20,7 @@ const write = managementId => ({ step: 'write', op: 'file.write', managementId, 
 const removed = managementId => ({ ...write(managementId), step: 'lifecycle/remove-0', op: 'file.remove', effect: 'remove-file' });
 
 const entryFor = ({ name, clients, allowRemoval, obligation = 'permitted' }) => ({ obligation, clients, change: { identity: 'sha256:' + name }, inputs: { name: { fixed: name } }, lifecycle: { replace: true, ...(allowRemoval === true && { remove: true }) } });
-const groupOf = clients => ORGANIZATION_GROUP + '-' + clients;
+const groupOf = clients => groupIdOf(clients.split('.'));
 
 // A stand-in Core that answers as a test says and records what it was asked.
 async function fixture(t, { files = [guide, checklist, other], installed = [] } = {}) {
@@ -41,7 +42,7 @@ async function fixture(t, { files = [guide, checklist, other], installed = [] } 
     '.': `import { writeFile } from 'node:fs/promises';
       const state = globalThis[${JSON.stringify(key)}];
       export const prepare = async request => { state.calls.push('prepare'); state.requests.push(request); return { status: 'ok', handle: { project: request.target.project },
-        review: { request: 'change', scope: 'project', steps: state.steps(request), conflicts: [], reviewDigest: 'digest' } }; };
+        review: { request: 'change', scope: 'project', steps: state.steps(request), conflicts: [], reviewDigest: 'digest' }, ...state.answer }; };
       export const prepareRemoval = async (request, controls) => { state.calls.push('prepareRemoval'); state.removalRequest = { request, controls }; return state.removal(request); };
       export const prepareUpdate = async () => { state.calls.push('prepareUpdate'); return { status: 'invalid' }; };
       export const apply = async handle => { state.calls.push('apply'); state.applied = handle; await writeFile(handle.project + '/applied.txt', 'x'); return { completion: 'complete', runId: 'run' }; };
@@ -49,7 +50,7 @@ async function fixture(t, { files = [guide, checklist, other], installed = [] } 
       export const list = async () => ({ status: state.list ?? 'ok', observation: 'complete', entries: state.installed.map(value => value.managementId ? value : ({ managementId: value, change: { identity: 'sha256:x' }, members: [{}] })) });
       export const resolveStateLocation = () => ({ status: 'ok', root: ${JSON.stringify(join(root, 'state'))} });`,
     './contracts': `export const stateLocation = { root: { base: 'userHome', segments: ['.state'] } };
-      export const deriveChangeIdentity = async ({ change }) => ({ status: 'ok', changeIdentity: 'sha256:' + change.operations[0].target.segments[1].literal });`,
+      export const deriveChangeIdentity = async ({ change }) => ({ status: 'ok', changeIdentity: 'sha256:' + (change.operations[0].target.segments[1].literal ?? 'personal') });`,
     './harness': `export const selectTool = id => ({ status: 'ok', tool: { id, surface: 'cli' } });`,
   });
   await publish('catalog', { './reader': 'export const readRecipe = () => {};' });
@@ -113,7 +114,7 @@ test('leaving a file out is reviewed as the removal of one managed member, after
   assert.equal(state.removalRequest.request.mode, 'enterprise');
   assert.equal(state.removalRequest.controls.organization.provider, 'local', 'the removal is asked for under the policy');
   assert.deepEqual(state.requests[0].groups, [{ id: groupOf('codex'), members: [guideId] }]);
-  assert.deepEqual(result.groups[0].leftOut, [{ name: 'checklist.md', managementId: checklistId, group: groupOf('codex'), installed: true, onDisk: false }]);
+  assert.deepEqual(result.groups[0].leftOut, [{ name: 'checklist.md', managementId: checklistId, clients: ['codex'], group: groupOf('codex'), installed: true, onDisk: false }]);
   assert.deepEqual(await readdir(project), []);
   assert.equal((await api.apply({ id: result.id, reviewDigest: 'other', session, confirmed: true })).status, 'unavailable');
   assert.equal((await api.apply({ id: result.id, reviewDigest: 'digest', session, confirmed: true })).status, 'applied');
@@ -165,7 +166,7 @@ test('a review that removes anything else, or leaves out nothing, is not held', 
   const { state, api, prepare } = await fixture(t, { installed: [guideId, checklistId] });
   for (const [leaveOut, steps, reason] of [
     [[], [write(guideId), removed(checklistId)], /did not leave out/], [['checklist.md'], [removed(guideId), removed(checklistId)], /no file of it can be left out/],
-    [[], [write(guideId), write(checklistId), write('someone-else')], /did not leave out/], [['checklist.md'], [write(guideId)], /Apply the whole set once/]]) {
+    [[], [write(guideId), write(checklistId), write('someone-else')], /did not leave out/], [['checklist.md'], [write(guideId)], /Nothing you can do here leaves it out/]]) {
     state.steps = () => steps;
     const result = await prepare(leaveOut);
     assert.match(result.reason ?? '', reason, JSON.stringify(result));
@@ -235,6 +236,45 @@ test('one rule about a name decides for every CLI, whichever CLI asks', async t 
   state.entries = undefined;
   state.steps = () => [write(guideId), removed(checklistId)];
   assert.equal((await prepare(['checklist.md'])).status, 'ready', 'every rule permits it');
+});
+
+test('an entry that names no file and could be about another letter case allows no leave-out, and the personal entry does', async t => {
+  const { state, prepare } = await fixture(t, { installed: [guideId, checklistId] });
+  const personal = { obligation: 'permitted', change: { identity: 'sha256:personal' }, inputs: { name: { allowDeclared: true }, text: { allowDeclared: true } } };
+  for (const entry of [{ inputs: undefined }, { inputs: { name: { allowDeclared: true } } }, { inputs: { name: { choices: [] } } }, { inputs: { name: { choices: [1] } } }, { obligation: 'prohibited' }]) {
+    state.entries = [...state.files.map(entryFor), personal, { obligation: 'required', change: { identity: 'sha256:CHECKLIST.md' }, ...entry }];
+    assert.equal((await prepare(['checklist.md'])).code, 'AUTHORITY_DENIED', JSON.stringify(entry));
+  }
+  assert.deepEqual(state.calls, []);
+  state.steps = () => [write(guideId), removed(checklistId)];
+  state.entries = [...state.files.map(entryFor), personal, { obligation: 'permitted', content: { item: 'a.skill.b', framework: 'a' } }];
+  assert.equal((await prepare(['checklist.md'])).status, 'ready', 'a policy as the Admin publishes it, with its personal entry');
+  assert.equal(await removalPermitted({ deriveChangeIdentity: async () => ({ status: 'invalid' }) }, { entries: state.entries }, 'checklist.md', { changeFor: () => ({}), personal: {} }), false);
+});
+
+test('a removal is recognized by its effect, and a denial that carries a handle holds nothing', async t => {
+  const { state, api, project, prepare } = await fixture(t, { installed: [guideId, checklistId] });
+  state.steps = () => [write(guideId), { ...write(checklistId), effect: 'remove-file' }];
+  const disguised = await prepare([]);
+  assert.match(disguised.reason, /removes a file you did not leave out/);
+  assert.equal(disguised.id, undefined);
+  state.steps = request => request.changes.map(change => write(change.managementId));
+  for (const answer of [{ status: 'ok' }, { status: 'ready' }, { status: 'partial' }, { status: 'ok', entries: [{ status: 'partial' }] }]) {
+    state.answer = { ...answer, code: 'AUTHORITY_DENIED', reason: 'Core denies this.' };
+    const result = await prepare([]);
+    assert.deepEqual([result.status, result.code, result.id], ['blocked', 'AUTHORITY_DENIED', undefined], JSON.stringify(answer));
+    assert.match(result.reason, /Core denies this/);
+    assert.equal((await api.apply({ id: result.id, reviewDigest: 'digest', session, confirmed: true, allowPartial: true })).status, 'unavailable');
+  }
+  assert.ok(!state.calls.includes('apply'));
+  assert.deepEqual(await readdir(project), []);
+});
+
+test('no two lists of CLIs share a group id, and every id is one Core accepts', () => {
+  assert.notEqual(groupIdOf(['a.b', 'c']), groupIdOf(['a', 'b.c']));
+  assert.notEqual(groupIdOf(['a-b']), groupIdOf(['a', 'b']));
+  assert.equal(new Set([[], [''], ['a'], ['a', 'a'], ['a,b'], ['a', 'b'], ['a","b']].map(groupIdOf)).size, 7);
+  assert.match(groupIdOf(Array.from({ length: 64 }, (_, at) => 'client-' + at)), /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
 });
 
 test('files for one CLI are a set of their own and another CLI cannot drop them', async t => {

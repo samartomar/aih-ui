@@ -58,6 +58,7 @@ export function reviewEffects(result) {
   for (const group of result.groups ?? []) {
     const left = group.leftOut;
     output.push(section('Named change group · ' + group.id, facts([
+      ['Files listed for', group.clients?.join(', ')],
       ['Members in this review', group.members.map(row => row.name + (row.installed ? ' · installed' : '')).join(', ') || 'None'],
       ['Left out', left.map(row => row.name + (row.installed ? ' · installed' : ' · not installed')).join(', ') || 'None'],
     ]), ...(left.length ? [list(left.map(row => {
