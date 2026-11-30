@@ -271,11 +271,11 @@ async function evidenceAction(selected, action) {
       return { status: 'refused', reason: 'Live lookups require a published assessment and explicit consent.' };
     }
     const internalScopes = (process.env.AIH_APPROVED_INTERNAL_NPM_SCOPES ?? '').split(',').map(scope => scope.trim()).filter(Boolean);
-    const { advisoryEndpoint } = await import('./scan-advisories.mjs');
+    const { advisoryEndpoint, defaultAdvisoryOrigin } = await import('./scan-advisories.mjs');
     const where = advisoryEndpoint();
     if (where.refused) return { status: 'refused', reason: where.refused };
     const answer = await scan.checkAdvisories(selected.summary.dependencies ?? [], { internalScopes, signal: AbortSignal.timeout(20_000), ...(where.endpoint ? { endpoint: where.endpoint } : {}) });
-    return { ...answer, sentTo: where.origin ?? new URL((await import('@aihq/scan/read')).osvEndpoint).origin };
+    return { ...answer, sentTo: where.origin ?? await defaultAdvisoryOrigin() };
   }
   if (action.kind !== 'match') return { status: 'invalid', reason: 'Choose an evidence action.' };
   let assessment = selected.summary;

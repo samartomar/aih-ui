@@ -34,12 +34,17 @@ export function advisoryEndpoint() {
   return { refused: 'The configured advisory service is not an https address (plain http is allowed only for a loopback host).' };
 }
 
+/** The address Scan's own check uses when none is configured: the package's export when it has one, else OSV's documented address. */
+export async function defaultAdvisoryOrigin() {
+  const { osvEndpoint } = await import('@aihq/scan/read');
+  return new URL(typeof osvEndpoint === 'string' ? osvEndpoint : 'https://api.osv.dev').origin;
+}
+
 /** Where a live check would send dependency names and versions, said before anyone confirms. */
 export async function scanAdvisoryEndpoint() {
-  const { osvEndpoint } = await import('@aihq/scan/read');
   const configured = advisoryEndpoint();
   if (configured.refused) return { status: 'refused', custom: true, reason: configured.refused };
-  return { status: 'ok', custom: Boolean(configured.endpoint), origin: configured.origin ?? new URL(osvEndpoint).origin };
+  return { status: 'ok', custom: Boolean(configured.endpoint), origin: configured.origin ?? await defaultAdvisoryOrigin() };
 }
 
 /**
@@ -67,5 +72,5 @@ export async function scanAdvisories({ outDir, key, includePrivate, confirmed })
   const internalScopes = (process.env.AIH_APPROVED_INTERNAL_NPM_SCOPES ?? '').split(',').map(scope => scope.trim()).filter(Boolean);
   const result = await checkAdvisories(dependencies, { internalScopes, signal: AbortSignal.timeout(20_000), ...(where.endpoint ? { endpoint: where.endpoint } : {}) });
   if (result.status !== 'ok') return { ...base, submitted: false, status: result.status, reason: result.reason ?? 'The advisory check did not run.', results: [] };
-  return { ...base, submitted: true, sentTo: where.origin ?? new URL((await import('@aihq/scan/read')).osvEndpoint).origin, checkedAt: result.checkedAt, results: result.results };
+  return { ...base, submitted: true, sentTo: where.origin ?? await defaultAdvisoryOrigin(), checkedAt: result.checkedAt, results: result.results };
 }
