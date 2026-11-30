@@ -9,7 +9,7 @@ const text = name => readFileSync(new URL(name.replaceAll('\\', '/'), root), 'ut
 const github = '/api/enterprise/github/';
 
 // Prefixes that server code matches or builds paths from; their members are enumerated below.
-const prefixes = new Set(['/api/', github, '/api/team-entry/', '/api/authoring-', '/api/batch-', '/api/readiness-']);
+const prefixes = new Set(['/api/', github, '/api/team-entry/', '/api/authoring-', '/api/batch-', '/api/approved-batch-', '/api/readiness-']);
 
 function literals() {
   return new Set(files.flatMap(name => [...text(name).matchAll(/\/api\/[A-Za-z0-9_/-]*/g)].map(([path]) => path)));
@@ -32,11 +32,16 @@ test('every route built from a prefix has a declared access', () => {
 
 test('every endpoint matched by a regular expression has a declared access', () => {
   const found = files.flatMap(name => [...text(name).matchAll(/\\\/api\\\/[^\n]*?\$\//g)].map(([pattern]) => pattern));
-  assert.equal(found.length, 1, 'Enumerate the paths of a new endpoint pattern here: ' + found.join(' '));
-  const [, kinds, suffixes] = /approved-\(([a-z|]+)\)\(\?:-\(([a-z|-]+)\)\)\?/.exec(found[0]);
+  assert.equal(found.length, 2, 'Enumerate the paths of a new endpoint pattern here: ' + found.join(' '));
+  const [, kinds, suffixes] = /approved-\(([a-z|]+)\)\(\?:-\(([a-z|-]+)\)\)\?/.exec(found.find(pattern => pattern.includes('approved-(')));
   const paths = kinds.split('|').flatMap(kind => ['', ...suffixes.split('|').map(suffix => '-' + suffix)].map(suffix => '/api/approved-' + kind + suffix));
   assert.equal(paths.length, 16);
-  assert.deepEqual(paths.filter(path => !endpointAccess.has(path)), []);
+  const batch = /approved-batch-\(([a-z|]+)\)/.exec(found.find(pattern => pattern.includes('approved-batch-')))[1].split('|').map(name => '/api/approved-batch-' + name);
+  assert.deepEqual([...batch].sort(), ['apply', 'cancel', 'prepare'].map(name => '/api/approved-batch-' + name));
+  // A batch is the same member operation over folders of one project: it is declared, and nothing else under its prefix is.
+  for (const path of batch) assert.equal(accessOf(path), 'member', path);
+  assert.equal(accessOf('/api/approved-batch-other'), 'admin');
+  assert.deepEqual([...paths, ...batch].filter(path => !endpointAccess.has(path)), []);
 });
 
 test('only the entry endpoints answer without a session', () => {

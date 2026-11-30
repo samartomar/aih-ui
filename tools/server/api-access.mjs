@@ -17,6 +17,8 @@ export const endpointAccess = new Map(Object.entries({
   // A member's own project, under the published policy that Core enforces at Prepare and Apply.
   ...Object.fromEntries(['', '-prepare', '-plan', '-render-check', '-apply', '-cancel', '-inventory', '-observe-native', '-impact'].map(name => ['/api/approved-enterprise' + name, 'member'])),
   ...Object.fromEntries(['', '-prepare', '-plan', '-render-check', '-apply', '-cancel', '-inventory', '-observe-native'].map(name => ['/api/approved-personal' + name, 'member'])),
+  // Several folders inside the member's own configured project, each with its own Core review, admission and Apply.
+  ...Object.fromEntries(['prepare', 'apply', 'cancel'].map(name => ['/api/approved-batch-' + name, 'member'])),
   '/api/approved-installed': 'member',
   '/api/machine-trust': 'member', // Reviews only on a managed host; its own rules refuse every Apply there.
   '/api/approved-setup': 'member',
