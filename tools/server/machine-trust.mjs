@@ -76,8 +76,13 @@ function summarizeRun(run) {
   };
 }
 
-export function createMachineTrust({ consumer }) {
+// `managed` says whether this host takes its authority from an organization destination. Core's public repair and export
+// preparation take no organization document, so a managed host cannot have Core decide admission: it shows the review and
+// refuses every Apply here, before Core runs.
+export function createMachineTrust({ consumer, managed = () => false }) {
   let modules, held, busy = false;
+  const managedHost = () => typeof managed === 'function' ? managed() === true : managed === true;
+  const managedRefusal = { code: 'MANAGED_HOST', reason: 'This host takes its authority from an organization policy. Machine trust changes are shown here as a review only; apply them from a host that is not managed.' };
   const load = () => modules ??= Promise.all([loadPublic(consumer, '@aihq/core', '.'), loadPublic(consumer, '@aihq/core', './harness'),
     loadPublic(consumer, '@aihq/core', './contracts')]).then(([core, harness, contracts]) => ({ core: core.api, harness: harness.api, contracts: contracts.api }));
 
@@ -106,6 +111,10 @@ export function createMachineTrust({ consumer }) {
   async function hold(kind, session, prepared, request, staged, extra = {}) {
     const result = { status: prepared.status, code: text(prepared.code, 80), reason: text(prepared.reason), problems: problems(prepared.problems) };
     if (prepared.review) result.review = summarizeReview(prepared.review);
+    if (managedHost()) {
+      if (staged.staging) await rm(staged.staging, { recursive: true, force: true }).catch(() => {});
+      return { ...result, applyRefused: managedRefusal };
+    }
     const preparedRemoval = kind === 'removal' && prepared.status === 'ok' && prepared.entries?.length === 1 && prepared.entries[0].disposition === 'prepared';
     if ((prepared.status === 'ready' || preparedRemoval) && prepared.handle && prepared.review?.reviewDigest) {
       const id = randomUUID();
@@ -199,6 +208,8 @@ export function createMachineTrust({ consumer }) {
   }
 
   async function apply(input, session, { core }) {
+    if (managedHost()) return { status: 'refused', ...managedRefusal, applyRefused: managedRefusal };
+    if (input.role === 'admin') return { status: 'refused', code: 'ADMIN_ROUTE', reason: 'Machine trust changes are not applied from the Enterprise Admin route.' };
     const current = held;
     if (!current || input.id !== current.id || current.session !== session) return { status: 'rejected', reason: 'This review is no longer current. Prepare it again.', diagnostics: [{ code: 'REVIEW_STALE' }] };
     if (input.reviewDigest !== current.digest) return { status: 'rejected', reason: 'The digest you reviewed does not match the held review.', diagnostics: [{ code: 'REVIEW_STALE' }] };

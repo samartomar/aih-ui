@@ -4,7 +4,7 @@ import { action, checkbox, facts, field, fileField, hint, node, section } from '
 const session = crypto.randomUUID();
 
 async function send(path, body, signal) {
-  const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-aih-client': session }, body: JSON.stringify(body), signal });
+  const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-aih-client': session }, body: JSON.stringify({ ...body, role: location.hash.slice(1).split('/')[1] }), signal });
   return response.json().catch(() => ({ status: 'failed', reason: 'The host returned no readable answer.' }));
 }
 const inspect = (body, signal) => send('/api/report-diagnostics', body, signal);
@@ -141,13 +141,13 @@ export function bindingInspection(api) {
   const choices = node('select');
   const chosen = new Map();
   const chips = node('ul', null, 'ix-buttons ix-chips');
-  // Inspection only reads this machine's facts for exact public Catalog records; nothing is selected, planned or installed,
-  // so an organization's selection limits do not narrow what can be inspected here.
-  const items = () => api.fullData.items;
+  // The picker offers the items this role's own view offers (an organization's selection narrows the Enterprise User's list).
+  const state = api.role === 'enterprise' ? ' · offered by the organization policy' : '';
+  const items = () => api.currentData().items;
   function fill() {
     const needle = filter.value.trim().toLowerCase();
     const rows = items().filter(item => !chosen.has(item.id) && (!needle || (item.title + ' ' + item.itemId).toLowerCase().includes(needle))).slice(0, 80);
-    choices.replaceChildren(...rows.map(item => new Option(item.title + ' · ' + item.itemId, item.id)));
+    choices.replaceChildren(...rows.map(item => new Option(item.title + ' · ' + item.itemId + state, item.id)));
     add.disabled = !rows.length || chosen.size >= 16;
   }
   function showChips() {
@@ -211,6 +211,12 @@ function effectLines(review) {
     step.cantPromise].filter(Boolean).join(' · ')), 'Core reviewed no change.');
 }
 
+function programSteps(review) {
+  const rows = review.steps.filter(step => step.op === 'process.run' || /persist|environment|registry/i.test(step.sentence ?? ''));
+  return group('Steps that run a program or persist environment settings', rows.map(step => [step.op === 'process.run' ? 'runs a program' : 'writes a persistent setting', step.sentence,
+    step.cantPromise].filter(Boolean).join(' · ')), 'No reviewed step runs a program or persists an environment setting.');
+}
+
 function runLines(run) {
   const block = node('div', null, 'ix-stack');
   block.append(facts([['Result', [run.status, run.completion, run.reason].filter(Boolean).join(' · ')], ['Digest applied', run.reviewDigest]]));
@@ -226,7 +232,8 @@ function reviewPanel(api, container, result, { label, onApplied, inspected }) {
   const problems = [...(result.problems ?? []), ...(result.review?.environment?.unavailable ?? [])];
   const summary = [['Core preparation', result.status], ['Reason', result.reason ?? result.code]];
   container.append(facts(summary));
-  if (result.review) container.append(reviewFacts(result.review), ...trustLines(result.review), effectLines(result.review));
+  if (result.review) container.append(reviewFacts(result.review), ...trustLines(result.review), effectLines(result.review), programSteps(result.review));
+  if (result.applyRefused) container.append(hint(result.applyRefused.reason));
   if (problems.length) container.append(group('Refusals and prerequisites', problems.map(row => [row.reason ?? row.code, row.path, row.message].filter(Boolean).join(' · ')), ''));
   if (result.review?.conflicts?.length) container.append(group('Conflicts', result.review.conflicts.map(row => [row.kind, row.path].filter(Boolean).join(' · ')), ''));
   if (result.review) container.append(disclosure('Core review details', node('pre', JSON.stringify(result.review, null, 2))));

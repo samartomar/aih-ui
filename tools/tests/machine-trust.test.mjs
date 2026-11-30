@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { createMachineTrust } from '../server/machine-trust.mjs';
 
@@ -74,4 +75,43 @@ test('a newer review replaces the held one and bad input never reaches Core', as
   assert.equal((await machine.run({ action: 'prepare-removal', managementId: 'not-published' }, session)).status, 'invalid');
   assert.equal((await machine.run({ action: 'prepare-repair' }, 'not-a-session')).status, 'invalid');
   assert.equal((await machine.run({ action: 'delete-everything' }, session)).status, 'invalid');
+});
+
+test('a managed host shows the review only and refuses every Apply before Core runs', async t => {
+  const consumer = await fixture();
+  t.after(() => rm(consumer, { recursive: true, force: true }));
+  let managed = true;
+  const machine = createMachineTrust({ consumer, managed: () => managed });
+  t.after(() => machine.close());
+  const core = await import(pathToFileURL(join(consumer, 'node_modules', '@aihq', 'core', 'dist', 'index.mjs')).href);
+  const applied = () => core.calls.filter(([name]) => name === 'apply').length;
+  const before = applied();
+  const prepared = await machine.run({ action: 'prepare-repair', repair: 'node-npm-ca', target: 'npm', route: 'file', certificate: publicCa }, session);
+  assert.equal(prepared.status, 'ready');
+  assert.ok(prepared.review.reviewDigest, 'the review is still shown');
+  assert.equal(prepared.id, undefined, 'no held review to apply');
+  assert.equal(prepared.applyRefused.code, 'MANAGED_HOST');
+  const refused = await machine.run({ action: 'apply', id: '00000000-0000-4000-8000-000000000009', reviewDigest: prepared.review.reviewDigest, confirmed: true }, session);
+  assert.equal(refused.status, 'refused');
+  assert.equal(refused.code, 'MANAGED_HOST');
+  assert.equal(applied(), before, 'Core never applied');
+  for (const input of [{ action: 'prepare-export', format: 'pem' }, { action: 'prepare-removal', managementId: 'node-npm-ca' }]) {
+    const answer = await machine.run(input, session);
+    assert.equal(answer.id, undefined);
+  }
+  managed = false;
+  const open = await machine.run({ action: 'prepare-repair', repair: 'node-npm-ca', target: 'npm', route: 'file', certificate: publicCa }, session);
+  assert.ok(open.id, 'the same host applies once it is not managed');
+});
+
+test('an Apply from the Enterprise Admin route is refused', async t => {
+  const consumer = await fixture();
+  t.after(() => rm(consumer, { recursive: true, force: true }));
+  const machine = createMachineTrust({ consumer });
+  t.after(() => machine.close());
+  const prepared = await machine.run({ action: 'prepare-repair', repair: 'node-npm-ca', target: 'npm', route: 'file', certificate: publicCa, role: 'admin' }, session);
+  const answer = await machine.run({ action: 'apply', id: prepared.id, reviewDigest: prepared.review.reviewDigest, confirmed: true, role: 'admin' }, session);
+  assert.equal(answer.code, 'ADMIN_ROUTE');
+  const individual = await machine.run({ action: 'apply', id: prepared.id, reviewDigest: prepared.review.reviewDigest, confirmed: true, role: 'individual' }, session);
+  assert.equal(individual.status, 'applied');
 });

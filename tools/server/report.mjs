@@ -15,9 +15,9 @@ const ROUTES = new Set([ROUTE, CAPTURE, CLAIMS, DIAGNOSTICS, MACHINE]);
 const MODES = new Set(['report', 'demo']);
 const OVERAGE = 64 * 1024;
 
-export function createReportAdapter(consumerDir, { project } = {}) {
+export function createReportAdapter(consumerDir, { project, managed } = {}) {
   let renderer = null;
-  const machine = createMachineTrust({ consumer: consumerDir });
+  const machine = createMachineTrust({ consumer: consumerDir, managed });
   const reply = (response, code, payload) => response.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
     .end(JSON.stringify(payload));
   const refuse = (response, code, reason, message) => reply(response, code, { status: 'error', diagnostics: [{ code: reason, message }] });
