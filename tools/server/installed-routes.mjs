@@ -54,6 +54,6 @@ export function createInstalledRoutes({ consumer, project, managed, catalog, sta
     refuse(response, 400, { status: 'invalid', reason: 'Choose an installed-state area.' });
     return true;
   }
-  return { handle };
+  return { handle, close: () => changes.close() };
 }
 

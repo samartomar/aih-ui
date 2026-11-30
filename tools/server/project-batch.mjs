@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { applyLimit, applyRefusal } from './apply-guard.mjs';
+import { replacedInputs } from './project-lock.mjs';
 import { requestScope } from './project-request.mjs';
 
 const unavailable = reason => ({ status: 'unavailable', reason });
@@ -9,7 +11,7 @@ const inside = path => path === '' || (path !== '..' && !path.startsWith('..' + 
 
 // Every target is a folder inside the project folder the host was started with. Each one keeps its own Core review.
 export function createProjectBatch({ project, managed, item, createApi }) {
-  let active, working = false;
+  let active, working = false, generation = 0;
 
   async function folder(path) {
     if (typeof path !== 'string' || !path.trim() || path.length > 1024 || path.includes('\0') || !isAbsolute(project ?? '')) return null;
@@ -52,6 +54,7 @@ export function createProjectBatch({ project, managed, item, createApi }) {
     if (folders.some(entry => !entry)) return unavailable('Choose existing folders inside the configured project folder.');
     const conflicts = overlaps(folders, scope, client);
     working = true;
+    const began = generation;
     try {
       await discard();
       if (conflicts.some(conflict => conflict.blocking)) return { status: 'blocked', conflicts, targets: folders.map(({ path, label }) => ({ path, label, status: 'not-prepared' })) };
@@ -60,9 +63,14 @@ export function createProjectBatch({ project, managed, item, createApi }) {
         const api = createApi(entry.path);
         const result = await api.prepare({ items: selection, files: [], organizationFiles: false, client, binding: entry.path,
           scope, inputs, privateInputs, source, session });
+        if (result.id && applyLimit(result.review, entry.path)) delete result.id;
         prepared.push({ ...entry, api, result });
         for (const conflict of result.review?.conflicts ?? []) conflicts.push({ code: 'existing-content', targets: [entry.label], blocking: false,
           reason: [conflict.target, conflict.key, conflict.reason].filter(Boolean).join(' · ') });
+      }
+      if (began !== generation) {
+        for (const { api } of prepared) await api.close?.();
+        return replacedInputs();
       }
       active = { id: randomUUID(), session, targets: prepared };
       return { status: prepared.some(entry => entry.result.id) ? 'ready' : 'blocked', id: active.id, mode: managed ? 'enterprise' : 'vibe', scope, client,
@@ -92,7 +100,7 @@ export function createProjectBatch({ project, managed, item, createApi }) {
         const approval = digests.get(path);
         if (!approval || !result.id) { outcomes.push({ path, label, status: 'not-approved', reason: result.id ? undefined : result.reason }); continue; }
         if (halted) { outcomes.push({ path, label, status: 'not-attempted', reason: 'An earlier target did not complete.' }); continue; }
-        const outcome = await api.apply({ id: result.id, reviewDigest: approval.reviewDigest, confirmed: true, allowPartial: approval.allowPartial,
+        const outcome = applyRefusal(result.review, path) ?? await api.apply({ id: result.id, reviewDigest: approval.reviewDigest, confirmed: true, allowPartial: approval.allowPartial,
           inputs, privateInputs, session });
         outcomes.push({ path, label, ...outcome });
         halted = outcome.status !== 'applied' && continuation === 'stop';
@@ -111,5 +119,11 @@ export function createProjectBatch({ project, managed, item, createApi }) {
     return { status: 'cancelled' };
   }
 
-  return { prepare, apply, cancel, close: discard };
+  // A host that changes its Catalog inputs drops what was reviewed on them, and what is still being prepared.
+  function close() {
+    generation++;
+    return discard();
+  }
+
+  return { prepare, apply, cancel, close };
 }

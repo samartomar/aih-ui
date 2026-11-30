@@ -1,22 +1,16 @@
-import { sourceFacts } from './policy-decisions.js';
-import { action, checkbox, downloadJson, facts, field, hint, node, section } from './dom.js';
-import { originRow, recipePreparation, reviewFacts } from './recipe-setup.js';
-
-import { planFindings, reviewEffects } from './operation-review.js';
+import { action, checkbox, facts, field, hint, node, section } from './dom.js';
+import { originRow, recipePreparation } from './recipe-setup.js';
 import { planPreview, simulatedExample } from './plan-preview.js';
+import { diagnostics, note, reviewedChange } from './reviewed-change.js';
 
 const list = rows => {
   const view = node('ul');
   for (const row of rows) view.append(node('li', row));
   return view;
 };
-const note = result => result.reason ?? result.code ?? result.status;
-const diagnostics = result => (result.diagnostics ?? []).map(entry => hint([entry.path, entry.message ?? entry.reason ?? entry.code].filter(Boolean).join(' · ')));
 
 export function projectPreparation(host, api, sharedItems, clients, enterprise = false) {
   const source = enterprise ? api.published.source : undefined;
-  const endpoint = enterprise ? '/api/approved-enterprise' : '/api/approved-personal';
-  const session = crypto.randomUUID();
   const selectedClient = node('select');
   for (const client of clients) selectedClient.append(new Option(client.name, client.id));
   const status = hint('');
@@ -26,7 +20,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   const installedOutput = node('div', null, 'ix-stack');
   const nativeOutput = node('div', null, 'ix-stack');
   const eligibility = hint('');
-  let project, confirmed = false, working = false, active, recipe, intentRevision = 0;
+  let project, confirmed = false, recipe;
   const eligible = api.published?.selection;
   const files = enterprise && eligible.allowPersonal ? api.draft.files : [];
   const scope = api.draft.scope ?? 'project';
@@ -37,23 +31,11 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   const items = () => api.itemsForClient?.(sharedItems, selectedClient.value) ?? sharedItems.filter(item =>
     !enterprise || eligible.itemClients?.[item.id]?.includes(selectedClient.value));
 
-  async function post(path, body, detached = false) {
-    const response = await fetch(endpoint + path, {
-      method: 'POST', ...(detached ? { keepalive: true } : path !== '-prepare' && { signal: api.signal }),
-      headers: { 'content-type': 'application/json', 'x-aih-client': session }, body: JSON.stringify(body),
-    });
-    return response.json();
-  }
-
-  function binding(result) {
-    return { id: result.id, reviewDigest: result.review.reviewDigest };
-  }
-
-  async function invalidate(detached = false) {
-    const previous = active;
-    active = undefined;
-    if (previous) return post('-cancel', binding(previous), detached).catch(() => undefined);
-  }
+  const change = reviewedChange(api, { output, status, update: () => update(), request,
+    labels: { ready: 'Core prepared the changes for your review.', apply: enterprise ? 'Apply reviewed Enterprise changes' : 'Apply reviewed project files',
+      cancel: 'Cancel review', approve: enterprise ? 'I reviewed and approve these project changes' : 'I reviewed this change and approve writing these project files',
+      applied: 'Core completed the reviewed operation.', matched: 'Core applied the change and matched the reviewed files.' } });
+  const { endpoint, post, prepare } = change;
 
   const confirmation = checkbox('Use this project folder', false, value => {
     confirmed = value;
@@ -72,6 +54,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   scopePicker.addEventListener('change', () => { installedOutput.replaceChildren(); });
 
   function update() {
+    const { working } = change;
     const ready = Boolean(project && confirmed && selectedClient.value && !working);
     const exact = items();
     const missing = sharedItems.length !== api.draft.items.length || exact.length !== requestedItems().size;
@@ -88,154 +71,24 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   }
 
   function reset() {
-    intentRevision++;
-    output.replaceChildren();
     installedOutput.replaceChildren();
     nativeOutput.replaceChildren();
-    status.textContent = '';
-    void invalidate();
-    update();
+    change.reset();
   }
   selectedClient.addEventListener('change', reset);
   api.setupInputEvents?.addEventListener('change', () => {
-    const reviewed = active;
+    const reviewed = change.reviewing;
     reset();
     if (reviewed) status.textContent = 'A setting changed, so this review is stale. Prepare the changes again.';
   }, { signal: api.signal });
-  api.signal.addEventListener('abort', () => { void invalidate(true); }, { once: true });
 
-  async function prepare(options) {
+  function request(options) {
     const chosen = options.items ?? [];
-    if (working) return;
     const client = selectedClient.value;
-    const preparedAt = intentRevision;
-    const values = options.operation === 'remove' ? {} : api.selectionInputs?.(chosen, client);
-    working = true;
-    update();
-    output.replaceChildren();
-    status.textContent = '';
-    try {
-      await invalidate();
-      const placement = options.organizationFiles || options.files?.length || options.operation === 'remove' ? {} : preview.options();
-      const result = await post('-prepare', { ...placement, acquire: acquisition.querySelector('input').checked, ...options, ...values, items: chosen.map(item => item.id),
-        files: options.files ?? [], client, binding: project, scope, source });
-      if (api.signal.aborted || preparedAt !== intentRevision) {
-        if (result.id && result.review?.reviewDigest) void post('-cancel', binding(result), true).catch(() => undefined);
-        return;
-      }
-      if (result.review) {
-        const review = result.review;
-        const details = node('details');
-        details.append(node('summary', 'Open the full Core review'), node('pre', JSON.stringify(review, null, 2)));
-        output.append(facts([['Project folder', result.project ?? project], ['CLI target', client], ['Scope', scope],
-          ['GitHub commit', result.source?.commitSha],
-          ...(enterprise ? sourceFacts('Policy source at Prepare', result.source) : []), ['Core review digest', review.reviewDigest],
-          ['Catalog data commit', review.plan?.data?.commit], ...reviewFacts(result)]));
-        if (review.steps?.length) output.append(node('h4', 'Core reviewed changes'),
-          list(review.steps.map(step => (step.sentence ?? [step.op, step.path].filter(Boolean).join(' ')) +
-            (step.effect === 'already-satisfied' ? ' · already satisfied, nothing to write' : ''))));
-        if (result.entries?.length) {
-          const effects = result.entries.flatMap(entry => (entry.members ?? []).map(member => [member.action, member.path].filter(Boolean).join(' · ')));
-          if (effects.length) output.append(list(effects));
-        }
-        output.append(...reviewEffects(result), details);
-      } else output.append(...reviewEffects(result));
-      if (result.plan) output.append(...planFindings(result.plan));
-      for (const entry of result.entries ?? []) for (const choice of entry.choices ?? []) {
-        output.append(action(choice === 'switch-off' ? 'Review switching off this item' : 'Review removing the whole plugin',
-          () => prepare({ ...options, removalChoice: choice })));
-      }
-      output.append(...diagnostics(result));
-      if (result.status === 'blocked' && result.review?.conflicts?.length) {
-        showConflicts(result.review.conflicts, options);
-      }
-      if (!result.id || !['ready', 'partial'].includes(result.status) || !result.review?.reviewDigest) {
-        status.textContent = note(result);
-        return;
-      }
-      active = result;
-      showApproval(result, () => options.operation === 'remove' || options.recipe ? {} : api.selectionInputs?.(chosen, client));
-      status.textContent = result.status === 'partial'
-        ? 'Core prepared a partial change. Review the skipped effects before deciding.' : 'Core prepared the changes for your review.';
-    } catch (error) {
-      if (!api.signal.aborted) status.textContent = error.message;
-    } finally { working = false; update(); }
-  }
-
-  function showConflicts(conflicts, options) {
-    const rows = conflicts.map(conflict => {
-      const choices = node('select');
-      choices.append(new Option('Choose a resolution', ''));
-      for (const choice of conflict.choices ?? []) {
-        choices.append(new Option({ replace: 'Replace and retain the original', adopt: 'Adopt these matching bytes', skip: 'Skip this effect' }[choice] ?? choice, choice));
-      }
-      const summary = [conflict.target, conflict.key, conflict.reason].filter(Boolean).join(' · ');
-      const existing = node('details');
-      existing.append(node('summary', 'Inspect the current value'), node('pre', typeof conflict.existing === 'string'
-        ? conflict.existing : JSON.stringify(conflict.existing ?? null, null, 2)));
-      output.append(section(summary, ...(conflict.choices?.length ? [field('Conflict resolution', choices)] : []), existing));
-      return { conflict, choices };
-    });
-    if (rows.some(row => row.conflict.choices?.length)) output.append(action('Prepare with these resolutions', () => {
-      const resolutions = rows.filter(row => row.choices.value).map(({ conflict, choices }) => ({
-        managementId: conflict.managementId, step: conflict.step, choice: choices.value, observedSha256: conflict.observedSha256,
-      }));
-      if (!resolutions.length) { status.textContent = 'Choose a resolution for a conflict.'; return; }
-      void prepare({ ...options, resolutions });
-    }));
-  }
-
-  function showApproval(result, currentValues) {
-    if (scope !== 'project') {
-      output.append(section(null, hint('User-scope changes can be reviewed here. This host applies project changes only.'), action('Cancel review', async () => {
-        if (active !== result || working) return;
-        await invalidate();
-        output.replaceChildren();
-        status.textContent = 'Review cancelled. No changes were applied.';
-      })));
-      return;
-    }
-    const apply = action(enterprise ? 'Apply reviewed Enterprise changes' : 'Apply reviewed project files', async () => {
-      if (active !== result || working) return;
-      active = undefined;
-      working = true;
-      update();
-      for (const control of controls.querySelectorAll('input, button')) control.disabled = true;
-      status.textContent = '';
-      try {
-        const outcome = await post('-apply', { ...binding(result), ...currentValues(), confirmed: true, ...(result.status === 'partial' && { allowPartial: true }) });
-        if (api.signal.aborted) return;
-        status.textContent = outcome.status === 'applied'
-          ? outcome.fileState === 'match' ? 'Core applied the change and matched the reviewed files.' : 'Core completed the reviewed operation.'
-          : note(outcome);
-        output.append(facts([['Core outcome', outcome.status], ['File check', outcome.fileState], ['Run receipt', outcome.runId],
-          ['Changed since review', outcome.changed],
-          ...(enterprise ? sourceFacts('Policy source at Apply', outcome.source) : [])]), ...diagnostics(outcome));
-        if (outcome.runId) {
-          output.append(action('Save Core run result', () => downloadJson('workbench-run-result.json', outcome)));
-        }
-        if (outcome.steps?.some(step => step.application)) output.append(node('h4', 'Step outcomes'),
-          list(outcome.steps.map(step => ['Step ' + step.step, step.application, step.verification?.status].filter(Boolean).join(' · '))));
-        if (outcome.members?.length) output.append(list(outcome.members.map(member =>
-          [member.path, member.outcome ?? member.application, member.check].filter(Boolean).join(' · '))));
-      } catch (error) {
-        if (!api.signal.aborted) status.textContent = error.message;
-      } finally { working = false; update(); }
-    }, true);
-    apply.disabled = true;
-    const cancel = action('Cancel review', async () => {
-      if (active !== result || working) return;
-      for (const control of controls.querySelectorAll('input, button')) control.disabled = true;
-      const outcome = await invalidate();
-      output.replaceChildren();
-      status.textContent = outcome?.status === 'cancelled' ? 'Review cancelled. No changes were applied.'
-        : 'Review closed. Core cancellation could not be confirmed.';
-    });
-    const approval = checkbox(result.status === 'partial' ? 'I approve the changes shown in this partial review'
-      : enterprise ? 'I reviewed and approve these project changes' : 'I reviewed this change and approve writing these project files',
-    false, value => { apply.disabled = !value; });
-    const controls = section(null, approval, apply, cancel);
-    output.append(controls);
+    const placement = options.organizationFiles || options.files?.length || options.operation === 'remove' ? {} : preview.options();
+    return { client, scope, values: () => options.operation === 'remove' || options.recipe ? {} : api.selectionInputs?.(chosen, client),
+      body: { ...placement, acquire: acquisition.querySelector('input').checked, ...options, items: chosen.map(item => item.id),
+        files: options.files ?? [], binding: project, source } };
   }
 
   async function readInstalled() {
@@ -277,9 +130,8 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   }
 
   async function readNative() {
-    if (working) return;
-    working = true;
-    update();
+    if (change.working) return;
+    change.hold(true);
     nativeOutput.replaceChildren();
     try {
       const result = await post('-observe-native', { client: selectedClient.value, binding: project, source });
@@ -301,7 +153,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
       status.textContent = 'Native client check finished.';
     } catch (error) {
       if (!api.signal.aborted) status.textContent = error.message;
-    } finally { working = false; update(); }
+    } finally { change.hold(false); }
   }
 
   confirmation.hidden = true;
@@ -309,7 +161,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   controls.append(catalog);
   if (eligible?.files.length) controls.append(organization);
   if (enterprise && eligible.allowPersonal) controls.append(personal);
-  recipe = recipePreparation(api, { prepare, ready: () => Boolean(project && confirmed && selectedClient.value && !working), changed: reset });
+  recipe = recipePreparation(api, { prepare, ready: () => Boolean(project && confirmed && selectedClient.value && !change.working), changed: reset });
   host.append(preview.node, section(enterprise ? 'Apply organization setup' : 'Prepare project files',
     projectInfo, field('CLI target', selectedClient), eligibility, confirmation, acquisition, controls, recipe.node, status, output),
   simulatedExample(),

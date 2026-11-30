@@ -1,5 +1,6 @@
 import { action, checkbox, downloadJson, facts, field, hint, input, node, section } from './dom.js';
-import { operationList, operationPanel, planFindings } from './operation-review.js';
+import { operationPanel } from './operation-panel.js';
+import { operationList, planFindings } from './operation-review.js';
 import { planResult } from './setup-plan.js';
 
 const fold = (title, ...children) => {
@@ -27,10 +28,11 @@ export function planPreview(api, selected, clients, shared = {}) {
   const status = hint('');
   status.setAttribute('role', 'status');
   const names = shared.names ??= {};
-  const folder = input('', () => output.replaceChildren());
+  let ownPanel;
+  const folder = input('', () => { output.replaceChildren(); ownPanel?.reset(); });
   const options = () => ({ ...(shared.copy && { copy: true }),
     ...(Object.values(names).some(Boolean) && { names: Object.fromEntries(Object.entries(names).filter(([, name]) => name)) }) });
-  const notify = () => { output.replaceChildren(); shared.changed?.(); };
+  const notify = () => { output.replaceChildren(); ownPanel?.reset(); shared.changed?.(); };
   async function request(suffix, body) {
     const response = await fetch(endpointFor(api.role) + suffix, { method: 'POST', signal: api.signal,
       headers: { 'content-type': 'application/json', 'x-aih-client': session }, body: JSON.stringify(body) });
@@ -103,11 +105,12 @@ export function planPreview(api, selected, clients, shared = {}) {
     previewAction, renderAction, ownFolder, folderAction, status, output];
   const panel = section('Plan preview', hint('Planning shows exact sources and targets. Nothing is written until you approve a Core review.'), ...children);
   if (api.role !== 'admin' && clients.length) {
-    panel.append(fold('Prepare your own folder', operationPanel(api, { label: 'Prepare this folder', clients,
+    ownPanel = operationPanel(api, { label: 'Prepare this folder', clients,
       build() {
         if (!folder.value.trim()) throw Error('Enter a folder inside the configured project first.');
         return { folder: { path: folder.value.trim() }, scope: api.draft.scope ?? 'project', ...options() };
-      } }).node));
+      } });
+    panel.append(fold('Prepare your own folder', ownPanel.node));
   }
   return { node: panel, options };
 }

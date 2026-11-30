@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { callService } from './service-client.mjs';
+import { managedHostReason, managedRefused } from './managed-host.mjs';
 import { homeEnvironment } from '../consumer/home-environment.mjs';
 import { replaceEnvelope, revisionOf } from '../consumer/envelope-file.mjs';
 
@@ -34,7 +35,7 @@ async function readBody(request) {
   } catch { return { malformed: true }; }
 }
 
-export function createBatchAdapter(consumerDir) {
+export function createBatchAdapter(consumerDir, { managed = () => false } = {}) {
   const fixturePath = process.env.AIH_BATCH_FIXTURE;
   let queue = Promise.resolve(), closed = false, listed, child = null, childKey = null;
   const pending = new Map();
@@ -164,6 +165,7 @@ export function createBatchAdapter(consumerDir) {
         || (request.method === 'POST' && request.headers.origin !== origin)) {
         fail(403, 'Same-origin batch request required.', 'FORBIDDEN'); return true;
       }
+      if (managed() && managedRefused(pathname, request.method)) { fail(403, managedHostReason, 'MANAGED_PROJECT'); return true; }
       try {
         let body;
         if (request.method === 'POST') {

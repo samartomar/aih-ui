@@ -2,6 +2,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { loadPublic } from '../workbench/local-packages.mjs';
+import { clientProbesAllowed, clientProbesOff } from '../service/client-probes.mjs';
 import { projectInventory } from './project-review.mjs';
 
 export async function projectNativeObservation({ consumer, core, harness, inventoryProject, client }) {
@@ -10,6 +11,7 @@ export async function projectNativeObservation({ consumer, core, harness, invent
     .map(({ id, state, platform, clientVersions }) => ({ id, state, platform, clientVersions }));
   if (client !== 'claude-code') return { status:'unavailable', client, host, definitions,
     reason:'Core does not publish a project loading observation for this CLI.' };
+  if (!clientProbesAllowed()) return { ...clientProbesOff, client, host, definitions };
   const { api } = await loadPublic(consumer, '@aihq/core', './harness/runtime');
   if (typeof api.observeClaudePlugins !== 'function') return { status:'unavailable', client, host, definitions,
     reason:'This Core build does not publish Claude Code plugin observation.' };

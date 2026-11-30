@@ -35,7 +35,7 @@ export function createReportAdapter(consumerDir, { project, managed } = {}) {
   }
 
   return {
-    close: () => machine.close(),
+    close() {},
     async handle(request, response, pathname) {
       if (!ROUTES.has(pathname)) return false;
       if (request.method !== 'POST') { refuse(response, 405, 'METHOD_NOT_ALLOWED', `${pathname} accepts POST only.`); return true; }

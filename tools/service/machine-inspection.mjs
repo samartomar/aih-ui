@@ -7,6 +7,7 @@ import * as harness from '@aihq/core/harness';
 import * as runtime from '@aihq/core/harness/runtime';
 import * as contracts from '@aihq/catalog/contracts';
 import * as reader from '@aihq/catalog/reader';
+import { clientProbesAllowed, clientProbesOff } from './client-probes.mjs';
 import { loadApprovedCatalog } from './approved-source.mjs';
 
 const text = (value, limit = 500) => typeof value === 'string' ? value.slice(0, limit) : undefined;
@@ -37,6 +38,7 @@ function suppliedProfile(value) {
 /** Compare the installed CLI versions with Catalog tool profiles (published, or one the person supplies). */
 export async function inspectAgainstProfile({ tools, profile }) {
   if (typeof core.inspect !== 'function') return { status: 'unavailable', reason: 'Core does not publish machine inspection.' };
+  if (!clientProbesAllowed()) return clientProbesOff;
   const known = registryIds();
   const requested = [...new Set(Array.isArray(tools) ? tools : [])].slice(0, 12);
   if (!requested.length || requested.some(id => !known.has(id))) return { status: 'invalid', reason: 'Choose tools Core publishes.' };

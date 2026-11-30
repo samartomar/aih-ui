@@ -1,6 +1,6 @@
-import { action, checkbox, downloadJson, facts, field, hint, input, link, node, section } from './dom.js';
+import { action, checkbox, downloadJson, facts, field, hint, link, node, section } from './dom.js';
 import { recipeDocuments } from './tool-documents.js';
-import { instructionsEditor } from './instructions-editor.js';
+import { supportingInstructions } from './instructions-editor.js';
 import { planResult } from './setup-plan.js';
 import { renderSharedAndSpecific, renderToolReview } from './tool-review.js';
 
@@ -86,10 +86,8 @@ export function renderToolSetup(host, api) {
   const { draft, data, change } = api;
   const guide = checkbox('Include AIH Guides', draft.guides !== 'excluded',
     checked => change('guides', checked ? 'included' : 'excluded'));
-  const instructions = input(draft.instructions, value => change('instructions', value), true);
   const guides = section('Guides and supporting instructions', guide,
-    field('Supporting instructions', instructions),
-    instructionsEditor(api, instructions, data.clients.filter(client => draft.clients.includes(client.id))),
+    ...supportingInstructions(api, data.clients.filter(client => draft.clients.includes(client.id))),
     checkbox('Allow suggested updates to these instructions', draft.instructionUpdates === 'allowed',
       checked => change('instructionUpdates', checked ? 'allowed' : 'review')));
   host.append(guides);

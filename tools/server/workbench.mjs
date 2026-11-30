@@ -21,7 +21,7 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
   const project = process.env.AIH_CONSUMER_PROJECT;
   // The readiness journal is the friction input for what the person ran here. The readiness adapter is created first because the authoring host's journal provider closes over it
   // and reads it afresh on each improvements check; its child is forked lazily, on the first readiness request.
-  const readiness = createReadinessAdapter(consumerDir);
+  const readiness = createReadinessAdapter(consumerDir, { managed: () => enterpriseGithub?.hasDestination === true });
   const enterpriseGithub = createEnterpriseGithub({
     recoveryDirectory: join(dirname(settingsPath ?? SETTINGS_PATH), 'enterprise-github-recovery'),
     ...enterpriseGithubOptions,
@@ -32,7 +32,7 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
     await createAuthoringAdapter(consumerDir, { coreState, frameworkFixtureInventories, frictionEvidence: await journalFrictionEvidence(consumerDir, () => readiness.records()) }) });
   const teamEntry = createTeamEntry({ enterpriseGithub, directory: (settingsPath ?? SETTINGS_PATH).replace(/\.json$/, '') + '-team-entry',
     sharedInvitations: join(dirname(settingsPath ?? SETTINGS_PATH), 'team-invitations') });
-  const batch = createBatchAdapter(consumerDir);
+  const batch = createBatchAdapter(consumerDir, { managed: () => enterpriseGithub?.hasDestination === true });
   const report = createReportAdapter(consumerDir, { project, managed: () => enterpriseGithub?.hasDestination === true });
   const profiles = createPortableProfiles();
   const approvedSetup = createApprovedSetup(consumerDir, { project, env: () => catalogSets.env() });

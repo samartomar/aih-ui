@@ -10,6 +10,7 @@ import { authoredOperation, readProjectOptions } from './project-operations.mjs'
 import { createProjectBatch } from './project-batch.mjs';
 import { callServiceAsync as callService } from './service-client.mjs';
 import { createToolHostCheck } from './tool-host-check.mjs';
+import { managedRefused } from './managed-host.mjs';
 import { createInstalledRoutes } from './installed-routes.mjs';
 
 export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT, inputs, stateDirectory } = {}) {
@@ -60,6 +61,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
     recordFacts, installed: () => enterprise.installed() });
   activate();
   const installedRoutes = createInstalledRoutes({ consumer: consumerDir, project, managed: managedProject, catalog: catalogPlanner, stateDirectory });
+  const invalidate = () => { personal.close(); installedRoutes.close(); void enterprise.close(); void batch.close(); };
   const catalog = { ...published, items: published.items.map(({ scanKey, ...item }) => item) };
   const reply = (response, status, value) => response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
@@ -70,8 +72,9 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   return {
     catalog: () => catalog,
     identities: { published },
-    activate,
-    close() { void enterprise.close(); void batch.close(); },
+    // Nothing reviewed on one set of Catalog inputs, or still being prepared on it, survives a change of set.
+    activate() { invalidate(); activate(); },
+    close: invalidate,
     async handle(request, response, pathname) {
       if (await installedRoutes.handle(request, response, pathname)) return true;
       if (await scanRuns.handle(request, response, pathname) || await selfScan.handle(request, response, pathname) || await association.handle(request, response, pathname)) return true;
@@ -103,7 +106,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
       }
       // Configuring a managed destination fixes the project's authority at startup,
       // including when the destination or its policy cannot be read.
-      if (personalPath && managedProject && ['prepare', 'plan', 'render-check', 'apply', 'cancel'].includes(projectRoute[2])) {
+      if (managedProject && managedRefused(pathname, request.method)) {
         reply(response, 403, personalStatus);
         return true;
       }

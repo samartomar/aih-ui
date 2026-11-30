@@ -1,4 +1,4 @@
-import { action, facts, hint, node, section } from './dom.js';
+import { action, facts, hint, link, node, section } from './dom.js';
 
 const endpoint = '/api/approved-installed';
 const list = rows => {
@@ -46,19 +46,32 @@ export function maintenancePanel(api) {
 
   async function choose(body, message) {
     try {
-      const result = await post({ action: 'decide', ...body });
+      const { reviewable, path, ...decision } = body;
+      const result = await post({ action: 'decide', ...decision });
       if (api.signal.aborted) return;
       status.textContent = result.status === 'recorded' ? message : (result.reason ?? result.status);
-      if (result.status === 'recorded' && body.decision === 'accepted' && body.kind === 'update') {
-        document.dispatchEvent(new CustomEvent('aih-installed-accept', { detail: { managementId: body.managementId, path: body.path } }));
-      }
+      if (result.status === 'recorded' && body.decision === 'accepted' && body.reviewable) openReview(body);
       await refresh();
     } catch (error) { if (!api.signal.aborted) status.textContent = error.message; }
   }
 
+  function openReview({ managementId, path }) {
+    document.dispatchEvent(new CustomEvent('aih-installed-accept', { detail: { managementId, path } }));
+  }
+
+  // Where an accepted update is reviewed: an authored change beside this panel, a Catalog item on Preview and verify.
+  function nextStep(entry) {
+    if (entry.update.kind === 'authored') {
+      return api.role === 'individual' ? action('Review the accepted update', () => openReview({ managementId: entry.managementId, path: entry.update.path }))
+        : hint('This host takes its project changes from an organization policy, so an authored change is not updated here.');
+    }
+    return link('Review this update on Preview and verify', api.route('preview'));
+  }
+
   function decisionButtons(body) {
     const row = node('div', null, 'ix-buttons');
-    row.append(action('Accept', () => choose({ ...body, decision: 'accepted' }, 'Accepted. Review it before anything is applied.')),
+    row.append(action('Accept', () => choose({ ...body, decision: 'accepted' }, body.kind === 'suggestion' ? 'Accepted. The choice is kept; nothing was changed.'
+      : body.reviewable ? 'Accepted. Review it before anything is applied.' : 'Accepted. The choice is kept. Nothing changes until you review the update where this panel points.')),
       action('Defer', () => choose({ ...body, decision: 'deferred' }, 'Deferred. The choice is kept with its version.')),
       action('Dismiss', () => choose({ ...body, decision: 'dismissed' }, 'Dismissed. The choice is kept with its version.')));
     return row;
@@ -79,10 +92,9 @@ export function maintenancePanel(api) {
           ['Installed version', entry.update.installedVersion], ['Offered version', entry.update.offeredVersion],
           ['Source status', entry.update.reason ?? (entry.update.state === 'current' ? 'The source offers the installed version.' : null)],
           ['Your choice', entry.decision ? `${entry.decision.decision} on ${entry.decision.recordedAt} for ${short(entry.decision.installedVersion)} → ${short(entry.decision.offeredVersion)}` : null]]));
-      if (entry.update.state === 'available' && !entry.decision) details.append(decisionButtons({ kind: 'update', managementId: entry.managementId, path: entry.update.path }));
-      if (entry.update.state === 'available' && entry.decision?.decision === 'accepted' && entry.update.kind === 'authored') {
-        details.append(action('Review the accepted update', () => document.dispatchEvent(new CustomEvent('aih-installed-accept', { detail: { managementId: entry.managementId, path: entry.update.path } }))));
-      }
+      if (entry.update.state === 'available' && !entry.decision) details.append(decisionButtons({ kind: 'update', managementId: entry.managementId, path: entry.update.path,
+        reviewable: entry.update.kind === 'authored' && api.role === 'individual' }));
+      if (entry.update.state === 'available' && entry.decision?.decision === 'accepted') details.append(nextStep(entry));
       output.append(details);
     }
     if (result.suggestions.length) output.append(node('h4', 'Suggestions'));

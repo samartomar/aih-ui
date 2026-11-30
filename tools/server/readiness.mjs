@@ -3,6 +3,7 @@
 // AIH_READINESS_PATH and AIH_READINESS_REPAIRS are host/test inputs, never HTTP inputs.
 import { fork } from 'node:child_process';
 import { join } from 'node:path';
+import { managedHostReason, managedRefused } from './managed-host.mjs';
 import { homeEnvironment } from '../consumer/home-environment.mjs';
 
 const MAX_BODY = 64 * 1024;
@@ -12,7 +13,7 @@ const ROUTES = { '/api/readiness-report': ['GET', 'report'], '/api/readiness-che
 // lost and rejected are decisions the page renders from the body status, not transport failures.
 const HTTP_STATUS = { ok: 200, lost: 200, rejected: 200 };
 
-export function createReadinessAdapter(consumerDir) {
+export function createReadinessAdapter(consumerDir, { managed = () => false } = {}) {
   let child = null;
   const pending = new Map();
   let counter = 0;
@@ -87,6 +88,7 @@ export function createReadinessAdapter(consumerDir) {
         || (request.headers.origin && request.headers.origin !== origin) || (method === 'POST' && request.headers.origin !== origin)) {
         refuse(response, 403, 'Same-origin readiness request required.', 'FORBIDDEN'); return true;
       }
+      if (managed() && managedRefused(pathname, request.method)) { refuse(response, 403, managedHostReason, 'MANAGED_PROJECT'); return true; }
       let body;
       if (method === 'POST') {
         if (!/^application\/json\s*(;|$)/i.test(request.headers['content-type'] ?? '')) { refuse(response, 415, 'Content-Type must be application/json.', 'UNSUPPORTED_MEDIA_TYPE'); return true; }

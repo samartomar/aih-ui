@@ -56,9 +56,11 @@ export function routeCards(result, api) {
     ['Replaces built-ins', result.overrides.map(entry => entry.item + ' replaces ' + entry.replaces).join(' · ') || 'None']]), grid];
 }
 
+const documentLabels = { plugin: 'Recipe plugin.json', recipe: 'Recipe recipe.json', repository: 'Recipe repository', commit: 'Recipe commit' };
+
 // Opens one recipe's two documents, its declared source and its choices. Nothing is stored in the browser.
-export function recipeInputs(api, changed) {
-  const box = node('div', null, 'ix-stack');
+// `automatic` reads the documents as soon as both are chosen; otherwise the page asks with `read`.
+export function recipeInputs(api, changed, { labels = documentLabels, automatic = true } = {}) {
   const status = hint('');
   status.setAttribute('role', 'status');
   const choicesBox = node('div', null, 'ix-stack');
@@ -67,83 +69,101 @@ export function recipeInputs(api, changed) {
   const commit = input('', () => changed());
   commit.maxLength = 40;
   let plugin, recipe, choices = {}, document, attempt = 0;
-  async function read() {
+  const source = () => ({ repository: repository.value.trim(), commit: commit.value.trim() });
+  // Null when a newer document or page state replaced this read.
+  async function read(extra = {}) {
     const began = ++attempt;
+    const checked = await setupRequest('inspect-recipe', { recipe, plugin, ...extra }, api.signal)
+      .catch(() => ({ status: 'unavailable', reason: 'Catalog could not read the recipe.' }));
+    if (began !== attempt || api.signal.aborted) return null;
+    if (checked.status === 'ok' && document?.sha256 !== checked.sha256) {
+      choices = {};
+      choicesBox.replaceChildren(...(checked.recipe.options ?? []).map(choiceList));
+    }
+    if (checked.status === 'ok') document = checked;
+    return checked;
+  }
+  function choiceList(option) {
+    const group = node('fieldset');
+    group.append(node('legend', option.id + ' · ' + option.pick));
+    const chosen = new Set(option.items.filter(member => member.preTicked).map(member => member.item));
+    const controls = new Map();
+    for (const { item } of option.items) {
+      const label = checkbox(item, chosen.has(item), on => {
+        if (on && option.pick === 'one') {
+          for (const control of controls.values()) control.checked = false;
+          chosen.clear();
+          controls.get(item).checked = true;
+        }
+        if (on) chosen.add(item);
+        else chosen.delete(item);
+        choices = { ...choices, [option.id]: [...chosen] };
+        changed();
+      });
+      controls.set(item, label.querySelector('input'));
+      group.append(label);
+    }
+    return group;
+  }
+  async function replaced() {
+    attempt++;
     document = undefined;
     choices = {};
     choicesBox.replaceChildren();
-    changed();
-    if (!plugin || !recipe) return;
-    const checked = await setupRequest('inspect-recipe', { plugin, recipe }, api.signal).catch(() => ({ status: 'unavailable', reason: 'Catalog could not read the recipe.' }));
-    if (began !== attempt || api.signal.aborted) return;
-    if (checked.status !== 'ok') {
-      status.textContent = setupMessage(checked);
-      return;
-    }
-    document = checked;
-    status.textContent = [checked.recipe.id, checked.recipe.kind, checked.sha256].join(' · ');
-    for (const option of checked.recipe.options ?? []) {
-      const group = node('fieldset');
-      group.append(node('legend', option.id + ' · ' + option.pick));
-      const chosen = new Set(option.items.filter(member => member.preTicked).map(member => member.item));
-      const controls = new Map();
-      for (const { item } of option.items) {
-        const label = checkbox(item, chosen.has(item), on => {
-          if (on && option.pick === 'one') {
-            for (const control of controls.values()) control.checked = false;
-            chosen.clear();
-            controls.get(item).checked = true;
-          }
-          if (on) chosen.add(item);
-          else chosen.delete(item);
-          choices = { ...choices, [option.id]: [...chosen] };
-          changed();
-        });
-        controls.set(item, label.querySelector('input'));
-        group.append(label);
-      }
-      choicesBox.append(group);
-    }
+    status.textContent = '';
+    changed('documents');
+    if (!automatic || !plugin || !recipe) return;
+    const checked = await read();
+    if (!checked) return;
+    status.textContent = checked.status === 'ok' ? [checked.recipe.id, checked.recipe.kind, checked.sha256].join(' · ') : setupMessage(checked);
     changed();
   }
-  box.append(fileField('Recipe plugin.json', '.json,application/json', async file => {
+  const files = [fileField(labels.plugin, '.json,application/json', async file => {
     plugin = await fileBytes(file, 64 * 1024);
-    await read();
-  }, api.status), fileField('Recipe recipe.json', '.json,application/json', async file => {
+    await replaced();
+  }, api.status), fileField(labels.recipe, '.json,application/json', async file => {
     recipe = await fileBytes(file, 384 * 1024);
-    await read();
-  }, api.status), field('Recipe repository', repository), field('Recipe commit', commit), choicesBox, status);
-  return { node: box, document: () => document, value: () => document && /^[a-f0-9]{40}$/.test(commit.value.trim()) && repository.value.trim()
-    ? { plugin, recipe, source: { repository: repository.value.trim(), commit: commit.value.trim() }, choices } : null };
+    await replaced();
+  }, api.status)];
+  const origin = [field(labels.repository, repository), field(labels.commit, commit)];
+  return { files, origin, choices: choicesBox, nodes: [...files, ...origin, choicesBox, status], read, chosen: () => Boolean(plugin && recipe),
+    cancel() { attempt++; },
+    documents: () => ({ plugin, recipe, source: source(), choices }),
+    value: () => document && /^[a-f0-9]{40}$/.test(source().commit) && source().repository ? { plugin, recipe, source: source(), choices } : null };
 }
 
-// A base's whole route for every chosen client, kept apart so one client's coverage says nothing about another's.
+// The same documents planned for each client, kept apart so one client's coverage says nothing about another's.
+export function routeComparison(api, { label, documents, clients, output, shown = routes => routes }) {
+  let attempt = 0;
+  const button = action(label, async () => {
+    const value = documents();
+    if (!value) return;
+    const began = ++attempt;
+    output.replaceChildren(hint('Planning the recipe for each client…'));
+    try {
+      const result = await setupRequest('compare-recipe', { ...value, scope: api.draft.scope, clients: clients() }, api.signal);
+      if (began !== attempt || api.signal.aborted) return;
+      output.replaceChildren(...(result.status === 'ok' ? routeCards({ ...result, routes: shown(result.routes) }, api) : [hint(setupMessage(result))]));
+    } catch {
+      if (began === attempt && !api.signal.aborted) output.replaceChildren(hint('Catalog could not compare the recipe routes.'));
+    }
+  });
+  return { button, clear() { attempt++; output.replaceChildren(); } };
+}
+
+// A base's whole route for every chosen client.
 export function baseRoutes(api, clients) {
   const panel = node('details', null, 'ix-evidence-fold');
   const output = node('div', null, 'ix-stack');
   output.setAttribute('role', 'status');
-  let attempt = 0;
   const inputs = recipeInputs(api, () => {
-    attempt++;
-    output.replaceChildren();
-    check.disabled = !inputs?.value() || !clients().length;
+    compare.clear();
+    compare.button.disabled = !inputs.value() || !clients().length;
   });
-  const check = action('Compare base routes', async () => {
-    const began = ++attempt;
-    output.replaceChildren(hint('Planning the base for each client…'));
-    try {
-      const result = await setupRequest('compare-recipe', { ...inputs.value(), scope: api.draft.scope,
-        clients: clients().map(client => client.id) }, api.signal);
-      if (began !== attempt || api.signal.aborted) return;
-      output.replaceChildren(...(result.status === 'ok'
-        ? routeCards({ ...result, routes: result.routes.filter(route => clients().some(client => client.id === route.client)) }, api)
-        : [hint(setupMessage(result))]));
-    } catch {
-      if (began === attempt && !api.signal.aborted) output.replaceChildren(hint('Catalog could not plan this base.'));
-    }
-  });
-  check.disabled = true;
-  panel.append(node('summary', 'Check a whole base recipe'), inputs.node, check, output);
+  const compare = routeComparison(api, { label: 'Compare base routes', documents: () => inputs.value(), output,
+    clients: () => clients().map(client => client.id), shown: routes => routes.filter(route => clients().some(client => client.id === route.client)) });
+  compare.button.disabled = true;
+  panel.append(node('summary', 'Check a whole base recipe'), ...inputs.nodes, compare.button, output);
   return panel;
 }
 
@@ -157,30 +177,19 @@ export function recipePreparation(api, { prepare, ready, changed }) {
   };
   const proven = action('Review with recipe proof', () => start(true), true);
   const named = action('Review naming the recipe only', () => start(false));
-  function update() {
-    for (const button of [proven, named, compare]) button.disabled = !inputs?.value() || !ready();
-  }
-  const inputs = recipeInputs(api, () => {
-    changed();
-    routes.replaceChildren();
-    update();
-  });
   const routes = node('div', null, 'ix-stack');
   routes.setAttribute('role', 'status');
-  const compare = action('Compare routes for this recipe', async () => {
-    const value = inputs.value();
-    if (!value) return;
-    routes.replaceChildren(hint('Planning the recipe for each client…'));
-    try {
-      const result = await setupRequest('compare-recipe', { ...value, scope: api.draft.scope, clients: api.draft.clients }, api.signal);
-      if (api.signal.aborted) return;
-      routes.replaceChildren(...(result.status === 'ok' ? routeCards(result, api) : [hint(setupMessage(result))]));
-    } catch {
-      if (!api.signal.aborted) routes.replaceChildren(hint('Catalog could not compare the recipe routes.'));
-    }
+  const inputs = recipeInputs(api, () => {
+    changed();
+    compare.clear();
+    update();
   });
-  buttons.append(proven, named, compare);
-  panel.append(node('summary', 'Set up from a recipe'), inputs.node, buttons, routes);
+  const compare = routeComparison(api, { label: 'Compare routes for this recipe', documents: () => inputs.value(), output: routes, clients: () => api.draft.clients });
+  function update() {
+    for (const button of [proven, named, compare.button]) button.disabled = !inputs.value() || !ready();
+  }
+  buttons.append(proven, named, compare.button);
+  panel.append(node('summary', 'Set up from a recipe'), ...inputs.nodes, buttons, routes);
   update();
   return { node: panel, update };
 }
@@ -194,8 +203,9 @@ export function reviewFacts({ review, members, affected }) {
     ['Claimed for project', affected?.claimedFor],
     ['Already claimed by', affected?.existingClaims?.length ? [...new Set(affected.existingClaims.map(claim =>
       [claim.cli, claim.project].filter(Boolean).join(' · ')))].join(', ') : affected?.scope === 'user' ? 'No other project' : null],
-    ['Recorded origin', proven ? ['Core proved', proven.id, proven.sha256, proven.repository, proven.commit].join(' · ')
-      : typeof origin === 'string' ? origin : null],
+    ['Recipe Core reproduced', proven ? [proven.id, proven.sha256].join(' · ') : null],
+    ['Declared recipe origin', proven ? [proven.repository, proven.commit, 'as entered, not checked by Core'].join(' · ') : null],
+    ['Recorded origin', typeof origin === 'string' ? origin : null],
     ['Origin note', review.originNote],
     ['Recipe named by the plan', review.plan?.recipe?.id],
     ['Required by the recipe', members?.required.join(', ')],

@@ -1,10 +1,10 @@
 import { action, checkbox, facts, field, fileField, hint, node, section } from './dom.js';
 
-// One Workbench session id, so a held review can only be applied by the page that asked for it.
+// The host answers only a page with a current Workbench session.
 const session = crypto.randomUUID();
 
 async function send(path, body, signal) {
-  const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-aih-client': session }, body: JSON.stringify({ ...body, role: location.hash.slice(1).split('/')[1] }), signal });
+  const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-aih-client': session }, body: JSON.stringify(body), signal });
   return response.json().catch(() => ({ status: 'failed', reason: 'The host returned no readable answer.' }));
 }
 const inspect = (body, signal) => send('/api/report-diagnostics', body, signal);
@@ -207,7 +207,7 @@ function trustLines(review) {
 }
 
 function effectLines(review) {
-  return group('Effective configuration after Apply', review.steps.map(step => [step.sentence, step.effect, step.path && (step.root === 'user' ? '~/' : '') + step.path,
+  return group('Effective configuration Core proposes', review.steps.map(step => [step.sentence, step.effect, step.path && (step.root === 'user' ? '~/' : '') + step.path,
     step.cantPromise].filter(Boolean).join(' · ')), 'Core reviewed no change.');
 }
 
@@ -217,50 +217,50 @@ function programSteps(review) {
     step.cantPromise].filter(Boolean).join(' · ')), 'No reviewed step runs a program or persists an environment setting.');
 }
 
-function runLines(run) {
-  const block = node('div', null, 'ix-stack');
-  block.append(facts([['Result', [run.status, run.completion, run.reason].filter(Boolean).join(' · ')], ['Digest applied', run.reviewDigest]]));
-  block.append(group('Files and settings Core read back', run.members.map(member => [member.kind, member.pointer ?? member.path, member.intent, member.outcome, 'check ' + member.check].filter(Boolean).join(' · ')), 'Core reported no member.'));
-  block.append(group('Target configuration', (run.targets ?? []).map(target => [target.id, 'configuration ' + target.configuration, 'verification ' + target.verification, target.reason].filter(Boolean).join(' · ')), 'Core reported no target.'));
-  if (run.diagnostics?.length) block.append(group('Diagnostics', run.diagnostics.map(row => [row.code, row.reason, row.message].filter(Boolean).join(' · ')), ''));
-  return block;
-}
+const reviewNotice = 'Review only. The Workbench does not offer Apply for machine trust.';
 
-// Shows one prepared review and, when Core made it ready, the confirmation and Apply control.
-function reviewPanel(api, container, result, { label, onApplied, inspected }) {
+// Shows one prepared review. Nothing here is applied, on any host or for any role.
+function reviewPanel(container, result) {
   container.replaceChildren();
   const problems = [...(result.problems ?? []), ...(result.review?.environment?.unavailable ?? [])];
-  const summary = [['Core preparation', result.status], ['Reason', result.reason ?? result.code]];
-  container.append(facts(summary));
+  container.append(facts([['Core preparation', result.status], ['Reason', result.reason ?? result.code]]));
   if (result.review) container.append(reviewFacts(result.review), ...trustLines(result.review), effectLines(result.review), programSteps(result.review));
-  if (result.applyRefused) container.append(hint(result.applyRefused.reason));
+  if (result.entries?.length) container.append(group('Entries in this review', result.entries.map(entry => [entry.managementId, entry.disposition, entry.status, entry.reason].filter(Boolean).join(' · ')), ''));
+  container.append(hint(result.applyRefused?.reason ?? reviewNotice));
   if (problems.length) container.append(group('Refusals and prerequisites', problems.map(row => [row.reason ?? row.code, row.path, row.message].filter(Boolean).join(' · ')), ''));
   if (result.review?.conflicts?.length) container.append(group('Conflicts', result.review.conflicts.map(row => [row.kind, row.path].filter(Boolean).join(' · ')), ''));
+  const guidance = (result.guidance ?? []).map(row => row.summary).filter(Boolean);
+  if (guidance.length) container.append(group('Repair guidance from Core', guidance, ''));
   if (result.review) container.append(disclosure('Core review details', node('pre', JSON.stringify(result.review, null, 2))));
-  if (!result.id) return;
-  const confirm = checkbox('I reviewed these changes and want Core to make them on this account.', false, value => { apply.disabled = !value; });
-  const apply = action(label, async () => {
-    apply.disabled = true;
-    const answer = await machine({ action: 'apply', id: result.id, reviewDigest: result.review.reviewDigest, confirmed: confirm.querySelector('input').checked }, api.signal);
+}
+
+// One review request: its status text, the rejected certificate marked and focused, and a lost connection reported.
+async function review(api, { button, status, output, certificate, request, shown }) {
+  button.disabled = true;
+  output.replaceChildren();
+  let rejected = false;
+  try {
+    const result = await machine(await request(), api.signal);
     if (api.signal.aborted) return;
-    container.replaceChildren(facts([['Applied', answer.status]]));
-    if (answer.run) container.append(runLines(answer.run));
-    else container.append(hint(answer.reason ?? 'Core did not apply this review.'));
-    if (answer.inspected) container.append(inspected(answer.inspected));
-    if (answer.status === 'applied') onApplied?.(answer);
-  }, true);
-  apply.disabled = true;
-  const cancel = action('Discard review', async () => { await machine({ action: 'cancel', id: result.id }, api.signal); container.replaceChildren(hint('Review discarded. Nothing was changed.')); });
-  const buttons = node('div', null, 'ix-buttons');
-  buttons.append(apply, cancel);
-  container.append(confirm, buttons);
+    status.textContent = ['Core preparation', result.status, result.reason ?? result.code, 'review only'].filter(Boolean).join(' · ');
+    rejected = result.code === 'CERTIFICATE_INPUT_INVALID';
+    reviewPanel(output, result);
+    shown?.(result);
+  } catch (error) {
+    if (api.signal.aborted) return;
+    rejected = error.certificate === true;
+    status.textContent = error instanceof TypeError ? 'The host did not answer this review.' : error.message;
+  } finally {
+    button.disabled = false;
+    if (rejected) certificate?.reject();
+  }
 }
 
 function certificateInput(onChange) {
   const certificate = node('input');
   certificate.type = 'file';
   certificate.accept = '.pem,.cer,.crt,application/x-pem-file';
-  const noteText = hint('Optional PEM file containing only public CA certificates, up to 64 KiB.');
+  const noteText = hint('Optional PEM file containing only public CA certificates, up to 64 KiB. Without a file, Core uses OS trust.');
   noteText.id = 'ix-machine-certificate-' + Math.random().toString(36).slice(2, 8);
   certificate.setAttribute('aria-describedby', noteText.id);
   certificate.addEventListener('change', () => { certificate.removeAttribute('aria-invalid'); onChange(); });
@@ -269,10 +269,10 @@ function certificateInput(onChange) {
   clear.hidden = true;
   certificate.addEventListener('change', () => { clear.hidden = !certificate.files.length; });
   wrapper.append(field('Public CA certificate (PEM)', certificate), noteText, clear);
-  return { element: wrapper, input: certificate, async read() {
+  return { element: wrapper, input: certificate, reject() { certificate.setAttribute('aria-invalid', 'true'); certificate.focus(); }, async read() {
     const file = certificate.files[0];
     if (!file) return undefined;
-    if (file.size > 64 * 1024) { certificate.setAttribute('aria-invalid', 'true'); throw new Error('Choose a public CA certificate file up to 64 KiB.'); }
+    if (file.size > 64 * 1024) throw Object.assign(new Error('Choose a public CA certificate file up to 64 KiB.'), { certificate: true });
     return file.text();
   } };
 }
@@ -280,9 +280,11 @@ function certificateInput(onChange) {
 function inventorySection(api) {
   const list = node('div', null, 'ix-stack');
   const status = live(hint(''));
-  const review = node('div', null, 'ix-stack');
+  const output = node('div', null, 'ix-stack');
   async function refresh() {
-    const answer = await machine({ action: 'inventory' }, api.signal);
+    let answer;
+    try { answer = await machine({ action: 'inventory' }, api.signal); }
+    catch { if (!api.signal.aborted) status.textContent = 'The host did not answer.'; return; }
     if (api.signal.aborted) return;
     list.replaceChildren();
     if (answer.status !== 'ok') { status.textContent = answer.reason ?? 'Core could not list what it manages.'; return; }
@@ -290,16 +292,14 @@ function inventorySection(api) {
     for (const entry of answer.entries) {
       const row = node('div', null, 'ix-stack');
       row.append(node('h5', entry.managementId), group('Members', entry.members.map(member => [member.kind, member.pointer ?? member.path, member.state].filter(Boolean).join(' · ')), 'No member.'));
-      row.append(action('Preview removal of ' + entry.managementId, async () => {
-        review.replaceChildren(hint('Preparing the removal review…'));
-        const result = await machine({ action: 'prepare-removal', managementId: entry.managementId }, api.signal);
-        if (!api.signal.aborted) reviewPanel(api, review, result, { label: 'Apply removal', onApplied: refresh });
-      }));
+      const preview = action('Preview removal of ' + entry.managementId, () => review(api, { button: preview, status, output,
+        request: () => ({ action: 'prepare-removal', managementId: entry.managementId }) }));
+      row.append(preview);
       list.append(row);
     }
   }
   const load = action('Show what Core manages', refresh);
-  return { element: disclosure('Remove a repair or export', hint('Removal is its own review. Files Core created are removed; settings you already had are kept as they were.'), load, status, list, review), refresh };
+  return disclosure('Review the removal of a repair or export', hint('Shows what Core would remove and what it would keep. ' + reviewNotice), load, status, list, output);
 }
 
 export function trustRepairControls(api) {
@@ -313,26 +313,12 @@ export function trustRepairControls(api) {
   const certificate = certificateInput(reset);
   let definitions = [];
   const inventory = inventorySection(api);
-  const preview = action('Preview repair', async () => {
-    preview.disabled = true;
+  const preview = action('Preview repair', () => {
     status.textContent = 'Preparing the offline repair review…';
-    output.replaceChildren();
-    try {
+    return review(api, { button: preview, status, output, certificate, async request() {
       const text = route.value === 'file' ? await certificate.read() : undefined;
-      const result = await machine({ action: 'prepare-repair', repair: repair.value, target: target.value, route: route.value,
-        ...(text === undefined ? { source: 'os' } : { certificate: text }) }, api.signal);
-      if (api.signal.aborted) return;
-      status.textContent = ['Core preparation', result.status, result.reason ?? result.code, 'Preview only'].filter(Boolean).join(' · ');
-      reviewPanel(api, output, result, { label: 'Apply reviewed repair', onApplied: () => {
-        const removal = action('Preview removal of this repair', async () => {
-          const prepared = await machine({ action: 'prepare-removal', managementId: repair.value }, api.signal);
-          if (!api.signal.aborted) reviewPanel(api, output, prepared, { label: 'Apply removal', onApplied: () => { output.append(hint('Removal applied. Core read each member back; the settings it created are gone and yours are unchanged.')); inventory.refresh(); } });
-        });
-        output.append(removal);
-        inventory.refresh();
-      } });
-    } catch (error) { if (!api.signal.aborted) { status.textContent = error.message; certificate.input.focus(); } }
-    finally { preview.disabled = !target.value; }
+      return { action: 'prepare-repair', repair: repair.value, target: target.value, route: route.value, ...(text === undefined ? { source: 'os' } : { certificate: text }) };
+    } });
   }, true);
   const effective = node('div', null, 'ix-stack');
   const effectiveStatus = live(hint(''));
@@ -373,19 +359,21 @@ export function trustRepairControls(api) {
   const fieldset = node('fieldset', null, 'ix-stack');
   fieldset.append(node('legend', 'Repair inputs'), field('Repair', repair), field('Target', target), field('Trust route', route), certificate.element,
     inspectTrust, effectiveStatus, effective, preview, status, output);
-  const controls = disclosure('Trust repair preview', platform, fieldset, inventory.element);
+  const controls = disclosure('Trust repair preview', platform, fieldset, inventory);
   const loaded = { done: false };
   async function load() {
     if (loaded.done) return;
     loaded.done = true;
-    const answer = await inspect({ action: 'definitions' }, api.signal);
+    let answer;
+    try { answer = await inspect({ action: 'definitions' }, api.signal); }
+    catch { loaded.done = false; if (!api.signal.aborted) status.textContent = 'The host did not answer.'; return; }
     if (api.signal.aborted) return;
     if (answer.status !== 'ok') { status.textContent = answer.reason ?? 'Published repair definitions are unavailable.'; loaded.done = false; return; }
     definitions = answer.repairs;
     repair.replaceChildren(...definitions.map(entry => new Option(entry.id)));
     pickTargets();
     platform.replaceChildren(facts([['Host', [answer.platform.os, answer.platform.release, answer.platform.architecture].join(' · ')]]),
-      hint('Preview first. Applying a repair changes this account’s own configuration, so review the exact files; each repair can be removed again.'));
+      hint(reviewNotice + ' A repair changes this account’s own configuration or runs a program, so the exact files and steps are shown for you to decide on.'));
     const cells = (answer.capabilities ?? []).map(cell => [cell.definitionId, cell.target, cell.route, cell.platform.release, cell.projection].filter(Boolean).join(' · '));
     platform.append(cells.length ? disclosure('Published offline capabilities for this platform family', group('Capabilities', cells, '')) : hint('Core published no offline trust capabilities for this platform family.'));
   }
@@ -407,33 +395,21 @@ export function certificateExportControls(api) {
   function reset() { certificate.element.hidden = source.value !== 'file'; status.textContent = ''; output.replaceChildren(); }
   source.addEventListener('change', reset);
   format.addEventListener('change', reset);
-  const preview = action('Review certificate export', async () => {
-    preview.disabled = true;
+  const preview = action('Review certificate export', () => {
     status.textContent = 'Preparing the export review…';
-    output.replaceChildren();
-    try {
+    return review(api, { button: preview, status, output, certificate, async request() {
       const text = source.value === 'file' ? await certificate.read() : undefined;
-      if (source.value === 'file' && text === undefined) throw new Error('Choose a PEM file or use the OS trust.');
-      const result = await machine({ action: 'prepare-export', format: format.value, ...(destination.value.trim() && { output: destination.value.trim() }),
-        ...(text === undefined ? { source: 'os' } : { certificate: text }) }, api.signal);
-      if (api.signal.aborted) return;
-      status.textContent = ['Core preparation', result.status, result.reason ?? result.code].filter(Boolean).join(' · ');
-      reviewPanel(api, output, result, { label: 'Write reviewed export', inspected: written => {
-        const block = section('Inspected export', facts([['File', '~/' + written.path], ['Format', written.format], ['Size', written.bytes + ' bytes'], ['SHA-256', written.sha256],
-          ['Certificates', written.certificates !== undefined ? written.certificates + ' of ' + written.blocks + ' PEM blocks parse as certificates' : written.derSequence === true ? 'DER sequence header present' : undefined]]));
-        if (written.subjects?.length) block.append(group('Subjects', written.subjects, ''));
-        if (written.status !== 'read') block.append(hint(written.reason));
-        return block;
-      } });
-      if (!result.id && (result.review?.environment?.unavailable?.length || result.problems?.length)) output.append(hint('Core refused this export on this platform. Nothing was written.'));
-    } catch (error) { if (!api.signal.aborted) status.textContent = error.message; }
-    finally { preview.disabled = false; }
+      if (source.value === 'file' && text === undefined) throw Object.assign(new Error('Choose a PEM file or use the OS trust.'), { certificate: true });
+      return { action: 'prepare-export', format: format.value, ...(destination.value.trim() && { output: destination.value.trim() }), ...(text === undefined ? { source: 'os' } : { certificate: text }) };
+    }, shown(result) {
+      if (result.review?.environment?.unavailable?.length || result.problems?.length) output.append(hint('Core refused this export on this platform. Nothing was written.'));
+    } });
   }, true);
   reset();
   const fieldset = node('fieldset', null, 'ix-stack');
   fieldset.append(node('legend', 'Export inputs'), field('Format', format), field('Source', source), certificate.element,
     field('Destination under your home folder', destination), preview, status, output);
-  return disclosure('Export a certificate set', hint('Core writes the reviewed PEM or PKCS7 DER file under your home folder, or refuses with its reason when this platform is not supported. Remove an export from the list under Remove a repair or export.'), fieldset);
+  return disclosure('Export a certificate set', hint('Shows the PEM or PKCS7 DER file Core would write under your home folder, or Core’s reason when this platform is not supported. ' + reviewNotice), fieldset);
 }
 
 export function macosSessionControls(api) {
@@ -453,35 +429,29 @@ export function macosSessionControls(api) {
   function show() { application.hidden = context.value === 'terminal'; status.textContent = ''; output.replaceChildren(); }
   context.addEventListener('change', show);
   show();
-  const review = action('Review macOS session request', async () => {
-    review.disabled = true;
-    output.replaceChildren();
-    try {
-      const text = await certificate.read();
-      const applications = context.value === 'terminal' ? [] : [{ clientId: client.value, appPath: appPath.value.trim(), targets: ['node'], launch: launch.value }];
-      const result = await machine({ action: 'prepare-session', repair: 'node-npm-ca', target: 'node', context: context.value, applications,
-        ...(text === undefined ? { source: 'os' } : { certificate: text }) }, api.signal);
-      if (api.signal.aborted) return;
-      status.textContent = ['Core preparation', result.status, result.reason ?? result.code].filter(Boolean).join(' · ');
-      reviewPanel(api, output, { ...result, id: undefined }, { label: '' });
-      output.prepend(facts([['Requested context', result.request?.context], ['Applications', result.request?.applications?.length ? result.request.applications.map(app => app.clientId + ' at ' + app.appPath + ' (' + app.launch + ')').join('; ') : 'None'],
-        ['Repair', result.request?.repair + ' for ' + result.request?.targets?.join(', ')], ['This host', result.request?.hostPlatform]]));
-    } catch (error) { if (!api.signal.aborted) status.textContent = error.message; }
-    finally { review.disabled = false; }
-  }, true);
+  const prepare = action('Review macOS session request', () => review(api, { button: prepare, status, output, certificate, async request() {
+    const text = await certificate.read();
+    const applications = context.value === 'terminal' ? [] : [{ clientId: client.value, appPath: appPath.value.trim(), targets: ['node'], launch: launch.value }];
+    return { action: 'prepare-session', repair: 'node-npm-ca', target: 'node', context: context.value, applications, ...(text === undefined ? { source: 'os' } : { certificate: text }) };
+  }, shown(result) {
+    if (result.request) output.prepend(facts([['Requested context', result.request.context], ['Applications', result.request.applications.length ? result.request.applications.map(app => app.clientId + ' at ' + app.appPath + ' (' + app.launch + ')').join('; ') : 'None'],
+      ['Repair', result.request.repair + ' for ' + result.request.targets.join(', ')], ['This host', result.request.hostPlatform]]));
+  } }), true);
   const verifyId = node('input');
   verifyId.value = 'node-npm-ca';
   const verifyOutput = node('div', null, 'ix-stack');
   const verify = action('Verify session', async () => {
     verifyOutput.replaceChildren();
-    const answer = await machine({ action: 'verify-session', managementId: verifyId.value.trim() }, api.signal);
+    let answer;
+    try { answer = await machine({ action: 'verify-session', managementId: verifyId.value.trim() }, api.signal); }
+    catch { if (!api.signal.aborted) verifyOutput.append(hint('The host did not answer.')); return; }
     if (api.signal.aborted) return;
     verifyOutput.append(facts([['Verification', [answer.status, answer.verification].filter(Boolean).join(' · ')], ['Configuration', answer.configuration], ['Reason', answer.reason ?? answer.code], ['This host', answer.hostPlatform]]),
       group('Diagnostics', (answer.diagnostics ?? []).map(row => [row.reason, row.message].filter(Boolean).join(' · ')), 'No diagnostic.'));
   });
   const fieldset = node('fieldset', null, 'ix-stack');
-  fieldset.append(node('legend', 'Session request'), field('Context', context), application, certificate.element, review, status, output);
+  fieldset.append(node('legend', 'Session request'), field('Context', context), application, certificate.element, prepare, status, output);
   const check = node('fieldset', null, 'ix-stack');
   check.append(node('legend', 'Verify a session'), field('Session management ID', verifyId), verify, verifyOutput);
-  return disclosure('macOS trust session', hint('Prepares a macOS Node and npm trust session for a terminal, desktop applications or both, then verifies it. Core admits this only on macOS with an admitted profile; elsewhere it refuses with its reason and nothing is written.'), fieldset, check);
+  return disclosure('macOS trust session', hint('Reviews a macOS Node and npm trust session for a terminal, desktop applications or both, and verifies one Core already manages. Core admits this only on macOS with an admitted profile; elsewhere it refuses with its reason. ' + reviewNotice), fieldset, check);
 }

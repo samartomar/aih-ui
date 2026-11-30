@@ -20,7 +20,7 @@ async function consumer(root) {
     '.': `import { writeFile } from 'node:fs/promises';
       export const calls = globalThis.__applyCalls ??= [];
       export const prepare = async request => ({ status: 'ok', handle: { scope: request.scope, project: request.target.project },
-        review: { reviewDigest: 'digest-' + request.scope, steps: [], conflicts: [] }, entries: [] });
+        review: { request: 'plan', scope: request.scope, reviewDigest: 'digest-' + request.scope, steps: [], conflicts: [] }, entries: [] });
       export const apply = async handle => { calls.push(handle.scope); await writeFile(handle.project + '/applied.txt', handle.scope);
         return { completion: 'complete', runId: 'run' }; };
       export const checkFiles = async () => ({ fileState: 'match' });
@@ -35,7 +35,7 @@ async function consumer(root) {
 const session = '0'.repeat(36);
 const policySource = { repository: 'o/r', baseBranch: 'main', path: 'p', commitSha: 'a'.repeat(40), blobSha: 'b'.repeat(40) };
 for (const mode of ['personal', 'enterprise']) {
-  test(`${mode}: a user-scope review with its valid id and digest is refused at Apply and writes nothing`, async t => {
+  test(`${mode}: a user-scope review is shown without an id, so nothing can apply it`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'aih-scope-apply-'));
     t.after(() => rm(root, { recursive: true, force: true }));
     await consumer(root);
@@ -50,11 +50,12 @@ for (const mode of ['personal', 'enterprise']) {
       : createEnterpriseExecution({ ...options, readPolicy: async () => ({ status: 'ready', text: '{}', source: policySource }) });
     const request = { items: [{}], files: [], client: 'codex', binding: project, source: policySource, session };
     const user = await api.prepare({ ...request, scope: 'user' });
-    assert.equal(user.status, 'ready', JSON.stringify(user));
+    assert.equal(user.status, 'review-only', JSON.stringify(user));
+    assert.equal(user.code, 'USER_SCOPE_REVIEW_ONLY');
+    assert.equal(user.id, undefined);
+    assert.equal(user.affected.scope, 'user', 'the review still names what it would affect');
     const approval = { id: user.id, reviewDigest: user.review.reviewDigest, session, confirmed: true };
-    const refused = await api.apply(approval);
-    assert.equal(refused.code, 'USER_SCOPE_REVIEW_ONLY', JSON.stringify(refused));
-    assert.equal((await api.apply(approval)).status, 'unavailable', 'A refused review is spent.');
+    assert.equal((await api.apply(approval)).status, 'unavailable');
     assert.deepEqual(globalThis.__applyCalls, []);
     assert.deepEqual(await readdir(project), []);
     // The same request at project scope does apply, so the refusal above is about scope.

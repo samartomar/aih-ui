@@ -27,9 +27,9 @@ export function authoredChanges(api, { review: canReview = true } = {}) {
   let project, read, active, working = false, omitUnchecked = false, lastOnly;
   const included = new Set();
 
-  async function post(body, headers = {}) {
-    const response = await fetch(endpoint, { method: 'POST', signal: api.signal,
-      headers: { 'content-type': 'application/json', 'x-aih-client': session, ...headers }, body: JSON.stringify({ area: 'changes', binding: project, ...body }) });
+  async function post(body, detached = false) {
+    const response = await fetch(endpoint, { method: 'POST', ...(detached ? { keepalive: true } : { signal: api.signal }),
+      headers: { 'content-type': 'application/json', 'x-aih-client': session }, body: JSON.stringify({ area: 'changes', binding: project, ...body }) });
     return response.json();
   }
   function clear() {
@@ -45,10 +45,10 @@ export function authoredChanges(api, { review: canReview = true } = {}) {
     for (const button of buttons.querySelectorAll('button')) button.disabled = !ready || !included.size;
     readButton.disabled = !project || working;
   }
-  async function drop() {
+  async function drop(detached = false) {
     const previous = active;
     active = undefined;
-    if (previous) await post({ action: 'cancel', id: previous.id, reviewDigest: previous.review.reviewDigest }).catch(() => undefined);
+    if (previous) await post({ action: 'cancel', id: previous.id, reviewDigest: previous.review.reviewDigest }, detached).catch(() => undefined);
   }
 
   function showRead(result) {
@@ -73,6 +73,7 @@ export function authoredChanges(api, { review: canReview = true } = {}) {
       if (change.problem) { details.append(hint(change.problem)); output.append(details); continue; }
       details.append(facts([['Change identity', change.identity], ['Change file', change.file], ['Scopes', change.targets?.join(', ')],
         ['Requires', change.requires?.join(', ') || null]]));
+      if (change.refused) details.append(hint(change.refused));
       if (change.declaredInputs?.length) details.append(node('h4', 'Declared inputs'), list(change.declaredInputs.map(entry =>
         `${entry.name} (${entry.type}${entry.required ? ', required' : ''}${entry.sensitive ? ', sensitive' : ''}) = ${entry.value === null ? 'unset' : JSON.stringify(entry.value)}`)));
       if (change.materials?.length) details.append(node('h4', 'Material identity'), list(change.materials.map(material =>
@@ -203,7 +204,7 @@ export function authoredChanges(api, { review: canReview = true } = {}) {
     else status.textContent = result.reason ?? 'The project folder is unavailable.';
     update();
   }).catch(() => {});
-  api.signal.addEventListener('abort', () => { void drop(); }, { once: true });
+  api.signal.addEventListener('abort', () => { void drop(true); }, { once: true });
   document.addEventListener('aih-installed-accept', async event => {
     if (!canReview || !event.detail?.path) return;
     path.value = event.detail.path;

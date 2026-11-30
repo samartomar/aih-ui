@@ -25,7 +25,7 @@ async function fixture(t) {
     '.': `import { writeFile } from 'node:fs/promises';
       const seen = globalThis.__coreSeen = [];
       export const prepare = async (request, controls) => { seen.push({ call: 'prepare', controls }); return { status: 'ok', handle: request.target.project,
-        review: { reviewDigest: 'digest', scope: request.scope, steps: globalThis.__steps ?? [], conflicts: [] }, entries: [] }; };
+        review: { request: 'plan', reviewDigest: 'digest', scope: request.scope, steps: globalThis.__steps ?? [], conflicts: [] }, entries: [] }; };
       export const prepareUpdate = prepare, prepareRemoval = prepare;
       export const apply = async (handle, approval, controls) => { seen.push({ call: 'apply', controls }); await writeFile(handle + '/applied.txt', 'x'); return { completion: 'complete', runId: 'run' }; };
       export const checkFiles = async () => ({ fileState: 'match' });
@@ -85,12 +85,12 @@ test('private values reach Core at Prepare and Apply, and a pending review and i
   assert.ok(!JSON.stringify([applied, done]).includes('fixture-private-value'));
 });
 
-test('an authored change that reaches the account is refused at Apply and writes nothing', async t => {
+test('an authored change that reaches the account is shown without an id and writes nothing', async t => {
   for (const [label, document, scope, steps] of [
     ['declared target', { targets: ['user'], operations: [] }, undefined, []],
     ['operation', { targets: ['project'], operations: [{ id: 'a', kind: 'file.write', scope: 'user', requires: [] }] }, undefined, []],
     ['request', { targets: ['project'], operations: [] }, 'user', []],
-    ['reviewed effect', { targets: ['project'], operations: [] }, undefined, [{ root: 'user' }]],
+    ['reviewed effect', { targets: ['project'], operations: [] }, undefined, [{ step: 0, op: 'write', effect: 'create-file', root: 'user', path: 'a' }]],
     ['project', { targets: ['project'], operations: [] }, undefined, []],
   ]) {
     const { root, project } = await fixture(t);
@@ -103,11 +103,12 @@ test('an authored change that reaches the account is refused at Apply and writes
     const api = createInstalledChanges({ consumer: root, project });
     const read = await api.read({ path: 'changes', binding: project });
     const prepared = await api.prepare({ path: 'changes', binding: project, session, scope, expectedDigest: read.digest });
-    assert.equal(prepared.status, 'ready', label + JSON.stringify(prepared));
     const outcome = await api.apply({ id: prepared.id, reviewDigest: 'digest', session, confirmed: true });
     if (label === 'project') assert.equal(outcome.status, 'applied', JSON.stringify(outcome));
     else {
-      assert.equal(outcome.code, 'USER_SCOPE_REVIEW_ONLY', label);
+      assert.equal(prepared.id, undefined, label);
+      assert.equal(prepared.status, 'review-only', label + JSON.stringify(prepared));
+      assert.notEqual(outcome.status, 'applied', label);
       assert.ok(!(await readdir(project)).includes('applied.txt'), label);
     }
   }

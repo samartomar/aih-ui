@@ -6,17 +6,20 @@ import { checkProjectFolder } from '../consumer/project-folder.mjs';
 import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
-import { buildProjectRequest, clientInstructions, clientProgramReview, operationModules, operationRefusal, previewProjectOperation,
-  removalSelection, renderedClients, reviewDetails, runsClientProgram } from './project-operations.mjs';
+import { buildProjectRequest, clientInstructions, operationModules, operationRefusal, previewProjectOperation,
+  removalSelection, renderedClients, reviewDetails, sharedPluginRemoval } from './project-operations.mjs';
+import { applyRefusal, preparedLimit } from './apply-guard.mjs';
+import { projectLock, replacedInputs } from './project-lock.mjs';
 import { projectNativeObservation } from './project-native.mjs';
-import { affectedScope, catalogControls, heldControls, ordinaryInputsChanged, requestScope, reviewOnly, staleInputs } from './project-request.mjs';
+import { affectedScope, catalogControls, heldControls, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
 
 const unavailable = reason => ({ status: 'unavailable', reason });
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
   (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(path));
 
 export function createApprovedPersonal({ consumer, catalog, sourceConsumer, project }) {
-  let modules, review, processing = false;
+  let modules, review, generation = 0;
+  const lock = projectLock(project);
   const load = () => modules ??= Promise.all([
     loadPublic(consumer, '@aihq/core', '.'),
     loadPublic(consumer, '@aihq/core', './contracts'),
@@ -35,9 +38,10 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
     inputs, privateInputs, resolutions, options = {} }) {
     if (!safePath(project) || binding !== project) return unavailable('Confirm the project folder configured on the host.');
     if (scope !== requestScope(scope)) return unavailable('Choose a project or user scope.');
-    if (processing) return unavailable('A different project operation is in progress.');
-    processing = true;
+    if (lock.busy) return unavailable('A different project operation is in progress.');
+    lock.busy = true;
     review = undefined;
+    const began = generation;
     let staging, ownInstructions;
     try {
       const [{ api: core }, { api: contracts }, { api: harness }, { api: reader, version }] = await load();
@@ -58,6 +62,9 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
         if (operation === 'update' && claim.claims?.some(owner => owner.cli !== target.id || owner.project !== bound.project)) {
           return unavailable('This installed item has multiple claims. An update must include all current owners.');
         }
+        if (operation === 'remove' && sharedPluginRemoval(claim, target.id, bound.project, options)) {
+          return unavailable('This plugin has multiple claims. Removing the whole plugin must include all current owners.');
+        }
       }
       let request, result, built;
       if (operation === 'remove') {
@@ -77,11 +84,14 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
         } else result = await core.prepare(request, controls);
       }
       const prepared = preparedReview(result);
-      if (runsClientProgram(result.review)) return { ...prepared, ...clientProgramReview, project: bound.project, scope, ...reviewDetails(built) };
+      const limit = preparedLimit(prepared, result.review, bound.project);
+      if (limit) return { ...prepared, ...limit, project: bound.project, operation, scope, ...reviewDetails(built),
+        affected: await affectedScope(core, { scope, project: bound.project, review: result.review }) };
       if (!['ready', 'partial'].includes(prepared.status) || !result.handle || typeof result.review?.reviewDigest !== 'string') {
         return { ...prepared, reason: prepared.reason ?? 'Core did not prepare an applicable change.' };
       }
-      review = { session, id: randomUUID(), project: bound.project, directory, handle: result.handle,
+      if (began !== generation) return replacedInputs();
+      review = { session, review: result.review, id: randomUUID(), project: bound.project, directory, handle: result.handle,
         digest: result.review.reviewDigest, request, controls: heldControls(controls), recheck: built?.recheck, scope, partial: prepared.status === 'partial' };
       return { ...prepared, id: review.id, project: bound.project, operation, scope, ...reviewDetails(built),
         affected: await affectedScope(core, { scope, project: bound.project, review: result.review }) };
@@ -89,12 +99,12 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       return operationRefusal(error);
     } finally {
       if (staging) await rm(staging, { recursive: true, force: true }).catch(() => {});
-      processing = false;
+      lock.busy = false;
     }
   }
 
   function cancel(binding) {
-    if (processing || !reviewMatches(review, binding)) return unavailable('Choose a current Core review to cancel.');
+    if (lock.busy || !reviewMatches(review, binding)) return unavailable('Choose a current Core review to cancel.');
     review = undefined;
     return { status: 'cancelled' };
   }
@@ -131,8 +141,8 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
   }
 
   async function observeNative({ binding, client }) {
-    if (processing || status().status !== 'configured' || binding !== project) return unavailable('Confirm the configured project before observing a client.');
-    processing = true;
+    if (lock.busy || status().status !== 'configured' || binding !== project) return unavailable('Confirm the configured project before observing a client.');
+    lock.busy = true;
     try {
       const [{api:core}, {api:contracts}, {api:harness}] = await load();
       const target = selectedClientTarget(harness, client);
@@ -141,20 +151,19 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       if (bound.status !== 'ok') return unavailable(bound.reason);
       return await projectNativeObservation({ consumer, core, harness, inventoryProject:bound.project, client:target.id });
     } catch { return unavailable('Core could not observe this client in the confirmed project.'); }
-    finally { processing = false; }
+    finally { lock.busy = false; }
   }
 
   async function apply({ id, reviewDigest, session, confirmed, allowPartial, inputs, privateInputs }) {
-    if (processing) return unavailable('A different project operation is in progress.');
+    if (lock.busy) return unavailable('A different project operation is in progress.');
     if (confirmed !== true || !reviewMatches(review, { id, reviewDigest, session })) {
       return unavailable('A current Core review and explicit confirmation are required.');
     }
     if (review.partial && allowPartial !== true) return unavailable('Explicitly approve the partial Core review to continue.');
     const selected = review;
     review = undefined;
-    if (selected.scope !== 'project') return reviewOnly();
     if (ordinaryInputsChanged(selected.request, inputs)) return staleInputs();
-    processing = true;
+    lock.busy = true;
     try {
       const [{ api: core }, { api: contracts }] = await load();
       const bound = await check(core, contracts);
@@ -166,6 +175,8 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       if (selected.recheck && !await selected.recheck()) {
         return { status: 'rejected', reason: 'The reviewed folder content changed. Prepare again.', diagnostics: [{ code: 'REVIEW_STALE', changed: 'source' }] };
       }
+      const limit = applyRefusal(selected.review, selected.project);
+      if (limit) return limit;
       const result = await core.apply(selected.handle, { approved: true, origin: 'interactive', reviewDigest,
         ...(selected.partial && { allowPartial: true }) }, { ...selected.controls, ...(privateInputs && { privateInputs }) });
       const outcome = reviewOutcome(result);
@@ -178,8 +189,14 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       return { ...outcome, fileState: verification.fileState, diagnostics: verification.diagnostics ?? outcome.diagnostics };
     } catch {
       return unavailable('Core could not complete this project change. Check project files before preparing again.');
-    } finally { processing = false; }
+    } finally { lock.busy = false; }
   }
 
-  return { status, prepare, preview, apply, cancel, inventory, observeNative };
+  // A host that changes its Catalog inputs drops what was reviewed on them, and what is still being prepared.
+  function close() {
+    generation++;
+    review = undefined;
+  }
+
+  return { close, status, prepare, preview, apply, cancel, inventory, observeNative };
 }

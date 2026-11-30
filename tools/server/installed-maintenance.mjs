@@ -13,18 +13,25 @@ import { projectInventory } from './project-review.mjs';
 const FORMAT = 'aih-workbench-installed-state/1';
 const DECISIONS = ['accepted', 'deferred', 'dismissed'];
 const sha = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
+const queues = new Map([['', Promise.resolve()]]);
+const unreadable = () => Object.assign(new Error('The choices this host keeps could not be read. They were left as they are.'), { code: 'STORE_UNREADABLE' });
 const unavailable = reason => ({ status: 'unavailable', reason });
 const text = (value, limit) => typeof value === 'string' && value.length <= limit;
 
 export function createInstalledStore(directory) {
   const file = directory && join(directory, 'installed-state.json');
-  let queue = Promise.resolve();
+  // Every Catalog set of this host keeps its own store object over one file, so the file holds the queue.
+  if (file && !queues.has(file)) queues.set(file, Promise.resolve());
+  // Only a file that was never written is empty. One that cannot be read keeps its records, and nothing is written over it.
   async function read() {
     if (!file) return { format: FORMAT, projects: {} };
-    try {
-      const value = JSON.parse(await readFile(file, 'utf8'));
-      return value?.format === FORMAT && value.projects && typeof value.projects === 'object' ? value : { format: FORMAT, projects: {} };
-    } catch { return { format: FORMAT, projects: {} }; }
+    let value;
+    try { value = JSON.parse(await readFile(file, 'utf8')); } catch (error) {
+      if (error.code === 'ENOENT') return { format: FORMAT, projects: {} };
+      throw unreadable();
+    }
+    if (value?.format !== FORMAT || value.projects === null || typeof value.projects !== 'object' || Array.isArray(value.projects)) throw unreadable();
+    return value;
   }
   const empty = () => ({ sources: {}, decisions: [], trials: [] });
   return {
@@ -32,7 +39,7 @@ export function createInstalledStore(directory) {
     async project(project) { return { ...empty(), ...(await read()).projects[sha(project)] }; },
     // Serialised read-modify-write so concurrent requests cannot drop each other's records.
     update(project, change) {
-      const run = queue.then(async () => {
+      const run = queues.get(file ?? '').then(async () => {
         if (!file) throw new Error('This host has no state folder.');
         const all = await read();
         const key = sha(project);
@@ -45,7 +52,7 @@ export function createInstalledStore(directory) {
         await rename(temporary, file).catch(async error => { await rm(temporary, { force: true }); throw error; });
         return next;
       });
-      queue = run.catch(() => {});
+      queues.set(file ?? '', run.catch(() => {}));
       return run;
     },
   };
@@ -78,7 +85,10 @@ export function createInstalledMaintenance({ consumer, project, catalog, store, 
     if (entry.change?.identity && source) {
       const base = { kind: 'authored', path: source.path, installedVersion: entry.change.identity };
       const read = await sourceReads(source.path);
-      const row = read?.changes?.find(change => change.managementId === entry.managementId);
+      if (read?.missing) return { ...base, state: 'stale', reason: 'The change source folder no longer exists, so there is nothing to compare with.' };
+      // A source that could not be read says nothing about what it declares.
+      if (read?.status !== 'no-declaration' && !read?.changes) return { ...base, state: 'unknown', reason: 'The change source folder could not be read now' + (read?.reason ? ': ' + read.reason : '.') };
+      const row = read.changes?.find(change => change.managementId === entry.managementId);
       if (!row?.identity) return { ...base, state: 'stale', reason: 'The change source folder no longer declares this change, so there is nothing to compare with.' };
       return row.identity === entry.change.identity
         ? { ...base, state: 'current', offeredVersion: row.identity, sourceDigest: read.digest }
@@ -128,7 +138,10 @@ export function createInstalledMaintenance({ consumer, project, catalog, store, 
       }
       return { status: 'ready', project: bound.project, observation: inventory.observation, durable: store.persistent, installed, suggestions,
         decisions: state.decisions, trials: state.trials, catalog: catalogData };
-    } catch { return unavailable('Installed state could not be read.'); }
+    } catch (error) {
+      if (error.code === 'STORE_UNREADABLE') return { ...unavailable(error.message), code: error.code };
+      return unavailable('Installed state could not be read.');
+    }
   }
 
   async function decide({ binding, kind, managementId, suggestionId, decision, reason }) {

@@ -1,8 +1,8 @@
 import { action, field, hint, input, node, section } from './dom.js';
-import { operationPanel } from './operation-review.js';
+import { operationPanel } from './operation-panel.js';
 
 /** Undo for the supporting instructions, and their reviewed placement as one marked block in a client's entry file. */
-export function instructionsEditor(api, control, clients) {
+function instructionsEditor(api, control, clients) {
   const history = [control.value];
   const undo = action('Undo instruction edit', () => {
     if (history.length < 2) return;
@@ -34,10 +34,14 @@ export function instructionsEditor(api, control, clients) {
   return section(null, box);
 }
 
-/** The supporting instructions field and their reviewed placement, for a step that holds no other copy of the field. */
-export function projectInstructions(api, clients) {
+/** The supporting instructions field with its undo and reviewed placement: the one copy every step shows. */
+export function supportingInstructions(api, clients) {
   const control = input(api.draft.instructions, value => api.change('instructions', value), true);
+  return [field('Supporting instructions', control), instructionsEditor(api, control, clients)];
+}
+
+export function projectInstructions(api, clients) {
   return section('Project instructions',
     hint('These are the supporting instructions in your draft. Placing or updating them is reviewed here; to remove them, review their removal under Installed files and ownership on this step.'),
-    field('Supporting instructions', control), instructionsEditor(api, control, clients));
+    ...supportingInstructions(api, clients));
 }

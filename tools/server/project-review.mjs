@@ -12,6 +12,7 @@ export function preparedReview(result) {
     ...(result.entries && { entries: result.entries }),
     ...(result.code && { code: result.code }),
     ...(result.reason && { reason: result.reason }),
+    ...(result.code === 'input-missing' && { missingInput: { item: result.item, input: result.input } }),
     diagnostics: result.diagnostics ?? result.problems ?? review?.organization?.denials ?? [],
   };
 }

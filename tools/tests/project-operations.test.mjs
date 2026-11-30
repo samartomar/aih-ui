@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkRenderedSteps, projectPlanReason, readOwnFolder, readProjectOptions, removalSelection, runsClientProgram, unpermittedItems, verifiedPlanFiles } from '../server/project-operations.mjs';
+import { checkRenderedSteps, projectPlanReason, readOwnFolder, readProjectOptions, removalSelection, unpermittedItems, verifiedPlanFiles } from '../server/project-operations.mjs';
+import { applyLimit } from '../server/apply-guard.mjs';
 import { instructionsChange, instructionsFile, instructionsProblem } from '../server/project-instructions.mjs';
 import { currentClaim } from '../server/project-review.mjs';
 
@@ -97,9 +98,10 @@ test('a claim without a client belongs only to the instructions block or the swi
 });
 
 test('native plugin commands are review only', () => {
-  assert.equal(runsClientProgram({ steps: [{ op: 'write' }] }), false);
-  assert.equal(runsClientProgram({ steps: [{ op: 'plugin', commands: [] }] }), true);
-  assert.equal(runsClientProgram({ steps: [{ op: 'remove', commands: [{}] }] }), true);
+  const kind = step => applyLimit({ request: 'plan', scope: 'project', steps: [{ effect: 'create-file', root: 'project', path: 'a', ...step }] }, tmpdir())?.kind;
+  assert.equal(kind({ op: 'write' }), undefined);
+  assert.equal(kind({ op: 'plugin', commands: [] }), 'program');
+  assert.equal(kind({ op: 'remove', commands: [{}] }), 'program');
 });
 
 test('a recipe needs a permit for every item it places, contains or needs', () => {
