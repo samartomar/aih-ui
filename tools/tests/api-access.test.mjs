@@ -57,7 +57,9 @@ test('an enterprise session reaches no administrator endpoint and changes nothin
     assert.equal(permitted(path, 'POST', 'admin'), true);
   }
   for (const path of ['preview', 'propose', 'recovery', 'status', 'draft', 'package'].map(name => github + name).concat('/api/team-entry/invite',
-    '/api/catalog-sets/select', '/api/workbench-settings/mode', '/api/authoring-edit', '/api/unlisted')) assert.equal(permitted(path, 'POST', 'enterprise'), false, path);
+    '/api/team-entry/invitations', '/api/team-entry/revoke', '/api/workbench-settings/mode', '/api/authoring-edit', '/api/unlisted')) assert.equal(permitted(path, 'POST', 'enterprise'), false, path);
   assert.equal(permitted('/api/unlisted', 'GET', 'enterprise'), false);
+  // The route itself limits a member to the set the published policy names (catalog-sets.test.mjs).
+  assert.equal(accessOf('/api/catalog-sets/select'), 'member');
   for (const method of ['PUT', 'DELETE', 'HEAD', 'OPTIONS']) assert.equal(permitted('/api/packages', method, 'enterprise'), false);
 });

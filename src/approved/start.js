@@ -158,7 +158,9 @@ function render(focus = false, refresh = false) {
   const draft = { ...emptyDraft(), ...(saved ?? legacy) };
   if (legacy && store(draftKey, draft)) store(legacyKey, null);
   function saveDraft(value) {
-    if (!store(draftKey, value)) status('This browser does not allow saving. Export the setup to keep it.');
+    const saved = store(draftKey, value);
+    if (!saved) status('This browser does not allow saving. Export the setup to keep it.');
+    return saved;
   }
   const activePolicy = () => managedMode() ? currentPolicy() : publishedSelection();
   const published = activePolicy();
@@ -181,6 +183,7 @@ function render(focus = false, refresh = false) {
         (!available.itemClients || available.itemClients[item.id]?.includes(client)));
     },
     changeCatalogChoices(items, catalogChoices) { Object.assign(draft, { items, catalogChoices }); saveDraft(draft); },
+    storeDraft: value => saveDraft(value),
     replaceDraft(value) {
       inputsByWorkspace.delete(draftKey);
       saveDraft(value);

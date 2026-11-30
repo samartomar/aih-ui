@@ -1,6 +1,7 @@
 // Authored changes for a personal project: read a local source folder, review the exact Core change it declares,
 // apply it, update it from a changed revision, and remove it. Every review is bound to the source folder's digest, the
 // project folder's identity and one Workbench session; a source that changed after the review is refused before Core runs.
+import { publicMessage } from './public-message.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -246,7 +247,7 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
         identities: Object.fromEntries(chosen.map(id => [id, documents.get(id).identity])) };
       return { ...prepared, ...(entries && { entries }), id: review.id, project: bound.project, operation, path, digest: read.digest };
     } catch (error) {
-      return unavailable('Core could not prepare this change: ' + (error?.message ?? 'unknown error'));
+      return unavailable('Core could not prepare this change: ' + publicMessage(error, 'unexpected error'));
     } finally { lock.busy = false; }
   }
 

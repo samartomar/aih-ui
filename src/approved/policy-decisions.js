@@ -1,6 +1,10 @@
 import { action, facts, field, hint, input, node, section } from './dom.js';
 
 const endpoint = '/api/enterprise/github/';
+const recordStates = { 'matches-policy': 'Names this exact policy', 'changed-after-publication': 'Changed after the policy was published · not shown',
+  missing: 'No record beside the policy', invalid: 'Unreadable record', 'policy-changed': 'Names other policy bytes', unchecked: 'GitHub could not be asked when it changed' };
+export const recordStatusText = status => recordStates[status] ?? status;
+
 export async function policyRequest(route, body, signal) {
   const response = await fetch(endpoint + route, body === undefined ? { signal, cache: 'no-store' }
     : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
@@ -83,7 +87,8 @@ export function explainChoice(api, item) {
       if (api.signal.aborted) return;
       const { team, scan, core, publisher } = value;
       const opinion = section('Team opinion', facts([['Owner', team.owner ?? 'No accountable person recorded'], ['Organization', team.organization],
-        ['Prepared by', team.preparedBy], ['Policy record', team.recordStatus]]));
+        [team.preparedByStatus === 'opened-the-merged-pull-request' ? 'Prepared by' : 'Prepared by (declared)', team.preparedBy],
+        ['Policy record', recordStatusText(team.recordStatus)]]));
       for (const note of team.notes) opinion.append(facts([['Reviewer (declared)', note.reviewer], ['Opinion', note.disposition === 'false-alarm' ? 'False alarm' : 'Accepted risk'],
         ['Reason', note.reason], ['Finding', note.finding], ['Evidence SHA-256', note.summarySha256],
         ['Applies to the current assessment', note.current ? 'Yes' : 'No · reconsider']]));

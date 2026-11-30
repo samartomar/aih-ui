@@ -1,14 +1,27 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 export const catalogRepository = 'https://github.com/samartomar/aih-catalog';
 export const catalogInputError = message => Object.assign(Error(message), { code: 'CATALOG_INPUT_INVALID', status: 400 });
 
-// The host chooses the snapshot, and Catalog validates each exact document.
+// Set by the service entry point from the host's own request, never from a browser's input.
+let host;
+export function setHostCatalog(value) {
+  host = value && typeof value.directory === 'string' ? value : undefined;
+}
+const named = directory => host && directory && resolve(host.directory) === resolve(directory) ? host : undefined;
+// The host verified this snapshot against its Git commit. Any other read of the same folder carries no pin.
+export const verifiedSnapshot = directory => named(directory)?.snapshot;
+export const unverifiedReason = directory => named(directory)?.reason;
+
 export async function readCatalogSnapshot(inputRoot, readContent) {
-  const snapshot = JSON.parse(await readFile(join(inputRoot, 'public', 'catalog.json'), 'utf8'));
-  const { data, documents } = snapshot;
+  return parseCatalogSnapshot(verifiedSnapshot(inputRoot) ?? JSON.parse(await readFile(join(inputRoot, 'public', 'catalog.json'), 'utf8')), readContent);
+}
+
+// The host chooses the snapshot, and Catalog validates each exact document.
+export function parseCatalogSnapshot(snapshot, readContent) {
+  const { data, documents } = snapshot ?? {};
   if (typeof data?.commit !== 'string' || !/^[a-f0-9]{40}$/.test(data.commit) || data.repository !== catalogRepository ||
       !Array.isArray(documents) || !Array.isArray(data.files) || !documents.length) {
     throw catalogInputError('A pinned Catalog data manifest and its content documents are required.');

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { homeEnvironment } from './consumer/home-environment.mjs';
 import { createApprovedPersonal } from './server/approved-personal.mjs';
 import { createLocalCatalog } from './workbench/local-catalog.mjs';
+import { verifyCatalogInputs } from './workbench/catalog-verification.mjs';
 
 const [consumerArg, project] = process.argv.slice(2);
 if (!consumerArg) throw new Error('Pass an installed consumer with reviewed Catalog inputs and source-cache.json.');
@@ -22,7 +23,7 @@ if (!project) {
     process.exitCode = result.status ?? 1;
   } finally { await rm(root, { recursive: true, force: true }); }
 } else {
-  const catalog = await createLocalCatalog(consumer);
+  const catalog = await createLocalCatalog(consumer, undefined, consumer, {}, await verifyCatalogInputs({ consumer, directory: consumer }));
   const native = createApprovedPersonal({ consumer, catalog: () => catalog, sourceConsumer: consumer, project });
   const framework = catalog.catalog.frameworks.find(row => row.id === 'superpowers');
   const itemId = 'superpowers.skill.brainstorming';

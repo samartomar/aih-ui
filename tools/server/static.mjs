@@ -8,7 +8,7 @@
  */
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
-import { extname } from "node:path";
+import { extname, relative, sep } from "node:path";
 
 import { classifyRequestPath } from "../preview-request.mjs";
 
@@ -21,8 +21,14 @@ const MIME = {
   ".woff2": "font/woff2",
 };
 
-export function createStaticServer(root, handleApi) {
+/** `assets` lists every page file that may be served, relative to `root`. Nothing else in the run directory is reachable. */
+export function createStaticServer(root, handleApi, { assets } = {}) {
   return createServer(async (request, response) => {
+    // A name another site resolves to this address is not this Workbench.
+    if (![`127.0.0.1:${request.socket.localPort}`, `localhost:${request.socket.localPort}`].includes(request.headers.host)) {
+      response.writeHead(403, { "content-type": "text/plain; charset=utf-8" }).end("forbidden");
+      return;
+    }
     // The API is checked first and owns its own paths. Its handler returns false
     // for anything it does not claim, and the static path takes over from there.
     let pathname;
@@ -48,6 +54,10 @@ export function createStaticServer(root, handleApi) {
       return;
     }
     const { file } = classified;
+    if (assets && !assets.has(relative(root, file).split(sep).join("/"))) {
+      response.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("not found");
+      return;
+    }
     let body;
     try {
       body = readFileSync(file);

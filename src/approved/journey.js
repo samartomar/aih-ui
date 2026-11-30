@@ -2,7 +2,7 @@ import {checkedFiles, sourceFiles} from './source-files.js';
 import { action, checkbox, download, downloadJson, facts, field, fileField, hint, input, link, node, section } from './dom.js';
 import { repositoryScan } from './repository-scan.js';
 import { installedVersionInputs, installedVersions, renderVersionSets, versionUnavailable } from './versions.js';
-import { catalogSets, pinnedInputs } from './catalog-sets.js';
+import { catalogSets, pinnedInputs, policyCatalogSet } from './catalog-sets.js';
 import { contractMatrix, inputIdentities, planInputs } from './input-identities.js';
 import { organizationIdentity } from './policy-identity.js';
 import { compareDecisions } from './policy-decisions.js';
@@ -324,6 +324,7 @@ function plan(host, api) {
   }
   const output = node('div', null, 'ix-stack');
   if (data.hostMode === 'read-only') details.append(setupInputsPanel(api, selected, eligibleClients));
+  if (data.verification?.reason && data.verification.declared) details.append(hint(data.verification.reason + ' Plans made here carry no Catalog data pin.'));
   if (draft.scope === 'user') details.append(hint('User scope changes this account’s client folders. Core’s review names the exact folder. This host applies project changes only.'));
   if (role === 'enterprise' && data.hostMode === 'read-only') {
     host.append(details);
@@ -384,6 +385,7 @@ export function renderJourney(host, step, api) {
   if (step === 'start') {
     if (role === 'enterprise') {
       host.append(teamEntry(api));
+      if (prepared) host.append(policyCatalogSet(api));
       showEnterprisePolicy(host, api);
       if (prepared) host.append(...(api.published?.source ? [compareDecisions(api, data.items, data.clients)] : []), inputIdentities(api), contractMatrix(api));
       host.append(...guidedSetup(api), link('Choose a Profile', api.route('profiles')));

@@ -15,7 +15,7 @@ const ROUTES = new Set([ROUTE, CAPTURE, CLAIMS, DIAGNOSTICS, MACHINE]);
 const MODES = new Set(['report', 'demo']);
 const OVERAGE = 64 * 1024;
 
-export function createReportAdapter(consumerDir, { project, managed } = {}) {
+export function createReportAdapter(consumerDir, { project, managed, role } = {}) {
   let renderer = null;
   const machine = createMachineTrust({ consumer: consumerDir, managed });
   const reply = (response, code, payload) => response.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
@@ -63,7 +63,7 @@ export function createReportAdapter(consumerDir, { project, managed } = {}) {
         let input;
         try { input = JSON.parse(text); }
         catch { refuse(response, 400, 'INVALID_REQUEST', 'Choose a valid machine trust request.'); return true; }
-        reply(response, 200, await machine.run(input, request.headers['x-aih-client']));
+        reply(response, 200, await machine.run(input, request.headers['x-aih-client'], role?.(request)));
         return true;
       }
       if (pathname === DIAGNOSTICS) {

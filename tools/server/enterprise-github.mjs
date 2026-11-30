@@ -268,7 +268,8 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
       const login = pull?.merged_by?.login;
       if (pull?.number === candidate.number && pull.merged === true && pull.base?.ref === destination.baseBranch &&
           typeof login === 'string' && login) {
-        return { status: 'verified', commit: commit.sha, login, pull: pull.number };
+        return { status: 'verified', commit: commit.sha, login, pull: pull.number,
+          ...(Number.isSafeInteger(pull.user?.id) && typeof pull.user.login === 'string' && { openedBy: { login: pull.user.login, id: pull.user.id } }) };
       }
     }
     return result(failed ? 'lookup-failed' : 'not-found');
@@ -349,10 +350,32 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
     const bytes = await readBlob(entry.sha);
     return { ...parseRecord(bytes, policyText), blobSha: entry.sha, sha256: digestOf(bytes), text: bytes.toString('utf8') };
   }
+  // The record that counts is the one in the commit that last changed the policy. A later change to it was never reviewed with the policy.
+  async function publishedRecord(headSha, policyText) {
+    const path = destination.policyPath;
+    let change;
+    try { [change] = await repo('/commits?' + new URLSearchParams({ sha: headSha, path, per_page: '1' })) ?? []; } catch { /* Reported below. */ }
+    const atHead = await recordAt(headSha, policyText);
+    if (atHead.status === 'missing' && !SHA.test(change?.sha)) return atHead;
+    if (!SHA.test(change?.sha)) return { status: 'unchecked' };
+    const atChange = await recordAt(change.sha, policyText);
+    return atChange.blobSha === atHead.blobSha ? { ...atChange, commit: change.sha } : { status: 'changed-after-publication', commit: change.sha };
+  }
+  // The Catalog revisions the published policy names, read before any prepared inputs are matched with it.
+  async function publishedPins() {
+    configured();
+    const [commitSha] = await Promise.all([ref(destination.baseBranch), repositoryMetadata()]);
+    const entry = await entryAt((await gitCommit(commitSha)).tree.sha, destination.policyPath);
+    checked(plainFile(entry), 'The configured revision has no organization policy at this path.', 404);
+    const document = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readBlob(entry.sha)));
+    return (Array.isArray(document?.sources?.published) ? document.sources.published : [])
+      .filter(pin => typeof pin?.repository === 'string' && SHA.test(pin.commit ?? '')).map(({ repository, commit }) => ({ repository, commit }));
+  }
   // Each step starts at the first parent of the previous change, so history follows the reviewed branch.
   async function policyHistory(limit = 5) {
     const path = destination.policyPath, revisions = [];
-    let cursor = await ref(destination.baseBranch);
+    const head = await ref(destination.baseBranch);
+    let cursor = head;
     while (cursor && revisions.length < limit) {
       const [change] = await repo('/commits?' + new URLSearchParams({ sha: cursor, path, per_page: '1' })) ?? [];
       if (!SHA.test(change?.sha)) break;
@@ -362,10 +385,11 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
         const text = (await readBlob(entry.sha)).toString('utf8');
         let parsed = null;
         try { parsed = JSON.parse(text); } catch { /* An unreadable earlier revision has no comparable entries. */ }
-        const { status, record, sha256 } = await recordAt(change.sha, text);
+        // The active revision is read as members read it. An earlier one is read at its own commit.
+        const { status, record, sha256 } = revisions.length ? await recordAt(change.sha, text) : await publishedRecord(head, text);
         revisions.push({ commit: change.sha, blobSha: entry.sha, sha256: digestOf(Buffer.from(text)), policy: parsed,
           publisher: await publisherOf(change.sha, path), recordStatus: status, recordSha256: sha256 ?? null,
-          record: status === 'verified' ? record : null });
+          record: status === 'matches-policy' ? record : null });
       }
       cursor = commit.parents?.[0]?.sha;
     }
@@ -605,7 +629,7 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
     return { receipt };
   }
 
-  const exchange = createPolicyExchange({ checked, exactKeys, comparisonIs, configured, access, readPolicy, recordAt, policyHistory, publisherOf,
+  const exchange = createPolicyExchange({ checked, exactKeys, comparisonIs, configured, access, readPolicy, publishedRecord, policyHistory, publisherOf,
     recordContent, proposalOf, handlers: () => policy, destination, problem });
   const routes = new Map([
     ...exchange,
@@ -687,6 +711,6 @@ export function createEnterpriseGithub({ config = hostConfig(process.env), reque
     }
     return { files: read, folders: Object.fromEntries(folders), problems };
   }
-  return { handle, readPolicy, readProfiles, readConfig, access, setPolicyHandlers, hasDestination, destination: problem ? null : destination,
+  return { handle, readPolicy, publishedPins, readProfiles, readConfig, access, setPolicyHandlers, hasDestination, destination: problem ? null : destination,
     selfScan: { selectRevision, revisionFiles } };
 }

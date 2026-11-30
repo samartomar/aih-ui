@@ -1,3 +1,4 @@
+import { publicMessage } from './public-message.mjs';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -314,7 +315,7 @@ export async function previewProjectOperation(modules, { source, items, clients,
 }
 
 export const operationRefusal = error => error?.refusal ??
-  { status: 'unavailable', reason: error?.message ?? 'The operation could not be prepared.' };
+  { status: 'unavailable', reason: publicMessage(error, 'The operation could not be prepared.') };
 
 /** Catalog's other public entries are opened only by the operations that read a source. */
 export function operationModules(loadPublic, consumer, reader) {

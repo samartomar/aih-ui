@@ -149,9 +149,11 @@ export function createMachineTrust({ consumer, managed = () => false }) {
   }
 
   return {
-    async run(input, session) {
+    // `role` is the signed-in role of the session, when this host requires one. The page cannot name it.
+    async run(input, session, role) {
       if (typeof session !== 'string' || !/^[a-f0-9-]{36}$/.test(session)) return invalid('Open a current Workbench review session.');
       if (!input || typeof input !== 'object') return invalid('Choose a machine trust operation.');
+      if (input.action === 'apply' && role === 'admin') return { status: 'refused', code: 'ADMIN_ROUTE', reason: 'Machine trust changes are not applied from an administrator session.', applyRefused: reviewOnly };
       if (input.action === 'apply') return { status: 'refused', ...reviewOnly, applyRefused: reviewOnly };
       if (input.action === 'verify-session' && managedHost()) return sessionRefusal;
       if (busy) return unavailable('Another machine trust operation is in progress.');

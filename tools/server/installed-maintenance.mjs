@@ -121,7 +121,7 @@ export function createInstalledMaintenance({ consumer, project, catalog, store, 
       if (inventory.status !== 'ready') return inventory;
       const state = await store.project(project);
       const planner = await catalog?.().catch(() => null);
-      const catalogData = planner?.catalog?.data ? { repository: planner.catalog.data.repository, commit: planner.catalog.data.commit } : null;
+      const catalogData = planner?.verified !== false && planner?.catalog?.data ? { repository: planner.catalog.data.repository, commit: planner.catalog.data.commit } : null;
       const reads = new Map();
       const sourceReads = async path => { if (!reads.has(path)) reads.set(path, changes ? changes.read({ path, binding: project }) : null); return reads.get(path); };
       const installed = [], suggestions = [];

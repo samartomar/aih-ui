@@ -1,4 +1,5 @@
 import { isAbsolute } from 'node:path';
+import { verificationFacts, verifyCatalogInputs } from '../workbench/catalog-verification.mjs';
 import { createLocalCatalog } from '../workbench/local-catalog.mjs';
 import { createApprovedPersonal } from './approved-personal.mjs';
 import { createEnterprisePolicy } from './enterprise-core-policy.mjs';
@@ -8,13 +9,19 @@ import { createScanRuns } from './scan-runs.mjs';
 import { createSourceAssociation } from './source-association.mjs';
 import { authoredOperation, readProjectOptions } from './project-operations.mjs';
 import { createProjectBatch } from './project-batch.mjs';
-import { callServiceAsync as callService } from './service-client.mjs';
+import { callServiceAsync as callService, HOST_CATALOG } from './service-client.mjs';
 import { createToolHostCheck } from './tool-host-check.mjs';
 import { managedRefused } from './managed-host.mjs';
 import { createInstalledRoutes } from './installed-routes.mjs';
 
 export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT, inputs, stateDirectory } = {}) {
-  const callServiceAsync = (dir, request) => callService(dir, request, { env: inputs?.env });
+  const toolConsumer = inputs?.directory ?? process.env.AIH_APPROVED_CATALOG_INPUTS ?? process.env.AIH_APPROVED_TOOL_CONSUMER ?? consumerDir;
+  const versions = Object.fromEntries((summary?.packages ?? []).map(pkg => [pkg.name, pkg.version]));
+  // One verified snapshot serves the planner, every service call and policy matching.
+  const verification = inputs?.verification ?? (isAbsolute(toolConsumer) ? await verifyCatalogInputs({ consumer: consumerDir, directory: toolConsumer, versions }) : undefined);
+  const verified = verification?.status === 'verified';
+  const env = { ...inputs?.env, [HOST_CATALOG]: { directory: toolConsumer, ...(verified ? { snapshot: verification.snapshot } : { reason: verification?.reason }) } };
+  const callServiceAsync = (dir, request) => callService(dir, request, { env });
   const published = await callServiceAsync(consumerDir, { op: 'approvedCatalog' });
   if (!published.ok) throw new Error(`Catalog interface could not load: ${published.error}`);
   if (published.state === 'legacy') return null;
@@ -25,23 +32,29 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
     code: 'MANAGED_PROJECT',
     reason: 'This host uses an organization policy for project changes. Open the Enterprise User setup to review and apply changes.',
   };
-  const toolConsumer = inputs?.directory ?? process.env.AIH_APPROVED_CATALOG_INPUTS ?? process.env.AIH_APPROVED_TOOL_CONSUMER ?? consumerDir;
-  const versions = Object.fromEntries((summary?.packages ?? []).map(pkg => [pkg.name, pkg.version]));
   let planner, assessmentCheck, planInputs;
   const catalogPlanner = () => planner ??= isAbsolute(toolConsumer)
-    ? createLocalCatalog(consumerDir, undefined, toolConsumer, versions).catch(() => null) : Promise.resolve(null);
+    ? createLocalCatalog(consumerDir, undefined, toolConsumer, versions, verification).catch(() => null) : Promise.resolve(null);
+  // An organization policy names a Catalog commit. Inputs that were not checked against one cannot match it.
+  const verifiedPlanner = async () => {
+    const source = await catalogPlanner();
+    if (!source || verified) return source;
+    const reason = verification?.reason ?? 'The prepared Catalog data was not checked against its Git commit.';
+    throw Object.assign(Error(reason), { policyState: 'inputs-unavailable', enterpriseStatus: 422,
+      refusal: { status: 'unavailable', code: 'CATALOG_NOT_VERIFIED', reason } });
+  };
   const personal = createApprovedPersonal({ consumer: consumerDir, catalog: catalogPlanner,
     sourceConsumer: toolConsumer, project });
-  const enterprise = createEnterpriseExecution({ consumer:consumerDir, catalog:catalogPlanner,
+  const enterprise = createEnterpriseExecution({ consumer:consumerDir, catalog:verifiedPlanner,
     sourceConsumer:toolConsumer, project,
     readPolicy:enterpriseGithub && (() => enterpriseGithub.readPolicy()) });
   const batch = createProjectBatch({ project, managed: managedProject, item: id => items.get(id), createApi: folder => managedProject
-    ? createEnterpriseExecution({ consumer: consumerDir, catalog: catalogPlanner, sourceConsumer: toolConsumer, project: folder,
+    ? createEnterpriseExecution({ consumer: consumerDir, catalog: verifiedPlanner, sourceConsumer: toolConsumer, project: folder,
       readPolicy: () => enterpriseGithub.readPolicy() })
     : createApprovedPersonal({ consumer: consumerDir, catalog: catalogPlanner, sourceConsumer: toolConsumer, project: folder }) });
   const toolCheck = createToolHostCheck({ consumer: consumerDir, catalog: catalogPlanner, project,
     readPolicy: managedProject ? () => enterpriseGithub.readPolicy() : undefined });
-  const policyHandlers = createEnterprisePolicy({consumer:consumerDir, published, summary, catalog:catalogPlanner});
+  const policyHandlers = createEnterprisePolicy({consumer:consumerDir, published, summary, catalog:verifiedPlanner});
   const evidenceFor = async ids => {
     const chosen = ids.map(id => items.get(id)).filter(Boolean).slice(0, 256);
     const result = chosen.length ? await callServiceAsync(consumerDir, { op: 'policyEvidence', items: chosen.map(({ id, scanKey }) => ({ id, scanKey })) }) : { evidence: [] };
@@ -53,25 +66,25 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
       ...(selection.policyAuthoring?.rules ?? []).filter(rule => rule.kind === 'item').map(rule => rule.subject)])];
     const [evidence, identities] = await Promise.all([evidenceFor(ids), callServiceAsync(consumerDir, { op: 'inputIdentities' })]);
     const used = new Set([...ids.map(id => id.split('/')[0]), ...(selection.policyAuthoring?.rules ?? []).map(rule => rule.subject)]);
-    return { evidence, catalog: identities.catalogPin ?? (({ repository, commit }) => ({ repository, commit }))((await catalogPlanner()).catalog.data),
+    return { evidence, catalog: identities.catalogPin ?? (({ repository, commit }) => ({ repository, commit }))((await verifiedPlanner()).catalog.data),
       sources: (identities.sources ?? []).filter(row => used.has(row.sha256)).map(({ framework, sha256, pins }) => ({ framework, sha256, pins })) };
   };
   const activate = () => enterpriseGithub?.setPolicyHandlers({ ...policyHandlers, evidenceFor,
     reviewPolicy: async (selection, compare) => policyHandlers.reviewPolicy(selection, compare && { ...compare, installed: await enterprise.installed() }),
     recordFacts, installed: () => enterprise.installed() });
-  activate();
   const installedRoutes = createInstalledRoutes({ consumer: consumerDir, project, managed: managedProject, catalog: catalogPlanner, stateDirectory });
   const invalidate = () => { personal.close(); installedRoutes.close(); void enterprise.close(); void batch.close(); };
-  const catalog = { ...published, items: published.items.map(({ scanKey, ...item }) => item) };
+  const catalog = { ...published, verification: verificationFacts(verification), items: published.items.map(({ scanKey, ...item }) => item) };
   const reply = (response, status, value) => response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
   }).end(JSON.stringify(value));
-  const scanRuns = createScanRuns({ consumerDir, stateDirectory, env: inputs?.env, frameworks: (published.frameworks ?? []).map(({ id, name }) => ({ id, name })) });
+  const scanRuns = createScanRuns({ consumerDir, stateDirectory, env, frameworks: (published.frameworks ?? []).map(({ id, name }) => ({ id, name })) });
   const selfScan = createOrgSelfScan({ consumerDir, enterpriseGithub, scanRuns, stateDirectory, env: inputs?.env });
   const association = createSourceAssociation({ consumerDir, scanRuns, project, env: inputs?.env });
   return {
     catalog: () => catalog,
-    identities: { published },
+    identities: { published, verification: verificationFacts(verification) },
+    env,
     // Nothing reviewed on one set of Catalog inputs, or still being prepared on it, survives a change of set.
     activate() { invalidate(); activate(); },
     close: invalidate,
@@ -232,12 +245,12 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         }
         try {
           const { response: result } = source.prepareSelection(selected, params.get('client'));
-          const { repository, commit } = source.catalog.data;
+          const pin = source.planning.data;
           const used = new Set((result.plan.plan ?? []).flatMap(step => step.from?.sourceId ? [step.from.sourceId] : []));
           const frameworks = new Set(selected.map(item => item.framework));
           planInputs ??= callServiceAsync(consumerDir, { op: 'inputIdentities' });
           const { sources = [], profiles = [] } = await planInputs;
-          reply(response, 200, { status: result.plan.status, source: { repository, commit }, pins: { catalog: { repository, commit },
+          reply(response, 200, { status: result.plan.status, source: pin, verification: verificationFacts(verification), pins: { catalog: pin,
             sources: sources.filter(row => frameworks.has(row.sha256)).map(row => ({ framework: row.framework, sha256: row.sha256,
               pins: row.pins.filter(pin => used.has(pin.id) || pin.commit) })),
             packages: (summary?.packages ?? []).map(({ name, version, sha256, commit }) => ({ name, version, sha256, commit })),

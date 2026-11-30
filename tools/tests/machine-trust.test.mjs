@@ -89,6 +89,16 @@ for (const managed of [false, true]) {
   });
 }
 
+test('the administrator refusal comes from the session, never from the request', async t => {
+  const { consumer, state } = await fixture(t);
+  const machine = createMachineTrust({ consumer });
+  const apply = { action: 'apply', confirmed: true };
+  assert.equal((await machine.run({ ...apply, role: 'individual' }, session, 'admin')).code, 'ADMIN_ROUTE');
+  assert.equal((await machine.run({ ...apply, role: 'admin' }, session, 'enterprise')).code, 'REVIEW_ONLY');
+  assert.equal((await machine.run({ ...apply, role: 'admin' }, session)).code, 'REVIEW_ONLY');
+  assert.deepEqual(state.calls, []);
+});
+
 test('a staged certificate is removed when Core cannot review it', async t => {
   const { consumer, state } = await fixture(t, { stuck: true });
   const machine = createMachineTrust({ consumer });

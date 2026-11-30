@@ -51,7 +51,7 @@ export function reviewEffects(result) {
   if (result.planSource) {
     output.push(facts(result.planSource.kind === 'local'
       ? [['Own content folder', result.planSource.path], ['Source SHA-256', result.planSource.fingerprint], ['Catalog data', 'None · own content']]
-      : [['Catalog data', result.planSource.repository], ['Catalog data revision', result.planSource.commit]]));
+      : [['Catalog data', result.planSource.repository], ['Catalog data revision', result.planSource.commit ?? 'None · not checked against a Git commit']]));
   }
   if (result.recipe) output.push(facts([['Recipe', result.recipe.id], ['Recipe SHA-256', result.recipe.sha256], ['Recipe origin', review?.originNote]]));
   if (result.entryFile) output.push(facts([['Client entry file', result.entryFile], ['Owned content', 'One marked block']]));
