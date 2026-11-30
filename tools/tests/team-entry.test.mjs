@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +18,8 @@ async function host(t, { push = true, login = 'owner', target = destination, roo
     if (!account.readable) throw Error('no access');
     return { identity: { login: account.login, id: account.id }, canPropose: account.push };
   } } });
+  await entry.ready?.();
+  const launchFile = join(directory, 'launch-code.txt');
   const server = createServer(async (request, response) => {
     const { pathname } = new URL(request.url, 'http://x');
     if (!await entry.handle(request, response, pathname)) response.end('{"status":"team data"}');
@@ -29,7 +31,9 @@ async function host(t, { push = true, login = 'owner', target = destination, roo
     const response = await fetch(origin + path, body === undefined ? { headers } : { method: 'POST', body: JSON.stringify(body), headers: { origin, 'content-type': 'application/json', ...headers } });
     return { status: response.status, body: await response.json(), cookie: response.headers.get('set-cookie') };
   };
-  return { account, call, entry: (name, body, headers) => call('/api/team-entry/' + name, body, headers), data: headers => call('/api/enterprise/github/policy', undefined, headers), later: ms => { time += ms; } };
+  const launchCode = () => readFile(launchFile, 'utf8').then(text => text.trim(), () => undefined);
+  const signIn = async (role, headers) => call('/api/team-entry/sign-in', { role, launchCode: await launchCode() }, headers);
+  return { account, call, launchCode, signIn, directory, entry: (name, body, headers) => call('/api/team-entry/' + name, body, headers), data: headers => call('/api/enterprise/github/policy', undefined, headers), later: ms => { time += ms; } };
 }
 
 async function root(t) {
@@ -78,11 +82,11 @@ test('an invitation and a session grant no more than GitHub verifies', async t =
   assert.equal((await member.entry('invite', invitation)).status, 403);
   const named = await admin.entry('invite', { ...invitation, login: 'someone-else' });
   assert.equal((await member.entry('accept', { code: named.body.code, confirmed: true })).status, 403);
-  const session = cookieOf(await member.entry('sign-in', { role: 'enterprise' }));
+  const session = cookieOf(await member.signIn('enterprise'));
   assert.equal((await member.call('/api/enterprise/github/preview', {}, session)).status, 403);
-  assert.equal((await member.entry('sign-in', { role: 'admin' })).status, 403);
+  assert.equal((await member.signIn('admin')).status, 403);
   member.account.readable = false;
-  assert.equal((await member.entry('sign-in', { role: 'enterprise' })).status, 503);
+  assert.equal((await member.signIn('enterprise')).status, 503);
   member.later(31_000);
   assert.equal((await member.data(session)).status, 503);
   Object.assign(member.account, { readable: true, id: 99 });
@@ -92,7 +96,7 @@ test('an invitation and a session grant no more than GitHub verifies', async t =
 test('sign-out ends the session on the server and closes every team endpoint', async t => {
   const admin = await host(t, { root: await root(t) });
   assert.equal((await admin.data()).status, 200, 'The configured account opens the host until someone signs out.');
-  const session = cookieOf(await admin.entry('sign-in', { role: 'admin' }));
+  const session = cookieOf(await admin.signIn('admin'));
   assert.equal((await admin.entry('sign-out', {}, session)).body.status, 'signed-out');
   for (const path of [...endpointAccess.keys(), '/api/unlisted', '/api/approved-enterprise-unlisted'].filter(path => !path.startsWith('/api/team-entry/') && !path.endsWith('/config'))) {
     for (const body of [undefined, {}]) assert.equal((await admin.call(path, body, session)).status, 401, path);
@@ -105,7 +109,7 @@ test('sign-out ends the session on the server and closes every team endpoint', a
 
 test('an enterprise session is refused at every administrator endpoint, listed or not', async t => {
   const member = await host(t, { root: await root(t), push: true });
-  const session = cookieOf(await member.entry('sign-in', { role: 'enterprise' }));
+  const session = cookieOf(await member.signIn('enterprise'));
   for (const [path, access] of [...endpointAccess, ['/api/unlisted', 'admin']]) {
     if (path.startsWith('/api/team-entry/')) continue;
     assert.equal((await member.call(path, {}, session)).status, access === 'member' ? 200 : 403, path);
@@ -122,7 +126,7 @@ test('guesses are bounded across inspect and accept, and a valid code does not u
   const answers = await Promise.all(Array.from({ length: 16 }, (_, index) => admin.entry(index % 2 ? 'inspect' : 'accept', { code: guess, confirmed: true })));
   assert.deepEqual([403, 429].map(status => answers.filter(answer => answer.status === status).length), [10, 6]);
   assert.equal((await admin.entry('accept', { code, confirmed: true })).status, 429);
-  assert.equal((await admin.entry('sign-in', { role: 'admin' })).status, 200, 'GitHub sign-in does not depend on invitations.');
+  assert.equal((await admin.signIn('admin')).status, 200, 'GitHub sign-in does not depend on invitations.');
   admin.later(15 * 60 * 1000 + 1);
   assert.equal((await admin.entry('accept', { code, confirmed: true })).status, 200);
 });
@@ -130,6 +134,95 @@ test('guesses are bounded across inspect and accept, and a valid code does not u
 test('a host keeps a bounded number of sessions and replaces the oldest', async t => {
   const admin = await host(t, { root: await root(t) });
   const sessions = [];
-  for (let count = 0; count < 33; count++) sessions.push(cookieOf(await admin.entry('sign-in', { role: 'admin' })));
+  for (let count = 0; count < 33; count++) sessions.push(cookieOf(await admin.signIn('admin')));
   assert.deepEqual([(await admin.data(sessions[0])).status, (await admin.data(sessions[1])).status, (await admin.data(sessions[32])).status], [401, 200, 200]);
+});
+
+test('signing in needs the one-use launch code, which the host never sends', async t => {
+  const admin = await host(t, { root: await root(t) });
+  for (const role of ['admin', 'enterprise']) {
+    const refused = await admin.entry('sign-in', { role });
+    assert.deepEqual([refused.status, refused.body.code, refused.cookie], [403, 'LAUNCH_CODE_REQUIRED', null], role);
+    assert.equal((await admin.entry('sign-in', { role, launchCode: 'A'.repeat(43) })).status, 403);
+  }
+  assert.equal((await admin.data()).status, 200, 'A refused sign-in leaves a host that has no sessions as it was.');
+  const code = await admin.launchCode();
+  assert.match(code, /^[A-Za-z0-9_-]{43}$/);
+  const answers = await Promise.all([1, 2, 3].map(() => admin.entry('sign-in', { role: 'admin', launchCode: code })));
+  assert.deepEqual(answers.map(answer => answer.status).sort(), [200, 403, 403], 'One code opens one session.');
+  const next = await admin.launchCode();
+  assert.notEqual(next, code);
+  for (const answer of [...answers, await admin.entry('state', undefined, cookieOf(answers.find(row => row.status === 200)))]) {
+    assert.equal(JSON.stringify(answer).includes(code) || JSON.stringify(answer).includes(next), false);
+  }
+});
+
+test('an enterprise invitation or session cannot become an administrator', async t => {
+  const shared = await root(t), admin = await host(t, { root: shared });
+  const { body: { code } } = await admin.entry('invite', invitation);
+  const session = cookieOf(await admin.entry('accept', { code, confirmed: true }));
+  assert.equal((await admin.entry('sign-in', { role: 'admin' }, session)).status, 403);
+  assert.equal((await admin.call('/api/enterprise/github/preview', {}, session)).status, 403);
+  assert.equal((await admin.entry('invite', { ...invitation, role: 'admin' }, session)).status, 403);
+});
+
+test('an administrator invitation raises a session only when an administrator session wrote it', async t => {
+  const shared = await root(t), admin = await host(t, { root: shared });
+  const planted = (await admin.entry('invite', { ...invitation, role: 'admin' })).body.code;
+  assert.equal((await admin.entry('inspect', { code: planted })).body.launchCode, true);
+  assert.equal((await admin.entry('accept', { code: planted, confirmed: true })).body.code, 'LAUNCH_CODE_REQUIRED', 'The first administrator session needs the launch code.');
+  const owner = cookieOf(await admin.signIn('admin'));
+  assert.equal((await admin.entry('accept', { code: planted, confirmed: true })).status, 403, 'An invitation from the open host never raises a role by itself.');
+  const issued = (await admin.entry('invite', { ...invitation, role: 'admin' }, owner)).body.code;
+  const member = cookieOf(await admin.entry('accept', { code: (await admin.entry('invite', invitation, owner)).body.code, confirmed: true }));
+  const raised = await admin.entry('accept', { code: issued, confirmed: true }, member);
+  assert.equal(raised.body.role, 'admin');
+  assert.equal((await admin.call('/api/enterprise/github/preview', {}, cookieOf(raised))).status, 200);
+  const fresh = await host(t, { root: shared });
+  const second = (await admin.entry('invite', { ...invitation, role: 'admin' }, owner)).body.code;
+  assert.equal((await fresh.entry('accept', { code: second, confirmed: true })).body.code, 'LAUNCH_CODE_REQUIRED', 'Another host has had no administrator session.');
+  assert.equal((await fresh.entry('accept', { code: second, confirmed: true, launchCode: await fresh.launchCode() })).body.role, 'admin');
+});
+
+test('expired invitations are removed and an administrator can remove an open one', async t => {
+  const shared = await root(t), admin = await host(t, { root: shared }), store = join(shared, 'shared');
+  for (let count = 0; count < 100; count++) assert.equal((await admin.entry('invite', { ...invitation, hours: 1 })).status, 200);
+  assert.equal((await admin.entry('invite', invitation)).status, 429);
+  admin.later(61 * 60 * 1000);
+  const { body: { code } } = await admin.entry('invite', invitation);
+  assert.equal((await readdir(store)).length, 1, 'Expired invitations no longer count.');
+  const listed = await admin.entry('invitations');
+  assert.deepEqual(listed.body.invitations.map(row => row.id), [code.split('.')[0]]);
+  assert.equal(JSON.stringify(listed.body).includes(code.split('.')[1]), false);
+  assert.equal((await admin.entry('revoke', { id: '../../state' })).status, 400);
+  assert.equal((await admin.entry('revoke', { id: code.split('.')[0] })).body.status, 'removed');
+  assert.equal((await admin.entry('inspect', { code })).status, 403);
+  const member = await host(t, { root: shared, push: false, login: 'member' });
+  for (const name of ['invitations', 'revoke']) assert.equal((await member.entry(name, name === 'revoke' ? { id: code.split('.')[0] } : undefined)).status, 403, name);
+});
+
+test('guessing at one invitation or at none does not block another', async t => {
+  const admin = await host(t, { root: await root(t) });
+  const [first, second] = [(await admin.entry('invite', invitation)).body.code, (await admin.entry('invite', invitation)).body.code];
+  for (let count = 0; count < 12; count++) {
+    await admin.entry('inspect', { code: first.slice(0, 37) + 'A'.repeat(43) });
+    await admin.entry('inspect', { code: '00000000-0000-4000-8000-000000000000.' + 'A'.repeat(43) });
+  }
+  assert.equal((await admin.entry('inspect', { code: first })).status, 429);
+  assert.equal((await admin.entry('inspect', { code: second })).status, 200);
+});
+
+test('a malformed login or a planted invitation is refused, never a host failure', async t => {
+  const shared = await root(t), admin = await host(t, { root: shared }), store = join(shared, 'shared');
+  assert.equal((await admin.entry('invite', { ...invitation, login: ['owner'] })).status, 400);
+  const { body: { code } } = await admin.entry('invite', invitation);
+  const [id] = code.split('.'), path = join(store, id + '.json'), value = JSON.parse(await readFile(path, 'utf8'));
+  for (const change of [{ createdBy: undefined }, { login: ['owner'] }, { createdBy: 'owner' }, { expires: '9' }, { organization: 1 }]) {
+    await writeFile(path, JSON.stringify({ ...value, ...change }));
+    for (const [name, body] of [['inspect', { code }], ['accept', { code, confirmed: true }]]) {
+      const answer = await admin.entry(name, body);
+      assert.ok([403, 429].includes(answer.status), JSON.stringify([change, answer.body]));
+    }
+    admin.later(16 * 60 * 1000);
+  }
 });

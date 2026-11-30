@@ -4,6 +4,7 @@ import {join,resolve} from 'node:path';
 import {chromium} from 'playwright';
 import {createPrototypeServer} from './local-server.mjs';
 import {createLocalCatalog} from './local-catalog.mjs';
+import { verifyCatalogInputs } from './catalog-verification.mjs';
 import {loadPublic} from './local-packages.mjs';
 import {buildPolicyDraft} from './policy-draft.mjs';
 const [consumer,output,sourceCache,extensionsSourceCache] = process.argv.slice(2);
@@ -28,7 +29,7 @@ try {
   assert.equal((await post('catalog-plan',{items:[other],client:'claude-code'})).policy.value.admitted,false);
   await post('catalog-plan',{items:['unknown.item'],client:'claude-code'},400);
   const {api:contracts}=await loadPublic(consumer,'@aihq/core','./contracts');
-  const local=await createLocalCatalog(consumer,sourceCache),parts=local.catalogPreview([allowed],'claude-code').requestParts;
+  const local=await createLocalCatalog(consumer,sourceCache,consumer,{},await verifyCatalogInputs({consumer,directory:consumer})),parts=local.catalogPreview([allowed],'claude-code').requestParts;
   const request={...parts,schema:'urn:aihq:core:plan-request:0.1.0',mode:'enterprise',scope:'project',target:{project:session.enterprise.project,client:{id:'claude-code',surface:'cli'}}};
   const unknown=structuredClone(request);unknown.contents[0].framework.id='unknown-framework';for(const step of unknown.plan.plan)if(step.framework==='guide')step.framework='unknown-framework';
   assert.equal((await contracts.previewAdmission({organization:draft.policy,request:unknown})).value.admitted,false);

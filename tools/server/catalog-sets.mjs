@@ -43,44 +43,68 @@ async function pinOf(directory) {
  * Opens one supported Catalog revision at a time. `build` makes the complete adapter for a set, so frameworks,
  * evidence, plans and policy checks all read the same inputs. A review prepared on another set cannot be applied.
  */
-export async function createCatalogSets({ build, directories = configuredSets(), service, packages = [] }) {
+export async function createCatalogSets({ build, directories = configuredSets(), service, packages = [], verify, authority }) {
   const initial = await build();
+  // Building an adapter changes nothing on this host. Policy handlers follow only the set that is open.
+  initial?.activate?.();
   const sets = new Map();
   const defaultPin = initial?.identities?.published.catalogPin ?? null;
-  const first = { commit: defaultPin?.commit ?? null, pin: defaultPin, adapter: initial, env: {} };
+  const first = { commit: defaultPin?.commit ?? null, pin: defaultPin, adapter: initial, env: initial?.env ?? {} };
+  const label = defaultPin?.commit ?? initial?.identities?.verification?.declared?.commit;
   sets.set(first.commit, first);
+  const refused = [];
   for (const directory of directories) {
     const pin = await pinOf(directory);
-    if (!pin || sets.has(pin.commit)) continue;
-    sets.set(pin.commit, { commit: pin.commit, pin, directory,
+    if (!pin) { refused.push({ commit: null, reason: 'A further prepared Catalog folder could not be read.' }); continue; }
+    if (pin.commit === label || sets.has(pin.commit)) {
+      refused.push({ commit: pin.commit, reason: 'A second prepared folder names a commit this host already holds. It was not opened.' });
+      continue;
+    }
+    const verification = await verify(directory);
+    if (verification.status !== 'verified' || verification.checked.commit !== pin.commit) {
+      refused.push({ commit: pin.commit, reason: verification.reason ?? 'The prepared Catalog data was not checked against its Git commit.' });
+      continue;
+    }
+    sets.set(pin.commit, { commit: pin.commit, pin, directory, verification,
       env: { AIH_APPROVED_CATALOG_INPUTS: directory, AIH_APPROVED_TOOL_CONSUMER: directory, AIH_APPROVED_CATALOG_CONTENT: undefined } });
   }
   let active = first, changing = Promise.resolve();
 
-  async function adapterOf(set) {
+  // Two requests for one set share one build.
+  const adapterOf = set => set.opening ??= openAdapter(set).catch(error => { set.opening = undefined; throw error; });
+  async function openAdapter(set) {
     if (set.adapter) return set.adapter;
-    const adapter = await build({ directory: set.directory, env: set.env });
+    const adapter = await build({ directory: set.directory, env: set.env, verification: set.verification });
     const { published } = adapter.identities;
     if (published.catalogPin?.commit !== set.commit) {
       adapter.close();
       throw Error(published.problems?.[0] ?? 'The prepared Catalog data could not be opened.');
     }
+    set.env = adapter.env ?? set.env;
     return (set.adapter = adapter);
   }
 
   function select(set) {
     const run = changing.then(async () => {
       const adapter = await adapterOf(set);
-      if (active !== set) active.adapter.close();
+      const previous = active;
       active = set;
       adapter.activate?.();
+      if (previous !== set) previous.adapter.close();
     });
     changing = run.catch(() => {});
     return run;
   }
 
   const listing = () => [...sets.values()].map(set => ({ commit: set.commit, repository: set.pin?.repository ?? null,
-    active: set === active, default: set === first }));
+    active: set === active, default: set === first, verified: Boolean(set.pin),
+    ...(set.pin && { checked: (set.verification ?? set.adapter?.identities?.verification)?.checked ?? null }) }));
+
+  // On an organization's host a member may open only the verified set the published policy names.
+  async function policySet() {
+    const pins = await authority.policyPins();
+    return [...sets.values()].find(set => set.pin && pins.some(pin => pin.repository === set.pin.repository && pin.commit === set.pin.commit)) ?? null;
+  }
 
   async function compare(target, ids) {
     const before = active, adapter = await adapterOf(target);
@@ -132,7 +156,11 @@ export async function createCatalogSets({ build, directories = configuredSets(),
       return reply(405, { status: 'refused', reason: 'Submit a JSON request from the Workbench.' });
     }
     if (!active.adapter.identities) return reply(409, { status: 'unavailable', reason: 'This host has no prepared Catalog inputs.' });
-    if (pathname === '/api/catalog-sets') return reply(200, { status: 'ready', sets: listing() });
+    if (pathname === '/api/catalog-sets') {
+      let policy;
+      if (authority?.managed) policy = await policySet().then(set => set ? { status: 'held', commit: set.commit, active: set === active } : { status: 'not-held' }, () => ({ status: 'unavailable' }));
+      return reply(200, { status: 'ready', sets: listing(), refused, ...(policy && { policy }) });
+    }
     if (pathname === '/api/contract-matrix') {
       return reply(200, { status: 'ready', ...await describe('contractMatrix', active, { versions: Object.fromEntries(packages.map(row => [row.name, row.version])) }) });
     }
@@ -140,13 +168,16 @@ export async function createCatalogSets({ build, directories = configuredSets(),
       const set = active;
       if (!identities.has(set.commit)) identities.set(set.commit, await describe('inputIdentities', set));
       return reply(200, { status: 'ready', packages: packages.map(({ name, version, sha256, commit }) => ({ name, version, sha256, commit })),
-        ...identities.get(set.commit) });
+        verification: set.adapter?.identities?.verification, ...identities.get(set.commit) });
     }
     const input = await jsonBody(request, 64 * 1024);
     const set = sets.get(input?.commit);
     if (!set || !commitIs(set.commit)) return reply(404, { status: 'unavailable', reason: 'This host has no prepared Catalog data for that commit.' });
     try {
       if (pathname.endsWith('/select')) {
+        if (authority?.managed && await authority.role(request) !== 'admin' && await policySet().catch(() => null) !== set) {
+          return reply(403, { status: 'refused', reason: 'You can open only the Catalog data the published organization policy names. Ask an administrator to open other data.' });
+        }
         await select(set);
         return reply(200, { status: 'ready', active: set.pin, sets: listing() });
       }

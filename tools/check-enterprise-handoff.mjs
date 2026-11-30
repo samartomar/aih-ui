@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { homeEnvironment } from './consumer/home-environment.mjs';
 import { createLocalCatalog } from './workbench/local-catalog.mjs';
+import { verifyCatalogInputs } from './workbench/catalog-verification.mjs';
 import { createEnterprisePolicy } from './server/enterprise-core-policy.mjs';
 import { createEnterpriseExecution } from './server/enterprise-core-execution.mjs';
 import { selectedClientTarget } from './workbench/client-target.mjs';
@@ -40,7 +41,7 @@ async function checkEnterpriseHandoff(dir) {
     assert.deepEqual(await readdir(project), []);
     assert.deepEqual(await readdir(home, {recursive:true}), initialHome);
   }
-  const parts = await createLocalCatalog(consumer);
+  const parts = await createLocalCatalog(consumer, undefined, consumer, {}, await verifyCatalogInputs({ consumer, directory: consumer }));
   const catalog = async () => parts;
   const framework = parts.catalog.frameworks.find(f => f.id === 'superpowers');
   const skill = 'superpowers.skill.brainstorming', blockedSkill = 'superpowers.skill.writing-plans';

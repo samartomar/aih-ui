@@ -1,9 +1,9 @@
-import { buildPackage, compareEvidence, compareRevisions, effectiveOf, identityOf, readPackage, readRecord } from './policy-record.mjs';
+import { buildPackage, compareEvidence, compareRevisions, effectiveOf, identityOf, preparedByOf, readPackage, readRecord } from './policy-record.mjs';
 
 const MAX_FILE = 1024 * 1024;
 
 // Read-only views of the published policy: its record, history, export and the owners of each decision.
-export function createPolicyExchange({ checked, exactKeys, comparisonIs, configured, access, readPolicy, recordAt, policyHistory, publisherOf,
+export function createPolicyExchange({ checked, exactKeys, comparisonIs, configured, access, readPolicy, publishedRecord, policyHistory, publisherOf,
   recordContent, proposalOf, handlers, destination, problem }) {
   const ready = () => {
     const policy = handlers();
@@ -11,20 +11,21 @@ export function createPolicyExchange({ checked, exactKeys, comparisonIs, configu
     return policy;
   };
   const revisionOf = row => ({ commit: row.commit, blobSha: row.blobSha, sha256: row.sha256, publisher: row.publisher, entries: row.policy?.entries?.length ?? null,
-    recordStatus: row.recordStatus, recordSha256: row.recordSha256, record: row.record });
+    recordStatus: row.recordStatus, recordSha256: row.recordSha256, record: row.record, preparedBy: preparedByOf(row.record, row.publisher) });
 
   async function readPublished() {
     configured();
     ready();
     const { content, selection, source } = await readPolicy();
-    const { status, record, sha256, text } = await recordAt(source.commitSha, content);
-    return { content, selection, source, recordStatus: status, record: status === 'verified' ? record : null, recordSha256: sha256 ?? null, recordText: text };
+    const { status, record, sha256, text } = await publishedRecord(source.commitSha, content);
+    return { content, selection, source, recordStatus: status, record: status === 'matches-policy' ? record : null, recordSha256: sha256 ?? null, recordText: text };
   }
 
   async function record() {
     const { content, selection, source, recordStatus, record, recordSha256 } = await readPublished();
-    return { status: 'ready', content, selection, source, recordStatus, record, recordSha256,
-      publisher: await publisherOf(source.commitSha, source.path), effective: effectiveOf(selection) };
+    const publisher = await publisherOf(source.commitSha, source.path);
+    return { status: 'ready', content, selection, source, recordStatus, record, recordSha256, preparedBy: preparedByOf(record, publisher),
+      publisher, effective: effectiveOf(selection) };
   }
 
   async function history() {
@@ -42,7 +43,8 @@ export function createPolicyExchange({ checked, exactKeys, comparisonIs, configu
     const policy = ready();
     if (input.published) {
       const { content, selection, source, recordStatus, recordText } = await readPublished();
-      checked(recordStatus === 'verified', 'The published policy has no verified record to export.', 409);
+      checked(recordStatus === 'matches-policy', recordStatus === 'changed-after-publication'
+        ? 'The record changed after the policy was published, so it cannot be exported as published.' : 'The published policy has no matching record to export.', 409);
       return buildPackage({ policyText: content, recordText, source, selection });
     }
     const proposal = await proposalOf(input);
@@ -101,7 +103,7 @@ export function createPolicyExchange({ checked, exactKeys, comparisonIs, configu
     const [item] = input.items;
     return { status: 'ready', item, source, publisher,
       team: { owner: record ? record.organization.accountable.name : null, role: 'Accountable person (declared)', organization: record?.organization.name ?? null,
-        preparedBy: record?.attribution.preparedBy.login ?? null, recordStatus, notes: (record?.notes ?? []).filter(note => note.item === item)
+        preparedBy: record?.attribution.preparedBy.login ?? null, preparedByStatus: preparedByOf(record, publisher)?.status ?? null, recordStatus, notes: (record?.notes ?? []).filter(note => note.item === item)
           .map(note => ({ ...note, current: note.summarySha256 === scan?.summarySha256 })) },
       scan: { owner: scan?.publisher ?? null, role: 'Scan publisher', ...scan },
       core: { owner: 'Core', policyId: organization.id, administrator: publisher.status === 'verified' ? publisher.login : null, ...core } };

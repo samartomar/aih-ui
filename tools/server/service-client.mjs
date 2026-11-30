@@ -16,7 +16,7 @@ export const SERVICE_ENTRY = "service/core-service.mjs";
 export function callService(consumerDir, request) {
   const result = spawnSync(process.execPath, [SERVICE_ENTRY], {
     cwd: consumerDir,
-    input: JSON.stringify(request),
+    input: JSON.stringify({ ...request, hostCatalog: undefined }),
     encoding: "utf8",
     windowsHide: true,
     maxBuffer: 128 * 1024 * 1024,
@@ -34,6 +34,10 @@ export function callService(consumerDir, request) {
     return { ok: false, error: `core service returned unparseable output: ${result.stdout.slice(0, 500)}` };
   }
 }
+
+/** Carried beside an adapter's environment values: the Catalog inputs that host verified, or why it could not. Never a process variable. */
+export const HOST_CATALOG = Symbol('host-catalog');
+const readsCatalog = new Set(['approvedCatalog', 'approvedSetup', 'inputIdentities', 'contractMatrix', 'policyEvidence', 'scanCoverage', 'approvedDiagnostics']);
 
 /** The same request without blocking the server: for the start-up contract check, which the page shows as loading meanwhile. */
 // A check that never answers would leave the page loading for good; past this it is the failed state.
@@ -53,6 +57,8 @@ export function callServiceAsync(consumerDir, request, { timeoutMs = ASYNC_SERVI
       if (status !== 0) return resolveAnswer({ ok: false, error: `core service exited ${status}: ${Buffer.concat(err).toString("utf8").trim().slice(0, 2000)}` });
       try { resolveAnswer(JSON.parse(stdout)); } catch { resolveAnswer({ ok: false, error: `core service returned unparseable output: ${stdout.slice(0, 500)}` }); }
     });
-    child.stdin.end(JSON.stringify(request));
+    // Only the host supplies the verified inputs. A field of the same name in a browser's request is replaced.
+    const held = readsCatalog.has(request.op) ? env[HOST_CATALOG] : undefined;
+    child.stdin.end(JSON.stringify({ ...request, hostCatalog: held }));
   });
 }

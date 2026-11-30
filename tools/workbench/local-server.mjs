@@ -5,6 +5,7 @@ import { join, resolve, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { createLocalCatalog } from './local-catalog.mjs';
+import { verifyCatalogInputs } from './catalog-verification.mjs';
 import { profileLibrary } from './profile-reader.mjs';
 
 import { catalogInstallReason } from './catalog-install.mjs';
@@ -88,7 +89,7 @@ export async function createPrototypeServer({ consumer, workspace, port = 0, sou
   if (!consumer || !workspace) throw Error('--consumer and --workspace are required');
   consumer = resolve(consumer); workspace = resolve(workspace);
   if (sourceCache) sourceCache = resolve(sourceCache);if (extensionsSourceCache) extensionsSourceCache = resolve(extensionsSourceCache);
-  const fullCatalog = await createLocalCatalog(consumer, sourceCache);
+  const fullCatalog = await createLocalCatalog(consumer, sourceCache, consumer, {}, await verifyCatalogInputs({ consumer, directory: consumer }));
   await mkdir(workspace, { recursive: true });
   const canonicalWorkspace = await realpath(workspace);
   if ((await lstat(workspace)).isSymbolicLink() || (process.platform === 'win32' ? canonicalWorkspace.toLowerCase() !== workspace.toLowerCase() : canonicalWorkspace !== workspace)) throw Error('Workspace must be a direct directory');
