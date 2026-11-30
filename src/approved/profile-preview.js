@@ -101,6 +101,7 @@ export function renderProfileEffects(api, profile, choices, label) {
         if (api.signal.aborted) return;
         const planned = Array.isArray(result.plan) ? result.plan : [];
         const omitted = [...(result.missing ?? []), ...(result.unavailable ?? [])];
+        const unresolved = (result.references ?? []).filter(reference => !reference.means);
         block.append(node('h4', client.name ?? choice.id), facts([
           ['Allowed members', String(allowed.length)], ['Blocked members', String(blocked.length)],
           ['Omitted', String(blocked.length + missing.length + omitted.length)], ['Planned effects', String(planned.length)],
@@ -108,7 +109,8 @@ export function renderProfileEffects(api, profile, choices, label) {
         const lists = [['Allowed members', allowed.map(member => label(member))],
           ['Blocked members', blocked.map(member => label(member) + ' · ' + member.reason)],
           ['Not in the loaded Catalog', missing.map(member => label(member) + ' · ' + member.reason)],
-          ['Omitted from the plan by Catalog', omitted.map(entry => [entry.item ?? entry.path, entry.reason ?? entry.detail].filter(Boolean).join(' · '))]];
+          ['Omitted from the plan by Catalog', omitted.map(entry => [entry.item ?? entry.path, entry.reason ?? entry.detail].filter(Boolean).join(' · '))],
+          ['Names used by selected items that this Profile does not include', unresolved.map(reference => reference.item + ' uses ' + reference.name)]];
         for (const [title, rows] of lists) {
           if (!rows.length) continue;
           const details = node('details');
@@ -117,7 +119,7 @@ export function renderProfileEffects(api, profile, choices, label) {
           block.append(details);
         }
         const outcome = result.status === 'ok' ? 'Preview only. Nothing was written. Applying these changes needs a reviewed project change in Preview and verify.'
-          : 'Preview only. ' + (result.status === 'incomplete' ? 'The Catalog plan is incomplete, so Core would not apply it as it stands. ' : '') + setupMessage(result) + ' Nothing was written.';
+          : 'Preview only. ' + (result.status === 'incomplete' ? 'The Catalog plan is incomplete' + (unresolved.length ? ': selected items use ' + unresolved.length + ' names this Profile does not include (listed above)' : '') + ', so Core would not apply it as it stands. ' : setupMessage(result) + ' ') + 'Nothing was written.';
         block.append(hint(outcome), planResult({ name: client.name ?? choice.id }, result));
         sections.push(block);
       }
