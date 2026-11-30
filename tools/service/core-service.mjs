@@ -100,6 +100,11 @@ const OPS = {
     const { machineReview } = await import('./machine-review.mjs');
     return machineReview(request);
   },
+  /** The administrator's removal review of installed authored changes; nothing it prepares outlives this process. */
+  async removalReview(request) {
+    const { removalReview } = await import('./removal-review.mjs');
+    return removalReview(request);
+  },
   async approvedDiagnostics(request) {
     const { approvedDiagnostics } = await import('./approved-diagnostics.mjs');
     return approvedDiagnostics(request);

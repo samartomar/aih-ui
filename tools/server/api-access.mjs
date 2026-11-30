@@ -20,6 +20,7 @@ export const endpointAccess = new Map(Object.entries({
   // Several folders inside the member's own configured project, each with its own Core review, admission and Apply.
   ...Object.fromEntries(['prepare', 'apply', 'cancel'].map(name => ['/api/approved-batch-' + name, 'member'])),
   '/api/approved-installed': 'member',
+  '/api/approved-removal-review': 'admin', // Reviews only, on an organization's host, and takes no input.
   '/api/machine-trust': 'member', // Reviews only, on every host and for every role.
   '/api/approved-setup': 'member',
   '/api/approved-profiles': 'read',

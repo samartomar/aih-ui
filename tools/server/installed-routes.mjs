@@ -1,20 +1,24 @@
 // One same-origin JSON endpoint for the installed-state panels: authored changes (personal hosts only) and maintenance
 // decisions (both hosts). A host that takes its project's authority from an organization policy refuses authored changes.
+// Beside it is the administrator's own review of what is installed in the host's folder, which applies nothing.
 import { createInstalledChanges } from './installed-changes.mjs';
 import { createInstalledMaintenance, createInstalledStore } from './installed-maintenance.mjs';
+import { createRemovalReview } from './removal-review.mjs';
 
 export const INSTALLED_ROUTE = '/api/approved-installed';
+export const REMOVAL_ROUTE = '/api/approved-removal-review';
 const SESSION = /^[a-f0-9-]{36}$/;
 const refuse = (response, status, value) => response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(value));
 
-export function createInstalledRoutes({ consumer, project, managed, catalog, stateDirectory }) {
+export function createInstalledRoutes({ consumer, project, managed, administrator, catalog, stateDirectory }) {
   const store = createInstalledStore(stateDirectory);
   let maintenance;
   const changes = createInstalledChanges({ consumer, project, onApplied: input => maintenance?.remember(input) });
+  const reviewRemovals = createRemovalReview({ consumer, project, managed, administrator });
   maintenance = createInstalledMaintenance({ consumer, project, catalog, store, changes });
 
   async function handle(request, response, pathname) {
-    if (pathname !== INSTALLED_ROUTE) return false;
+    if (pathname !== INSTALLED_ROUTE && pathname !== REMOVAL_ROUTE) return false;
     const host = request.headers.host;
     if (![`127.0.0.1:${request.socket.localPort}`, `localhost:${request.socket.localPort}`].includes(host) ||
         request.headers['sec-fetch-site'] === 'cross-site' || request.headers.origin !== `http://${host}`) {
@@ -36,6 +40,10 @@ export function createInstalledRoutes({ consumer, project, managed, catalog, sta
     try { input = JSON.parse(Buffer.concat(chunks)); } catch { refuse(response, 400, { status: 'invalid', reason: 'Expected a JSON request.' }); return true; }
     const session = request.headers['x-aih-client'];
     try {
+      if (pathname === REMOVAL_ROUTE) {
+        const { http = 200, ...answer } = await reviewRemovals(input);
+        return refuse(response, http, answer), true;
+      }
       if (input?.area === 'changes') {
         if (input.action === 'read') return refuse(response, 200, await changes.read(input)), true;
         if (managed) { refuse(response, 403, { status: 'unavailable', code: 'MANAGED_PROJECT', reason: 'This host takes its project changes from an organization policy. Authored changes are read here but not prepared or applied.' }); return true; }
