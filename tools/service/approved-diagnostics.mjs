@@ -4,6 +4,7 @@ import * as core from '@aihq/core';
 import * as contracts from '@aihq/core/contracts';
 import * as harness from '@aihq/core/harness';
 import * as runtime from '@aihq/core/harness/runtime';
+import { inspectAgainstProfile, inspectBinding } from './machine-inspection.mjs';
 import { readPublicCaPem, withRepairCertificate } from './repair-certificate.mjs';
 
 function isRepairTarget(input) {
@@ -33,6 +34,10 @@ export async function approvedDiagnostics({ input, hostProject }) {
         if (input.kind === 'snapshot') return contracts.validateSnapshot(value);
         return { status: 'invalid', reason: 'Choose the type of Core document.' };
       } catch { return { status: 'invalid', reason: 'The document could not be read as JSON.' }; }
+    case 'inspect-profile':
+      return inspectAgainstProfile(input);
+    case 'inspect-binding':
+      return inspectBinding({ ...input, hostProject });
     case 'repair-inspect': {
       if (!isRepairTarget(input)) return { status: 'invalid', reason: 'Choose a published repair and target.' };
       if (!core.inspect) return { status: 'unavailable', reason: 'Core does not publish machine inspection.' };

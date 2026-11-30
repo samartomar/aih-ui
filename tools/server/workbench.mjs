@@ -33,7 +33,7 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
   const teamEntry = createTeamEntry({ enterpriseGithub, directory: (settingsPath ?? SETTINGS_PATH).replace(/\.json$/, '') + '-team-entry',
     sharedInvitations: join(dirname(settingsPath ?? SETTINGS_PATH), 'team-invitations') });
   const batch = createBatchAdapter(consumerDir);
-  const report = createReportAdapter(consumerDir, { project });
+  const report = createReportAdapter(consumerDir, { project, managed: () => enterpriseGithub?.hasDestination === true });
   const profiles = createPortableProfiles();
   const approvedSetup = createApprovedSetup(consumerDir, { project, env: () => catalogSets.env() });
   // Started now and answered when done, so the page can show it loading; it never delays the server.
@@ -49,6 +49,6 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
       response.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ error: `Authoring host unavailable: ${error.message}` })); return true;
     }
   });
-  server.on('close', () => { catalogSets.close(); readiness.close(); batch.close(); });
+  server.on('close', () => { catalogSets.close(); readiness.close(); batch.close(); report.close(); });
   return { server, catalog: await catalogSets.current().catalog() };
 }
