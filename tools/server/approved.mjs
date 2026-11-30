@@ -73,7 +73,9 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   const activate = () => enterpriseGithub?.setPolicyHandlers({ ...policyHandlers, evidenceFor,
     reviewPolicy: async (selection, compare) => policyHandlers.reviewPolicy(selection, compare && { ...compare, installed: await enterprise.installed() }),
     recordFacts, installed: () => enterprise.installed() });
-  const installedRoutes = createInstalledRoutes({ consumer: consumerDir, project, managed: managedProject, catalog: catalogPlanner, stateDirectory });
+  const installedRoutes = createInstalledRoutes({ consumer: consumerDir, project, managed: managedProject, catalog: catalogPlanner, stateDirectory,
+    // A session's role is checked before any endpoint. The configured account needs publishing access as well.
+    administrator: async () => (await enterpriseGithub.access()).canPropose === true });
   const invalidate = () => { personal.close(); installedRoutes.close(); void enterprise.close(); void batch.close(); };
   const catalog = { ...published, verification: verificationFacts(verification), items: published.items.map(({ scanKey, ...item }) => item) };
   const reply = (response, status, value) => response.writeHead(status, {

@@ -26,6 +26,7 @@ import { surfaceHandoff } from './surface-handoff.js';
 import { renderScan } from './scan.js';
 import { personalPreparation } from './personal.js';
 import { authoredChanges } from './installed-changes.js';
+import { removalReview } from './removal-review.js';
 import { maintenancePanel } from './installed-maintenance.js';
 import { projectInstructions } from './instructions-editor.js';
 import { enterprisePreparation } from './enterprise.js';
@@ -427,7 +428,7 @@ export function renderJourney(host, step, api) {
   } else if (step === 'byo') {
     sourceFiles(host, api);
     host.append(ownSources(api), ...(prepared ? [recordCheck(api)] : []));
-    if (data.hostMode === 'read-only') host.append(authoredChanges(api, { review: false }));
+    if (data.hostMode === 'read-only') host.append(authoredChanges(api, { review: false }), removalReview(api));
     const importedGrant = draft.policyAuthoring?.base?.entries?.some(entry =>
       entry.id === 'workbench-personal-file' && entry.obligation === 'permitted' && entry.change);
     const permission = personalFilePermission(draft);
