@@ -10,6 +10,7 @@ import * as source from '@aihq/catalog/source';
 import { observeCheckout } from '../consumer/workspace-host.mjs';
 import { bindCheckout, exportWorkspace, planBinding, readWorkspace, verifyBindings } from '../consumer/workspace.mjs';
 import { inputDefinitions, loadApprovedCatalog } from './approved-source.mjs';
+import { clientProfiles, itemAvailability, recipeRoutes } from './catalog-comparison.mjs';
 
 const refused = reason => ({ status: 'unavailable', reason });
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -172,13 +173,20 @@ async function inspectItem({ id, clients, scope }) {
     } : {}) };
   });
   const derived = reader.derive(item, content);
-  const ids = new Set([...derived.sourceIds, ...(item.editions ?? []).flatMap(edition => edition.files ?? []).map(file => file.sourceId)]);
+  const ids = new Set([...derived.sourceIds, ...Object.values(item.editions ?? {}).flatMap(edition => edition.files ?? []).map(file => file.sourceId)]);
   const sources = content.sources.filter(entry => ids.has(entry.id));
   const material = bundled ? reader.aihContent.files.find(file =>
     item.files.some(entry => entry.sourcePath === file.sourcePath && entry.sourceId === file.sourceId && entry.sha256 === hash(file.bytes))) : undefined;
   const text = material && material.bytes.length <= 96 * 1024 ? Buffer.from(material.bytes).toString('utf8')
     : await cachedPublisherText(item, sources);
   return { status: 'ok', digest, item, derived, sources, fits, data, text };
+}
+
+async function inspectAvailability(request) {
+  const { records, data } = publishedContext(await loadApprovedCatalog(), [request.id]);
+  const record = records && catalogRecord(records, request.id);
+  if (!record) return refused('This exact Catalog item is unavailable.');
+  return itemAvailability({ record, contents: contextualRecords(records, record), data }, request);
 }
 
 async function inspectFit({ ids, client, scope }) {
@@ -253,6 +261,22 @@ async function inspectRecipe({ recipe, plugin, client, source: origin, scope, ch
   const docs = [...records.values()].filter(record => !record.bundled).map(record => record.content);
   const plan = reader.planRecipe(checked.recipe, docs, [profile], choices ?? {}, { scope: scopeOf(scope), source: origin });
   return { ...checked, plan };
+}
+
+async function compareRecipe({ recipe, plugin, source: origin, scope, choices, clients }) {
+  if (typeof reader.readRecipe !== 'function') return refused('The pinned Catalog package has no recipe reader.');
+  const recipeBytes = decoded(recipe, 384 * 1024), pluginBytes = decoded(plugin, 64 * 1024);
+  if (!recipeBytes || !pluginBytes) return refused('Choose the recipe.json and its corresponding plugin.json.');
+  const checked = reader.readRecipe(pluginBytes, recipeBytes);
+  if (checked.status !== 'ok') return checked;
+  if (typeof origin?.repository !== 'string' || !/^[a-f0-9]{40}$/.test(origin.commit ?? '')) {
+    return refused('Provide the exact Git repository and commit for the recipe plan.');
+  }
+  const { records, catalogPin, pinnedDocuments } = await loadApprovedCatalog();
+  if (!records) return refused('The public Catalog content reader is unavailable.');
+  const pinned = [...records].filter(([digest, row]) => !row.bundled && (!catalogPin || pinnedDocuments.has(digest)));
+  return recipeRoutes(checked, { contents: pinned.map(([, row]) => row.content), data: catalogPin ?? null },
+    { clients, scope: scopeOf(scope), source: origin, choices });
 }
 
 function inspectQualification({ document }) {
@@ -377,6 +401,9 @@ async function workspace(request) {
 const setupActions = {
   'inspect-item': inspectItem,
   'inspect-fit': inspectFit,
+  'inspect-availability': inspectAvailability,
+  'compare-profiles': clientProfiles,
+  'compare-recipe': compareRecipe,
   'preview-selections': previewSelections,
   'verify-content': verifyContent,
   'profile-example': profileExample,
