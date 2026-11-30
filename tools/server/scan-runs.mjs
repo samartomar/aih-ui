@@ -44,26 +44,59 @@ function stop(child) {
 const text = (value, limit = 2048) => typeof value === 'string' && value.length <= limit && !/[\u0000-\u001f]/.test(value);
 const lines = value => (Array.isArray(value) ? value : []).slice(0, 64).filter(entry => text(entry, 64)).map(String);
 
-/** Only descriptors the Scan host understands reach it; the browser never chooses an output folder. */
-export function reviewedRequest(input) {
-  const request = {};
-  if (text(input?.folder, 4096)) request.folder = input.folder;
-  if (input?.source && typeof input.source === 'object') {
-    const { type, path, repo, ref, kind, package: name, version, url } = input.source;
-    request.source = { type, ...(text(path, 4096) ? { path } : {}), ...(text(repo) ? { repo } : {}), ...(text(ref, 256) ? { ref } : {}),
-      ...(text(kind, 32) ? { kind } : {}), ...(text(name, 256) ? { package: name } : {}),
-      ...(text(version, 128) ? { version } : {}), ...(text(url) ? { url } : {}) };
+const REQUEST_FIELDS = new Set(['folder', 'source', 'items', 'targets', 'kinds', 'tools', 'mode', 'aiConsent', 'runId']);
+const TARGET_FIELDS = ['folder', 'source', 'items', 'targets'];
+const requestRefusal = reason => Object.assign(new Error(reason), { requestRefusal: true });
+const only = (value, allowed, what) => {
+  const stray = Object.keys(value).find(key => !allowed.includes(key));
+  if (stray !== undefined) throw requestRefusal('Unknown field in ' + what + ': ' + stray.slice(0, 40) + '.');
+};
+const sourceOf = (value, allowed, what) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw requestRefusal('Choose a ' + what + '.');
+  only(value, allowed, what);
+  const picked = {};
+  for (const key of allowed) if (value[key] !== undefined) {
+    if (!text(value[key], key === 'path' ? 4096 : key === 'ref' ? 256 : key === 'version' ? 128 : key === 'kind' ? 32 : 2048)) throw requestRefusal('Choose a valid ' + key + ' for the ' + what + '.');
+    picked[key] = value[key];
   }
-  if (Array.isArray(input?.items)) request.items = input.items.slice(0, 64).map(item => ({ path: item?.path, ...(text(item?.label, 256) ? { label: item.label } : {}),
-    ...(Array.isArray(item?.executable) ? { executable: item.executable.filter(entry => text(entry, 1024)).slice(0, 64) } : {}) }));
-  if (Array.isArray(input?.targets)) request.targets = input.targets.slice(0, 16).map(target => ({ type: target?.type, ...(text(target?.path, 4096) ? { path: target.path } : {}),
-    ...(text(target?.repo) ? { repo: target.repo } : {}), ...(text(target?.ref, 256) ? { ref: target.ref } : {}),
-    ...(text(target?.package, 256) ? { package: target.package } : {}), ...(text(target?.version, 128) ? { version: target.version } : {}),
-    ...(text(target?.url) ? { url: target.url } : {}) }));
-  request.kinds = lines(input?.kinds);
-  request.tools = lines(input?.tools);
-  request.mode = input?.mode === 'ai' ? 'ai' : 'static';
-  request.aiConsent = input?.aiConsent === true;
+  return picked;
+};
+
+/**
+ * The one request the Scan host sees. It names exactly one of folder, source, items or targets (never two, never an empty list)
+ * and nothing else: an unknown field refuses the request. The browser never chooses an output folder.
+ */
+export function reviewedRequest(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw requestRefusal('Choose what to scan.');
+  only(input, [...REQUEST_FIELDS], 'the request');
+  const present = TARGET_FIELDS.filter(key => input[key] !== undefined && input[key] !== null);
+  if (present.length !== 1) throw requestRefusal(present.length ? 'Name exactly one of folder, source, items or targets.' : 'Choose what to scan.');
+  const request = {};
+  const [field] = present;
+  if (field === 'folder') {
+    if (!text(input.folder, 4096) || !input.folder) throw requestRefusal('Choose a folder to scan.');
+    request.folder = input.folder;
+  } else if (field === 'source') request.source = sourceOf(input.source, ['type', 'path', 'repo', 'ref', 'kind', 'package', 'version', 'url'], 'source');
+  else {
+    const limit = field === 'items' ? 64 : 16;
+    if (!Array.isArray(input[field]) || !input[field].length || input[field].length > limit) throw requestRefusal('Name between one and ' + limit + ' ' + field + '.');
+    request[field] = input[field].map(entry => {
+      if (field === 'targets') return sourceOf(entry, ['type', 'path', 'repo', 'ref', 'package', 'version', 'url'], 'target');
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw requestRefusal('Choose an item folder.');
+      const { executable, ...rest } = entry;
+      const item = sourceOf(rest, ['path', 'label'], 'item');
+      if (!item.path) throw requestRefusal('Choose an item folder.');
+      if (executable !== undefined) {
+        if (!Array.isArray(executable) || executable.length > 64 || !executable.every(name => text(name, 1024))) throw requestRefusal('Choose valid executable names for the item.');
+        item.executable = [...executable];
+      }
+      return item;
+    });
+  }
+  request.kinds = lines(input.kinds);
+  request.tools = lines(input.tools);
+  request.mode = input.mode === 'ai' ? 'ai' : 'static';
+  request.aiConsent = input.aiConsent === true;
   return request;
 }
 
@@ -71,7 +104,7 @@ export function reviewedRequest(input) {
 const CONSENT_MS = 10 * 60 * 1000;
 const NOT_ENABLED = 'AI analysis is switched off on this host. The operator turns it on with AIH_APPROVED_SCAN_AI=on; until then Scan runs static checks only and nothing is sent to an AI provider.';
 
-export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], env = {}, managed = false, project, limitMs = SCAN_HOST_LIMIT_MS,
+export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], env = {}, managed = false, project, limitMs = SCAN_HOST_LIMIT_MS, maxConcurrent = 3,
   aiEnabled = () => process.env.AIH_APPROVED_SCAN_AI === 'on', aiProvider = () => process.env.SKILLSPECTOR_PROVIDER }) {
   const root = stateDirectory ? join(stateDirectory, 'scan-output') : undefined;
   const active = new Map();
@@ -85,9 +118,13 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], e
   const providerName = () => { const name = aiProvider(); return typeof name === 'string' && /^[a-z0-9_-]{1,40}$/i.test(name) ? name : null; };
   const refuseAi = reason => Object.assign(new Error(reason), { aiRefusal: true });
 
-  /** Every target an AI run would read, as the host resolves it. A managed host bounds local paths to the member's configured project. */
-  async function aiTargets(request) {
+  /**
+   * What an AI run would read, as the host resolves it: the request with every local path replaced by its real path, which a managed host
+   * bounds to the configured project. The resolved request is what consent is given to, and what runs.
+   */
+  async function aiPlan(request) {
     const local = async path => {
+      if (typeof path !== 'string') throw refuseAi('A local target could not be opened.');
       const resolved = await realpath(path).catch(() => { throw refuseAi('A local target could not be opened.'); });
       if (managed) {
         const base = project && await realpath(project).catch(() => null);
@@ -96,45 +133,47 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], e
       }
       return resolved;
     };
-    const describe = async target => {
-      switch (target?.type) {
-        case 'folder': case 'npm-file': return { type: target.type, path: await local(target.path) };
-        case 'git': return { type: 'git', repo: target.repo, ref: target.ref ?? null, path: target.path ?? null };
-        case 'npm': return { type: 'npm', package: target.package, version: target.version };
-        case 'remote': return { type: 'remote', url: target.url };
-        default: throw refuseAi('Choose a supported Scan source.');
-      }
-    };
-    if (request.items) return Promise.all(request.items.map(async item => ({ type: 'folder', path: await local(item.path) })));
-    if (request.targets) return Promise.all(request.targets.map(describe));
-    return [await describe(request.source ?? { type: 'folder', path: request.folder })];
+    const isLocal = type => type === 'folder' || type === 'npm-file';
+    const check = target => { if (!isLocal(target.type) && !['git', 'npm', 'remote'].includes(target.type)) throw refuseAi('Choose a supported Scan source.'); return target; };
+    const resolved = { mode: request.mode, kinds: request.kinds, tools: request.tools };
+    if (request.folder !== undefined) resolved.folder = await local(request.folder);
+    if (request.source) resolved.source = isLocal(check(request.source).type) ? { ...request.source, path: await local(request.source.path) } : request.source;
+    if (request.items) resolved.items = await Promise.all(request.items.map(async item => ({ ...item, path: await local(item.path) })));
+    if (request.targets) resolved.targets = await Promise.all(request.targets.map(async target => isLocal(check(target).type) ? { ...target, path: await local(target.path) } : target));
+    const shown = target => ({ type: target.type, ...Object.fromEntries(['path', 'repo', 'ref', 'kind', 'package', 'version', 'url'].filter(key => target[key]).map(key => [key, target[key]])) });
+    const targets = resolved.folder !== undefined ? [{ type: 'folder', path: resolved.folder }] : resolved.source ? [shown(resolved.source)]
+      : resolved.items ? resolved.items.map(item => ({ type: 'folder', path: item.path, ...(item.label ? { label: item.label } : {}), ...(item.executable?.length ? { executable: item.executable } : {}) }))
+        : resolved.targets.map(shown);
+    return { resolved, targets, digest: sha256(Buffer.from(JSON.stringify({ provider: providerName(), resolved }))) };
   }
-  const consentDigest = (request, targets) => sha256(Buffer.from(JSON.stringify({ provider: providerName(), mode: request.mode, kinds: request.kinds, tools: request.tools, targets })));
 
   /** The host's own statement of what AI analysis would read and where it would go. Consent is given to this, not to a checkbox. */
   async function consentOffer(input) {
-    const request = reviewedRequest({ ...input, mode: 'ai' });
     if (!aiEnabled()) return { status: 'refused', reason: NOT_ENABLED };
-    let targets;
-    try { targets = await aiTargets(request); } catch (error) { if (error.aiRefusal) return { status: 'refused', reason: error.message }; throw error; }
+    let plan;
+    try { plan = await aiPlan(reviewedRequest({ ...input, mode: 'ai' })); }
+    catch (error) { if (error.aiRefusal || error.requestRefusal) return { status: 'refused', reason: error.message }; throw error; }
     for (const [token, offer] of offers) if (offer.expires < Date.now()) offers.delete(token);
     if (offers.size >= 64) return { status: 'refused', reason: 'Too many open AI consent offers. Try again shortly.' };
     const token = randomUUID();
-    offers.set(token, { digest: consentDigest(request, targets), expires: Date.now() + CONSENT_MS });
+    offers.set(token, { digest: plan.digest, resolved: plan.resolved, expires: Date.now() + CONSENT_MS });
     return { status: 'ready', token, expiresInSeconds: CONSENT_MS / 1000, provider: providerName(),
       providerNote: providerName() ? 'Scanned content is sent to the ' + providerName() + ' provider configured for SkillSpector.'
-        : 'No AI provider is configured for SkillSpector, so AI mode runs static checks only and nothing is sent.', targets };
+        : 'No AI provider is configured for SkillSpector, so AI mode runs static checks only and nothing is sent.', targets: plan.targets };
   }
 
-  /** AI mode runs only when the operator switched it on and the consent token names exactly these targets and this provider. Each token is used once. */
+  /**
+   * AI mode runs only when the operator switched it on and the consent token names exactly this request and this provider. Each token is used once.
+   * What runs is the resolved request recorded in the offer, never a second reading of the request's targets.
+   */
   async function aiPermission(input, request) {
     if (!aiEnabled()) return { ok: false, reason: NOT_ENABLED };
     const offer = typeof input?.aiConsent === 'string' ? offers.get(input.aiConsent) : undefined;
     if (!offer || offer.expires < Date.now()) return { ok: false, reason: 'Review the targets and provider for AI analysis, and confirm them, before the run.' };
     offers.delete(input.aiConsent);
-    let targets;
-    try { targets = await aiTargets(request); } catch (error) { if (error.aiRefusal) return { ok: false, reason: error.message }; throw error; }
-    return consentDigest(request, targets) === offer.digest ? { ok: true }
+    let plan;
+    try { plan = await aiPlan(request); } catch (error) { if (error.aiRefusal) return { ok: false, reason: error.message }; throw error; }
+    return plan.digest === offer.digest ? { ok: true, request: { ...offer.resolved, aiConsent: true } }
       : { ok: false, reason: 'The targets or provider changed after you confirmed them. Review them again.' };
   }
 
@@ -161,11 +200,14 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], e
 
   async function run(input) {
     if (!root) return { status: 'unavailable', reason: 'This Workbench host keeps no durable Scan output.', results: [] };
+    let request;
+    try { request = reviewedRequest(input); } catch (error) { if (error.requestRefusal) return { status: 'refused', reason: error.message, results: [] }; throw error; }
+    // Scans are bounded: each starts a child that reads a whole source.
+    if (active.size >= maxConcurrent) return { status: 'refused', reason: 'This host is already running ' + active.size + ' scans. Wait for one to finish.', results: [] };
     // The id is claimed in the same step that checks it: an await between the two let two requests share one folder.
     const runId = ID.test(input?.runId ?? '') && !active.has(input.runId) ? input.runId : randomUUID();
     const state = { child: null, cancelled: false };
     active.set(runId, state);
-    const request = reviewedRequest(input);
     request.aiConsent = false;
     let answer;
     const outDir = join(root, runId);
@@ -173,7 +215,7 @@ export function createScanRuns({ consumerDir, stateDirectory, frameworks = [], e
       if (request.mode === 'ai') {
         const permission = await aiPermission(input, request);
         if (!permission.ok) return { status: 'refused', reason: permission.reason, results: [], runId };
-        request.aiConsent = true;
+        request = permission.request;
       }
       await mkdir(root, { recursive: true });
       if (!state.cancelled) {

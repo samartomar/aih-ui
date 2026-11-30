@@ -139,3 +139,57 @@ test('listing the retained runs starts one process, and only a same-origin page 
 test('the consent offer is a member endpoint', () => {
   assert.equal(accessOf('/api/scan-ai-consent'), 'member');
 });
+
+for (const managed of [true, false]) {
+  test((managed ? 'a managed' : 'a personal') + ' host runs only the request the consent offer recorded', async t => {
+    const host = await fixture(t, { runs: { ...enabled, managed } });
+    const outside = host.elsewhere, inside = host.project;
+    // Two target fields: the consent display and the bound would read one, the Scan host the other.
+    for (const attack of [{ items: [{ path: inside }], targets: [{ type: 'folder', path: outside }] }, { items: [], folder: outside },
+      { folder: inside, source: { type: 'folder', path: outside } }, { folder: inside, extra: 1 }, { items: [] }, { targets: [] }]) {
+      const offer = await host.runs.consentOffer(attack);
+      assert.equal(offer.status, 'refused', JSON.stringify(attack));
+      const answer = await host.runs.run({ ...attack, mode: 'ai', aiConsent: 'not-a-token' });
+      assert.equal(answer.status, 'refused', JSON.stringify(attack));
+    }
+    // A token issued for the project folder cannot be spent on a request that carries more.
+    const offer = await host.runs.consentOffer({ items: [{ path: inside, label: 'one', executable: ['run.sh'] }] });
+    assert.equal(offer.status, 'ready');
+    assert.deepEqual(offer.targets, [{ type: 'folder', path: inside, label: 'one', executable: ['run.sh'] }]);
+    for (const attack of [{ items: [{ path: inside }], targets: [{ type: 'folder', path: outside }] }, { items: [], folder: outside },
+      { items: [{ path: inside, label: 'one', executable: ['other.sh'] }] }, { items: [{ path: inside, label: 'two', executable: ['run.sh'] }] }]) {
+      const answer = await host.runs.run({ ...attack, mode: 'ai', aiConsent: (await host.runs.consentOffer({ items: [{ path: inside, label: 'one', executable: ['run.sh'] }] })).token });
+      assert.equal(answer.status, 'refused', JSON.stringify(attack));
+    }
+    assert.deepEqual(await host.requests(), [], 'no refused request reached the Scan host');
+    // The accepted run hands Scan exactly the recorded request: one target field, with the resolved path.
+    const fresh = await host.runs.consentOffer({ items: [{ path: inside, label: 'one', executable: ['run.sh'] }] });
+    const answer = await host.runs.run({ items: [{ path: inside, label: 'one', executable: ['run.sh'] }], mode: 'ai', aiConsent: fresh.token });
+    assert.equal(answer.status, 'ok');
+    const [handed] = await host.requests();
+    assert.deepEqual(Object.keys(handed).filter(key => ['folder', 'source', 'items', 'targets'].includes(key)), ['items']);
+    assert.deepEqual(handed.items, [{ path: inside, label: 'one', executable: ['run.sh'] }]);
+    assert.equal(handed.aiConsent, true);
+  });
+}
+
+test('a static run is refused unless it names exactly one target field', async t => {
+  const host = await fixture(t);
+  for (const attack of [{ items: [{ path: host.project }], targets: [{ type: 'folder', path: host.elsewhere }] }, { items: [], folder: host.elsewhere }, { folder: host.project, outDir: host.elsewhere }]) {
+    assert.equal((await host.runs.run(attack)).status, 'refused', JSON.stringify(attack));
+  }
+  assert.deepEqual(await host.requests(), []);
+  assert.equal((await host.runs.run({ folder: host.project })).status, 'ok');
+  assert.equal(Object.keys((await host.requests())[0]).filter(key => ['folder', 'source', 'items', 'targets'].includes(key)).join(), 'folder');
+});
+
+test('only a bounded number of scans run at once', { timeout: 30000 }, async t => {
+  const host = await fixture(t, { env: { FAKE_HANG: '1' }, runs: { limitMs: 2500, maxConcurrent: 2 } });
+  const first = host.runs.run({ folder: host.project }), second = host.runs.run({ folder: host.project });
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const third = await host.runs.run({ folder: host.project });
+  assert.equal(third.status, 'refused');
+  assert.match(third.reason, /already running 2 scans/);
+  await Promise.all([first, second]);
+  assert.notEqual((await host.runs.run({ folder: host.project })).reason, third.reason, 'a finished scan frees its place');
+});

@@ -56,10 +56,18 @@ test('an evidence reference authenticates only when it names a scan key', () => 
 });
 
 test('the browser can only ask for the descriptors Scan host understands', () => {
-  const request = reviewedRequest({ folder: 'C:/x', outDir: 'C:/elsewhere', origin: 'published', mode: 'ai', aiConsent: true, kinds: ['skill', 7], tools: [], extra: 1,
-    targets: [{ type: 'folder', path: 'C:/y', command: 'rm' }] });
-  assert.deepEqual(Object.keys(request).sort(), ['aiConsent', 'folder', 'kinds', 'mode', 'targets', 'tools']);
+  const request = reviewedRequest({ targets: [{ type: 'folder', path: 'C:/y' }], mode: 'ai', aiConsent: true, kinds: ['skill', 7], tools: [] });
+  assert.deepEqual(Object.keys(request).sort(), ['aiConsent', 'kinds', 'mode', 'targets', 'tools']);
   assert.deepEqual(request.kinds, ['skill']);
   assert.deepEqual(request.targets, [{ type: 'folder', path: 'C:/y' }]);
-  assert.equal(reviewedRequest({ mode: 'other' }).mode, 'static');
+  assert.equal(reviewedRequest({ folder: 'C:/x', mode: 'other' }).mode, 'static');
+  const refused = value => assert.throws(() => reviewedRequest(value), error => error.requestRefusal === true, JSON.stringify(value));
+  refused({ folder: 'C:/x', outDir: 'C:/elsewhere' });
+  refused({ folder: 'C:/x', targets: [{ type: 'folder', path: 'C:/y' }] });
+  refused({ items: [{ path: 'C:/p' }], targets: [{ type: 'folder', path: 'C:/outside' }] });
+  refused({ items: [], folder: 'C:/outside' });
+  refused({ items: [] });
+  refused({ targets: [] });
+  refused({ mode: 'static' });
+  refused({ targets: [{ type: 'folder', path: 'C:/y', command: 'rm' }] });
 });
