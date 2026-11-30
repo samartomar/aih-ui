@@ -87,6 +87,8 @@ function toolCard(tool) {
     ['Other records for this tool and platform', qualification?.others ? String(qualification.others) : null],
     ['Qualification reason', qualification?.reason],
     ['Platform', [tool.cell ? 'Plan for ' + tool.cell : null, tool.hostCell ? 'this computer is ' + tool.hostCell : null].filter(Boolean).join(' · ') || null],
+    ['Supported on the reviewed platform', tool.route === 'upstream-installer' ? 'Not applicable · Catalog does not qualify an upstream installer' : tool.route === 'managed' && qualified && qualification.named ? 'Yes · qualified for ' + tool.cell : 'No · ' + (qualification ? qualification.status : 'no qualification record') + (tool.cell ? ' for ' + tool.cell : '')],
+    ['Supported on this computer', tool.hostCell && tool.cell ? (tool.hostCell === tool.cell && qualified ? 'Yes' : 'No · this computer is ' + tool.hostCell) : null],
   ]));
   for (const refusal of tool.refusals) {
     card.append(hint('Refused for ' + (refusal.cell ?? tool.cell) + ' · ' + [refusal.reason, refusal.cause, refusal.detail].filter(Boolean).join(' · ')));

@@ -90,8 +90,21 @@ export function renderProfileEffects(api, profile, choices, label) {
       for (const choice of chosen) {
         const client = choice.catalogItem ?? api.fullData?.clients?.find(entry => entry.id === choice.id) ?? api.data.clients.find(entry => entry.id === choice.id) ?? { id: choice.id, name: choice.id };
         const members = choices.items.map(member => ({ member, allowed: Boolean(member.catalogItem) && choice.state === 'eligible' && permitted(api, member.catalogItem, choice.id) }));
-        const allowed = members.filter(entry => entry.allowed).map(entry => entry.member);
-        const blocked = members.filter(entry => entry.member.catalogItem && !entry.allowed).map(entry => entry.member);
+        // Policy permits a member for this target; the Catalog may still have no placement for it on that CLI.
+        const incompatible = new Map();
+        const candidates = members.filter(entry => entry.allowed).map(entry => entry.member);
+        if (candidates.length) {
+          const fit = await setupRequest('inspect-fit', { ids: candidates.map(member => member.catalogItem.id), client: choice.id, scope: api.draft.scope }, api.signal);
+          if (api.signal.aborted) return;
+          for (const member of candidates) {
+            const answer = fit.fits?.[member.catalogItem.id];
+            // 'incomplete' means placeable once the names it uses are included; the plan reports that, so it is not a block.
+            if (answer && answer.available === false && answer.reason !== 'incomplete') incompatible.set(member.id, 'The Catalog has no placement for this item on ' + (client.name ?? choice.id) + ' (' + (answer.reason ?? 'none') + ').');
+          }
+        }
+        const allowed = candidates.filter(member => !incompatible.has(member.id));
+        const blocked = [...members.filter(entry => entry.member.catalogItem && !entry.allowed).map(entry => entry.member),
+          ...candidates.filter(member => incompatible.has(member.id)).map(member => ({ ...member, reason: incompatible.get(member.id) }))];
         const missing = members.filter(entry => !entry.member.catalogItem).map(entry => entry.member);
         const block = node('div', null, 'ix-stack');
         let result = { status: 'unavailable', reason: choice.state === 'eligible' ? 'No allowed member to plan.' : choice.reason ?? 'This CLI target is not available.' };
