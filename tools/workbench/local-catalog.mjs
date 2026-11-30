@@ -1,7 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { join, resolve, relative } from 'node:path';
 import { createHash } from 'node:crypto';
-import { catalogInputError as invalid, readCatalogSnapshot } from '../service/catalog-snapshot.mjs';
+import { catalogInputError as invalid, parseCatalogSnapshot, readCatalogSnapshot } from '../service/catalog-snapshot.mjs';
 import { loadPublic } from './local-packages.mjs';
 import { readProfile } from './profile-reader.mjs';
 import { indexedAssets, itemRoot, readRevisions, selectionNote } from './scan-revisions.mjs';
@@ -89,13 +89,16 @@ function findingSource(finding, selected, cache, texts, root) {
 }
 
 // This input root is chosen by the host at startup. Requests select known IDs only.
-export async function createLocalCatalog(consumer, sourceCache, inputConsumer = consumer, versions = {}) {
+// A plan names the Catalog commit only when `verification` (verifyCatalogInputs) tied these documents to it.
+export async function createLocalCatalog(consumer, sourceCache, inputConsumer = consumer, versions = {}, verification = undefined) {
   const root = resolve(inputConsumer, 'public');
   const cache = sourceCache ? JSON.parse(await readFile(sourceCache, 'utf8')) : null;
   const { api: reader } = await loadPublic(consumer, '@aihq/catalog', './reader', versions.catalog);
   const { api: contracts } = await loadPublic(consumer, '@aihq/catalog', './contracts', versions.catalog);
-  const snapshot = await readCatalogSnapshot(inputConsumer, reader.readContent);
+  const verified = verification?.status === 'verified';
+  const snapshot = verified ? parseCatalogSnapshot(verification.snapshot, reader.readContent) : await readCatalogSnapshot(inputConsumer, reader.readContent);
   const pin = snapshot.data?.commit;
+  const dataPin = verified ? { repository: snapshot.data.repository, commit: pin } : null;
   const platform = (process.platform === 'win32' ? 'windows' : process.platform) + '-' + process.arch;
   const toolState = await optionalInput(() => readToolSetup(root, reader, snapshot.data),
     'No pinned Tool Setup inputs are configured.', 'The pinned Tool Setup inputs could not be read.');
@@ -247,7 +250,7 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
   }
   function planItems(ids, client, documents, scope = 'project', placement = {}) {
     return reader.planInstall(ids, documents, [profiles.get(client)], {
-      ...placement, scope, data: { repository: snapshot.data.repository, commit: pin },
+      ...placement, scope, data: dataPin,
     });
   }
   function plan(ids, client, configureTools = false, cell = platform, upstream = [], scope = 'project', placement = {}) {
@@ -266,7 +269,7 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
   }
   function planTools(ids, client, cell = platform, upstream = []) {
     if (!tools) return { status: 'unavailable', reason: toolState.reason };
-    const options = { scope: 'project', data: tools.source, cell, qualifications, ...(upstream.length && { upstreamInstallers: upstream }) };
+    const options = { scope: 'project', data: dataPin && tools.source, cell, qualifications, ...(upstream.length && { upstreamInstallers: upstream }) };
     const selected = [profiles.get(client)];
     if (!upstream.length && isToolCombination(ids)) {
       return reader.planRecipe(tools.recipe, contents, selected, {}, { ...options, source: tools.source });
@@ -291,7 +294,7 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
     } else {
       result = reader.planRecipe(read.recipe, contents, [profile], choices, {
         scope: 'project', source: bundle.source,
-        data: { repository: snapshot.data.repository, commit: pin },
+        data: dataPin,
       });
       for (const member of read.recipe.members) if (member.preTicked) ids.add(member.item);
       for (const option of read.recipe.options ?? []) {
@@ -361,7 +364,7 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
     if (read.status !== 'ok') return { response: { plan: read }, requestParts: null };
     const { recipe: value } = read;
     const documents = contents.filter(content => [value.framework, ...(value.frameworks ?? [])].includes(content.framework.id));
-    const data = { repository: snapshot.data.repository, commit: pin };
+    const data = dataPin;
     const result = reader.planRecipe(value, documents, [profiles.get(client)], choices, { ...placement, scope, source, data });
     const response = { plan: result, route: value.routes[client] ?? 'items', members: recipeMembers(value, choices) };
     if (result.status !== 'ok') return { response, requestParts: null };
@@ -387,7 +390,7 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
       return itemId;
     });
   }
-  const planning = { contents, profiles, data: { repository: snapshot.data.repository, commit: pin } };
+  const planning = { contents, profiles, data: dataPin };
   return { planning, selectedIds, catalog, evidence, reviewEvidence, plan, assets, readAsset, profilePreview, catalogPreview, previewTools, prepareSelection, prepareRecipe,
-    authored: reader.aihContent?.files ?? [], qualificationDocuments: () => qualifications };
+    verified, authored: reader.aihContent?.files ?? [], qualificationDocuments: () => qualifications };
 }

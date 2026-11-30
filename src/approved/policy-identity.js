@@ -1,6 +1,6 @@
 import { action, downloadJson, facts, field, fileField, hint, input, node, section } from './dom.js';
 import { managedWorkspace } from './managed-policy.js';
-import { policyRequest, sourceFacts } from './policy-decisions.js';
+import { policyRequest, recordStatusText, sourceFacts } from './policy-decisions.js';
 import { readPolicyAuthoring } from './policy-authoring.js';
 import { exportFindingNotes, restoreFindingNotes } from './scan-decisions.js';
 
@@ -30,10 +30,10 @@ export function draftFromRecord(api, record, policy) {
     policyQueue: artifacts.map(row => known.get(row.sha256)).filter(Boolean), reviewed: '' };
 }
 
-export function recordDetails(record) {
+export function recordDetails(record, preparedBy) {
   return facts([['Organization', record.organization.name], ['Short ID', record.organization.id], ['Policy repository', record.organization.repository],
     ['Accountable person (declared)', record.organization.accountable.name], ['Contact', record.organization.accountable.contact],
-    ['Prepared by', record.attribution.preparedBy.login], ['Version label', record.label], ['Policy SHA-256', record.policy.sha256],
+    [preparedBy?.status === 'opened-the-merged-pull-request' ? 'Prepared by' : 'Prepared by (declared)', record.attribution.preparedBy.login], ['Version label', record.label], ['Policy SHA-256', record.policy.sha256],
     ...Object.entries(record.selection.versions).map(([name, version]) => [name + ' version', version]),
     ['Catalog data commit', record.catalog.commit],
     ...record.sources.flatMap(row => row.pins.filter(pin => pin.commit).map(pin => [row.framework + ' source', pin.commit])),
@@ -62,10 +62,11 @@ export function organizationIdentity(api) {
     reopen.disabled = true;
     status.textContent = 'Reading the published policy record…';
     try {
-      const { record, recordStatus, source, publisher, content } = await policyRequest('record', undefined, api.signal);
+      const { record, recordStatus, source, publisher, content, preparedBy } = await policyRequest('record', undefined, api.signal);
       if (api.signal.aborted) return;
-      if (!record) throw new Error(recordStatus === 'missing' ? 'The published policy has no record beside it.' : 'The published record does not match the active policy bytes.');
-      output.replaceChildren(recordDetails(record), facts([['Published by', publisher.status === 'verified' ? publisher.login : 'Not verified'], ...sourceFacts('Record source', source)]),
+      if (!record) throw new Error(recordStatus === 'missing' ? 'The published policy has no record beside it.'
+        : recordStatus === 'changed-after-publication' ? 'The record changed after the policy was published. It is not shown as published.' : 'The published record does not match the active policy bytes.');
+      output.replaceChildren(recordDetails(record, preparedBy), facts([['Published by', publisher.status === 'verified' ? publisher.login : 'Not verified'], ...sourceFacts('Record source', source)]),
         action('Use this published policy as the draft', () => {
           api.replaceDraft(draftFromRecord(api, record, JSON.parse(content)));
           api.status('Published policy opened as the draft.');
@@ -101,13 +102,14 @@ export function policyHistory(api) {
       if (api.signal.aborted) return;
       output.replaceChildren(...revisions.map((row, index) => section(index ? 'Earlier revision' : 'Saved revision', facts([['Commit', row.commit],
         ['Policy SHA-256', row.sha256], ['Published by', row.publisher.status === 'verified' ? row.publisher.login : 'Not verified'],
-        ['Policy record', row.recordStatus], ['Accountable person (declared)', row.record?.organization.accountable.name], ['Version label', row.record?.label],
-        ['Reviewers', [...new Set(row.record?.notes.map(note => note.reviewer) ?? [])].join(', ') || 'None recorded'],
+        ['Policy record', recordStatusText(row.recordStatus)], ['Accountable person (declared)', row.record?.organization.accountable.name], ['Version label', row.record?.label],
+        [row.preparedBy?.status === 'opened-the-merged-pull-request' ? 'Prepared by' : 'Prepared by (declared)', row.preparedBy?.login],
+        ['Reviewers (declared)', [...new Set(row.record?.notes.map(note => note.reviewer) ?? [])].join(', ') || 'None recorded'],
         ['Evidence', row.record?.evidence.map(entry => named(entry.item) + ' ' + (entry.summarySha256?.slice(0, 12) ?? entry.status)).join(', ') || 'None recorded']]))),
       ...comparisons.map(row => section('Changes from ' + row.before.slice(0, 7) + ' to ' + row.after.slice(0, 7),
         facts([['Published by', row.publishers.map(entry => entry.login ?? 'Not verified').join(' → ')],
           ['Accountable person', row.accountable.map(entry => entry ?? 'Not recorded').join(' → ')],
-          ['Prepared by', row.preparedBy.map(entry => entry ?? 'Not recorded').join(' → ')]]),
+          ['Prepared by (declared)', row.preparedBy.map(entry => entry ?? 'Not recorded').join(' → ')]]),
         list('Added reviewers', row.reviewers.added.map(entry => entry.name)), list('Removed reviewers', row.reviewers.removed.map(entry => entry.name)),
         list('Changed review notes', [...row.notes.added.map(entry => 'Added · ' + entry.reviewer + ' · ' + entry.reason),
           ...row.notes.removed.map(entry => 'Removed · ' + entry.reviewer + ' · ' + entry.reason), ...row.notes.changed.map(entry => 'Changed · ' + entry.after.reviewer)]),

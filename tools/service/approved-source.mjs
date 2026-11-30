@@ -6,7 +6,7 @@ import * as catalog from '@aihq/catalog/reader';
 import * as scan from '@aihq/scan/read';
 import { stable } from '../consumer/primitives.mjs';
 import { assessmentRows } from './assessment-rows.mjs';
-import { readCatalogSnapshot } from './catalog-snapshot.mjs';
+import { readCatalogSnapshot, unverifiedReason, verifiedSnapshot } from './catalog-snapshot.mjs';
 
 async function readBounded(path, limit) {
   const file = await open(path, 'r');
@@ -79,10 +79,12 @@ export async function loadApprovedCatalog() {
     try {
       if (!isAbsolute(inputRoot)) throw new Error('Configure an absolute Catalog inputs directory.');
       const snapshot = await readCatalogSnapshot(inputRoot, catalog.readContent);
-      catalogPin = { repository: snapshot.data.repository, commit: snapshot.data.commit };
+      const verified = Boolean(verifiedSnapshot(inputRoot));
+      if (verified) catalogPin = { repository: snapshot.data.repository, commit: snapshot.data.commit };
+      else problems.push((unverifiedReason(inputRoot) ?? 'The prepared Catalog data was not checked against its Git commit.') + ' Plans carry no Catalog data pin.');
       for (const { bytes } of snapshot.records) {
         const digest = record(bytes);
-        if (digest) pinnedDocuments.add(digest);
+        if (digest && verified) pinnedDocuments.add(digest);
       }
     } catch (error) {
       problems.push(error.code === 'CATALOG_INPUT_INVALID' ? error.message : 'The prepared Catalog data could not be read.');

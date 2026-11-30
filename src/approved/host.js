@@ -48,7 +48,7 @@ export async function loadWorkbench() {
   let content = { items: [], frameworks: [] };
   const readOnly = catalog.status === 'fulfilled' && catalog.value?.state === 'read-only';
   if (readOnly) {
-    content = { items: catalog.value.items, frameworks: catalog.value.frameworks, catalogPin: catalog.value.catalogPin,
+    content = { items: catalog.value.items, frameworks: catalog.value.frameworks, catalogPin: catalog.value.catalogPin, verification: catalog.value.verification,
       scanRelease: catalog.value.scanRelease };
     gaps.plan = 'This Catalog host supports browsing. A setup plan requires a connected recipe source.';
     if (catalog.value.problems.length) gaps.catalog = catalog.value.problems.join(' ');
