@@ -31,8 +31,9 @@ const invitationIs = record => text(record?.organization, 100) && roleIs(record.
  * invitation names the organization and role a person was asked to use and never adds access. Session and invitation
  * secrets are random, reach the browser once, and only their SHA-256 is kept here.
  *
- * The host's GitHub account does not identify who is calling, so signing in and the first administrator session also need
- * the one-use launch code in this host's state folder. The host never sends it: the operator types it.
+ * The host's GitHub account does not identify who is calling, so signing in, and every administrator session, also need
+ * the one-use launch code in this host's state folder. The host never sends it: the operator types it. An invitation file
+ * may be written by another account, so it names a role and never proves one.
  */
 export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations,
   invitations = process.env.AIH_WORKBENCH_INVITATIONS, now = Date.now }) {
@@ -51,15 +52,14 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
     if (!state) {
       try {
         const value = JSON.parse(await readFile(statePath, 'utf8'));
-        state = { sessionRequired: value.sessionRequired === true, administered: value.administered === true };
-      } catch (error) { state = { sessionRequired: error.code !== 'ENOENT', administered: false }; }
+        state = { sessionRequired: value.sessionRequired === true };
+      } catch (error) { state = { sessionRequired: error.code !== 'ENOENT' }; }
     }
     return state;
   }
   const sessionRequired = async () => (await saved()).sessionRequired;
-  async function requireSessions(administered = false) {
-    const before = await saved();
-    state = { sessionRequired: true, administered: before.administered || administered };
+  async function requireSessions() {
+    state = { sessionRequired: true };
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await writeFile(statePath, JSON.stringify(state) + '\n', { mode: 0o600 });
   }
@@ -199,10 +199,9 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
   async function administrator(request, purpose) {
     const session = await current(request);
     if (await sessionRequired() && session?.role !== 'admin') throw refused('Sign in as an administrator to ' + purpose + '.', session ? 403 : 401);
-    return { session, access: await verified('admin') };
+    return { access: await verified('admin') };
   }
-  // An open host cannot tell who wrote an invitation, so only one an administrator session wrote can raise a role by itself.
-  const needsLaunchCode = async record => record.role === 'admin' && !(record.issued === 'administrator-session' && (await saved()).administered);
+  const needsLaunchCode = record => record.role === 'admin';
 
   const actions = {
     async state(request) {
@@ -216,7 +215,7 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
         destination: { repository: destination.repository, baseBranch: destination.baseBranch } };
     },
     async invite(request, response, input) {
-      const { session, access } = await administrator(request, 'invite a team member');
+      const { access } = await administrator(request, 'invite a team member');
       const hours = input?.hours ?? 24;
       if (!text(input?.organization, 100) || !roleIs(input.role) || !Number.isSafeInteger(hours) || hours < 1 || hours > 168 ||
         (input.login !== undefined && !loginIs(input.login))) {
@@ -226,7 +225,6 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
       const open = await openInvitations();
       if (open.length >= MAX_INVITATIONS) throw refused('Too many invitations are open. Remove one before adding another.', 429);
       const record = { id, hash: hashOf(secret).toString('hex'), organization: input.organization.trim(), role: input.role, destination: destinationKey,
-        issued: session?.role === 'admin' ? 'administrator-session' : 'configured-account',
         ...(input.login && { login: input.login }), createdBy: access.identity, expires: now() + hours * 60 * 60 * 1000 };
       await mkdir(store, { recursive: true, mode: 0o700 });
       await writeFile(filed(id), JSON.stringify(record) + '\n', { flag: 'wx', mode: 0o600 });
@@ -234,7 +232,7 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
     },
     async inspect(request, response, input) {
       const record = await attempted(input?.code, () => readInvitation(input?.code));
-      return { status: 'ready', invitation: shown(record), launchCode: await needsLaunchCode(record) };
+      return { status: 'ready', invitation: shown(record), launchCode: needsLaunchCode(record) };
     },
     async invitations(request) {
       await administrator(request, 'see the open invitations');
@@ -258,16 +256,16 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
           await writeFile(spentAt(record.id), JSON.stringify({ ...record, acceptedBy: access.identity, acceptedAt: new Date(now()).toISOString() }) + '\n', { flag: 'wx', mode: 0o600 });
         } catch { throw refused('This invitation is not valid. Ask an administrator for a new one.'); }
         await unlink(filed(record.id)).catch(() => {});
-        await requireSessions(record.role === 'admin');
+        await requireSessions();
         return { status: 'signed-in', role: record.role, organization: record.organization, identity: access.identity, headers: grant(request, response, access, record.role) };
       };
-      return await needsLaunchCode(record) ? useLaunchCode(input.launchCode, enter) : enter();
+      return needsLaunchCode(record) ? useLaunchCode(input.launchCode, enter) : enter();
     },
     async 'sign-in'(request, response, input) {
       if (!roleIs(input?.role)) throw refused('Choose the team role to open.', 400);
       const access = await verified(input.role);
       return useLaunchCode(input.launchCode, async () => {
-        await requireSessions(input.role === 'admin');
+        await requireSessions();
         return { status: 'signed-in', role: input.role, identity: access.identity, headers: grant(request, response, access, input.role) };
       });
     },

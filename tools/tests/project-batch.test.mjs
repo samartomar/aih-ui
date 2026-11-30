@@ -18,7 +18,7 @@ async function setup(t, outcome = () => ({ status: 'applied' })) {
     createApi: folder => ({
       prepare: async request => {
         calls.push(['prepare', request.binding === folder, request.scope]);
-        return { status: 'ready', id: folder, review: { request: 'plan', scope: 'project', steps: [], reviewDigest: 'digest', conflicts: [] } };
+        return { status: 'ready', id: folder, review: { request: 'plan', scope: 'project', steps: [{ step: 0, op: 'write', managementId: 'a', sentence: '', cantPromise: null, effect: 'create-file', root: 'project', path: 'a.md' }], reviewDigest: 'digest', conflicts: [] } };
       },
       apply: async request => {
         calls.push(['apply', request.reviewDigest]);

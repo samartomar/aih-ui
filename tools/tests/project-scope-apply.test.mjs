@@ -20,7 +20,7 @@ async function consumer(root) {
     '.': `import { writeFile } from 'node:fs/promises';
       export const calls = globalThis.__applyCalls ??= [];
       export const prepare = async request => ({ status: 'ok', handle: { scope: request.scope, project: request.target.project },
-        review: { request: 'plan', scope: request.scope, reviewDigest: 'digest-' + request.scope, steps: [], conflicts: [] }, entries: [] });
+        review: { request: 'plan', scope: request.scope, reviewDigest: 'digest-' + request.scope, steps: [{ step: 0, op: 'write', managementId: 'a', sentence: '', cantPromise: null, effect: 'create-file', root: 'project', path: 'a.md' }], conflicts: [] }, entries: [] });
       export const apply = async handle => { calls.push(handle.scope); await writeFile(handle.project + '/applied.txt', handle.scope);
         return { completion: 'complete', runId: 'run' }; };
       export const checkFiles = async () => ({ fileState: 'match' });

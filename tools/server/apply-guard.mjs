@@ -20,6 +20,8 @@ const inside = (folder, path) => {
   const rest = relative(folder, path);
   return rest !== '' && rest !== '..' && !rest.startsWith('..' + sep) && !isAbsolute(rest);
 };
+// A relative path that names something below its root: no drive, no alternate data stream, no climbing and no empty name.
+const plainPath = path => !/[:\0]/.test(path) && !/^[\\/]/.test(path) && /[^.\\/\s]/.test(path) && !path.split(/[\\/]/).some(name => /^\.\.[. ]*$/.test(name));
 const checksOf = value => value === undefined ? [] : Array.isArray(value) ? value : [null];
 const fileCheck = check => FILE_CHECKS.has(check?.kind);
 
@@ -34,9 +36,11 @@ function stepReach(step, project) {
   // Core gives a removal step its exact path and no root.
   if (step.root !== 'project' && !(step.root === undefined && step.op === 'remove')) return 'user';
   if (step.path === undefined) return step.effect === 'skipped' && step.root === 'project' ? 'file' : 'unknown';
-  if (typeof step.path !== 'string' || !step.path) return 'unknown';
-  if (isAbsolute(step.path)) return inside(project, step.path) ? 'file' : 'user';
-  return step.root === 'project' && !step.path.split(/[\\/]/).includes('..') ? 'file' : 'unknown';
+  if (typeof step.path !== 'string') return 'unknown';
+  if (isAbsolute(step.path) && !inside(project, step.path)) return 'user';
+  // Only a removal names an exact absolute path. Every other step names a place relative to the project root.
+  if (step.root === undefined) return isAbsolute(step.path) && plainPath(relative(project, step.path)) ? 'file' : 'unknown';
+  return plainPath(step.path) ? 'file' : 'unknown';
 }
 
 const { code: userCode, reason: userReason } = reviewOnly();
@@ -49,7 +53,7 @@ const REASONS = {
 /** Why this Core review cannot be applied here, or null when every part of it is a known file change inside `project`. */
 export function applyLimit(review, project) {
   const limit = kind => ({ kind, ...REASONS[kind] });
-  if (review === null || typeof review !== 'object' || !Array.isArray(review.steps)) return limit('unknown');
+  if (review === null || typeof review !== 'object' || !Array.isArray(review.steps) || !review.steps.length) return limit('unknown');
   const reaches = review.steps.map(step => stepReach(step, project));
   if (!checksOf(review.checks).every(fileCheck)) reaches.push('program');
   if (review.scope !== 'project') reaches.push(review.scope === 'user' ? 'user' : 'unknown');

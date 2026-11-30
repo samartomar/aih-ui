@@ -166,21 +166,34 @@ test('an enterprise invitation or session cannot become an administrator', async
   assert.equal((await admin.entry('invite', { ...invitation, role: 'admin' }, session)).status, 403);
 });
 
-test('an administrator invitation raises a session only when an administrator session wrote it', async t => {
-  const shared = await root(t), admin = await host(t, { root: shared });
-  const planted = (await admin.entry('invite', { ...invitation, role: 'admin' })).body.code;
-  assert.equal((await admin.entry('inspect', { code: planted })).body.launchCode, true);
-  assert.equal((await admin.entry('accept', { code: planted, confirmed: true })).body.code, 'LAUNCH_CODE_REQUIRED', 'The first administrator session needs the launch code.');
+test('the administrator role needs the launch code on every host, whatever the invitation file says', async t => {
+  const shared = await root(t), admin = await host(t, { root: shared }), store = join(shared, 'shared');
+  const first = (await admin.entry('invite', { ...invitation, role: 'admin' })).body.code;
+  assert.equal((await admin.entry('inspect', { code: first })).body.launchCode, true);
+  assert.equal((await admin.entry('accept', { code: first, confirmed: true })).body.code, 'LAUNCH_CODE_REQUIRED');
   const owner = cookieOf(await admin.signIn('admin'));
-  assert.equal((await admin.entry('accept', { code: planted, confirmed: true })).status, 403, 'An invitation from the open host never raises a role by itself.');
   const issued = (await admin.entry('invite', { ...invitation, role: 'admin' }, owner)).body.code;
-  const member = cookieOf(await admin.entry('accept', { code: (await admin.entry('invite', invitation, owner)).body.code, confirmed: true }));
-  const raised = await admin.entry('accept', { code: issued, confirmed: true }, member);
-  assert.equal(raised.body.role, 'admin');
-  assert.equal((await admin.call('/api/enterprise/github/preview', {}, cookieOf(raised))).status, 200);
+  const member = await admin.entry('invite', invitation, owner);
+  assert.equal((await admin.entry('inspect', { code: member.body.code })).body.launchCode, false);
+  const session = cookieOf(await admin.entry('accept', { code: member.body.code, confirmed: true }));
+  for (const headers of [{}, session, owner]) assert.equal((await admin.entry('accept', { code: issued, confirmed: true }, headers)).status, 403, 'An administrator session wrote it.');
+  // The host is administered and signed out. Another account with write access to the folder plants an invitation.
+  await admin.entry('sign-out', {}, owner);
+  const id = '11111111-2222-4333-8444-555555555555', secret = 'P'.repeat(43);
+  const { hash, ...model } = JSON.parse(await readFile(join(store, issued.split('.')[0] + '.json'), 'utf8'));
+  await writeFile(join(store, id + '.json'), JSON.stringify({ ...model, id, hash: createHash('sha256').update(secret).digest('hex'), role: 'admin',
+    issued: 'administrator-session', administered: true, launchCode: true }));
+  for (const launchCode of [undefined, '', secret, 'A'.repeat(43), true]) {
+    const planted = await admin.entry('accept', { code: id + '.' + secret, confirmed: true, launchCode });
+    assert.deepEqual([planted.status, planted.body.code, planted.cookie], [403, 'LAUNCH_CODE_REQUIRED', null]);
+  }
+  assert.equal((await readdir(store)).includes(id + '.json'), true, 'A refused invitation stays unspent.');
+  const entered = await admin.entry('accept', { code: issued, confirmed: true, launchCode: await admin.launchCode() });
+  assert.equal(entered.body.role, 'admin');
+  assert.equal((await admin.call('/api/enterprise/github/preview', {}, cookieOf(entered))).status, 200);
   const fresh = await host(t, { root: shared });
-  const second = (await admin.entry('invite', { ...invitation, role: 'admin' }, owner)).body.code;
-  assert.equal((await fresh.entry('accept', { code: second, confirmed: true })).body.code, 'LAUNCH_CODE_REQUIRED', 'Another host has had no administrator session.');
+  const second = (await admin.entry('invite', { ...invitation, role: 'admin' }, cookieOf(entered))).body.code;
+  assert.equal((await fresh.entry('accept', { code: second, confirmed: true, launchCode: await admin.launchCode() })).status, 403, 'Another host’s code does not count.');
   assert.equal((await fresh.entry('accept', { code: second, confirmed: true, launchCode: await fresh.launchCode() })).body.role, 'admin');
 });
 

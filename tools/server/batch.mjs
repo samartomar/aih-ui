@@ -4,6 +4,7 @@ import { fork } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { publicMessage } from './public-message.mjs';
 import { callService } from './service-client.mjs';
 import { managedHostReason, managedRefused } from './managed-host.mjs';
 import { homeEnvironment } from '../consumer/home-environment.mjs';
@@ -184,7 +185,7 @@ export function createBatchAdapter(consumerDir, { managed = () => false } = {}) 
         const result = await exclusive(() => operate(pathname, body));
         reply(response, statusOf(result), result);
       } catch (error) {
-        fail(error.code === 'INVALID_REQUEST' ? 400 : 502, error.message, error.code ?? 'BATCH_HOST_UNAVAILABLE');
+        fail(error.code === 'INVALID_REQUEST' ? 400 : 502, publicMessage(error, 'The batch host could not complete this request.'), error.code ?? 'BATCH_HOST_UNAVAILABLE');
       }
       return true;
     },

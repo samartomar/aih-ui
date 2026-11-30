@@ -25,7 +25,7 @@ async function fixture(t) {
     '.': `import { writeFile } from 'node:fs/promises';
       const seen = globalThis.__coreSeen = [];
       export const prepare = async (request, controls) => { seen.push({ call: 'prepare', controls }); return { status: 'ok', handle: request.target.project,
-        review: { request: 'plan', reviewDigest: 'digest', scope: request.scope, steps: globalThis.__steps ?? [], conflicts: [] }, entries: [] }; };
+        review: { request: 'plan', reviewDigest: 'digest', scope: request.scope, steps: globalThis.__steps ?? [{ step: 0, op: 'write', managementId: 'a', sentence: '', cantPromise: null, effect: 'create-file', root: 'project', path: 'a.md' }], conflicts: [] }, entries: [] }; };
       export const prepareUpdate = prepare, prepareRemoval = prepare;
       export const apply = async (handle, approval, controls) => { seen.push({ call: 'apply', controls }); await writeFile(handle + '/applied.txt', 'x'); return { completion: 'complete', runId: 'run' }; };
       export const checkFiles = async () => ({ fileState: 'match' });
@@ -94,7 +94,7 @@ test('an authored change that reaches the account is shown without an id and wri
     ['project', { targets: ['project'], operations: [] }, undefined, []],
   ]) {
     const { root, project } = await fixture(t);
-    globalThis.__steps = steps;
+    globalThis.__steps = steps.length ? steps : undefined;
     await mkdir(join(project, 'changes'));
     const change = JSON.stringify({ inputs: {}, materials: [], ...document });
     const manifest = JSON.stringify({ format: 'aih-workbench-changes/1', changes: [{ managementId: 'one', file: 'change.json' }] });

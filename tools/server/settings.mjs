@@ -3,6 +3,7 @@ import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, ren
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
+import { publicMessage } from "./public-message.mjs";
 import { SETTINGS_LOCATION, settingsErrors } from "../../src/app/setup-model.js";
 
 const WORKSPACE = fileURLToPath(new URL("../../", import.meta.url));
@@ -29,7 +30,7 @@ export function createSettingsStore({ coreTargets, settingsPath = SETTINGS_PATH 
       return { ok: true, state: "saved", location, settings };
     } catch (error) {
       if (error.code === "ENOENT") return { ok: true, state: "missing", location, settings: null };
-      return { ok: true, state: "invalid", location, settings: null, problem: error.message };
+      return { ok: true, state: "invalid", location, settings: null, problem: publicMessage(error, "The setup file could not be read.") };
     }
   }
   function clientError(clients) {

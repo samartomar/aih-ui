@@ -56,7 +56,7 @@ export function teamEntry(api) {
       const launch = launchCode ? launchField() : null;
       if (api.signal.aborted) return;
       review.replaceChildren(invitationFacts(invitation), hint('GitHub verifies the account and repository access configured on this host before you enter.'),
-        ...(launch ? [hint('Entering as an administrator also needs the launch code this host wrote for its operator.'), launch.node] : []),
+        ...(launch ? [hint('This invitation names the administrator role. Entering also needs the launch code this host wrote for its operator.'), launch.node] : []),
         action('Enter ' + invitation.organization + ' as ' + roles[invitation.role], run(async () => {
           await request('accept', { code: value, confirmed: true, ...(launch && { launchCode: launch.take() }) }, api.signal);
           code.value = '';
@@ -104,6 +104,7 @@ export function teamEntry(api) {
       if (!invitations.length) opened.append(hint('No invitation is open.'));
     }));
     details.append(node('summary', 'Invite a team member'), field('Invited role', role), field('GitHub account (optional)', login), create, result, show, opened,
+      hint('An administrator invitation only names the role. The person also enters the launch code of the host they open.'),
       hint('An invitation grants no repository access. ' + state.destination.repository + ' still decides what the invited account can do.'));
     return details;
   }
