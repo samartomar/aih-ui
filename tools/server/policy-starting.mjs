@@ -22,11 +22,21 @@ export function checkedStarting({ base, starting, removed }) {
   return { ...(starting !== undefined && { starting: { rules, items, mcp: starting.mcp ?? 'inherit' } }), ...(removed?.length && { removed }) };
 }
 
-// The entry a rule wrote. Its identifier depended on the other rules of that policy, so both forms are tried.
-function writtenEntry(entries, rule, content) {
-  return ruleCandidates(rule).map(id => entries.get(id)).find(entry => entry && entry.obligation === rule.obligation &&
-    sameContent(entry.content, content) && same(entry.scopes, rule.scopes ?? ['project']) &&
-    same(entry.repositories, rule.repositories) && (!rule.clients || same(entry.clients, rule.clients)));
+// The entry each rule wrote. An identifier made from the whole rule names its entry. The identifier made from the content
+// alone belongs to a rule without limits before any other. An entry belongs to one rule only.
+function writtenEntries(entries, rules, selectorOf, taken = new Set()) {
+  const owner = new Map();
+  const claim = (rule, id) => {
+    const entry = entries.get(id);
+    if (owner.has(rule) || taken.has(id) || entry?.obligation !== rule.obligation || !sameContent(entry.content, selectorOf(rule)) ||
+      !same(entry.scopes, rule.scopes ?? ['project']) || !same(entry.repositories, rule.repositories) ||
+      (rule.clients && !same(entry.clients, rule.clients))) return;
+    owner.set(rule, entry);
+    taken.add(id);
+  };
+  for (const rule of rules) claim(rule, ruleCandidates(rule)[1]);
+  for (const rule of rules.toSorted((a, b) => Number(narrowedRule(a)) - Number(narrowedRule(b)))) claim(rule, ruleCandidates(rule)[0]);
+  return owner;
 }
 
 /**
@@ -35,14 +45,15 @@ function writtenEntry(entries, rule, content) {
  */
 export function boundRules({ base, rules, selectorOf, starting, removed = [] }) {
   const before = new Map((base?.entries ?? []).map(entry => [entry.id, entry]));
-  const ids = new Map(rules.map(rule => [rule, writtenEntry(before, rule, selectorOf(rule))?.id ?? ruleEntryId(rules, rule)]));
-  const current = new Set(ids.values());
-  const dropped = new Set(removed), lost = [];
-  const kept = new Set(rules.map(ruleKey));
-  for (const rule of starting?.rules ?? []) {
-    const entry = writtenEntry(before, rule, selectorOf(rule));
-    if (entry && !kept.has(ruleKey(rule))) { dropped.add(entry.id); lost.push(rule); }
+  const draft = new Map(rules.map(rule => [ruleKey(rule), rule]));
+  const owned = new Map(), dropped = new Set(removed), lost = [], taken = new Set();
+  for (const [rule, entry] of writtenEntries(before, starting?.rules ?? [], selectorOf)) {
+    if (draft.has(ruleKey(rule))) { owned.set(draft.get(ruleKey(rule)), entry); taken.add(entry.id); }
+    else { dropped.add(entry.id); lost.push(rule); }
   }
+  for (const [rule, entry] of writtenEntries(before, rules.filter(rule => !owned.has(rule)), selectorOf, taken)) owned.set(rule, entry);
+  const ids = new Map(rules.map(rule => [rule, owned.get(rule)?.id ?? ruleEntryId(rules, rule)]));
+  const current = new Set(ids.values());
   // Without the rules a starting policy was written from, a draft rule replaces what an earlier rule wrote for the same
   // content. A prohibition with its own identifier stays until it is edited or removed itself.
   for (const [id, entry] of before) {

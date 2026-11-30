@@ -297,3 +297,109 @@ test('granting and declining MCP configuration replace each other on a starting 
   const again = await policy.buildPolicy(choices({ rules: [], mcp: 'decline', base: granted.content }));
   assert.deepEqual(mcp(again.content), ['prohibited']);
 });
+
+// Every rule one subject can have, beside every other, with the chosen CLIs changed at the same time.
+const variants = ['permitted', 'recommended', 'required', 'prohibited'].flatMap(obligation =>
+  [undefined, ['claude-code'], ['codex'], clients].flatMap(only => [undefined, ['user'], ['project', 'user']].flatMap(scopes =>
+    [undefined, [APP], [OTHER]].map(repositories => ({ obligation, ...(only && { clients: only }), ...(scopes && { scopes }), ...(repositories && { repositories }) })))));
+const plainValues = entry => JSON.stringify([entry.obligation, entry.scopes, entry.clients, entry.repositories ?? null, entry.content]);
+const expected = (row, chosen, content) => JSON.stringify([row.obligation, row.scopes ?? ['project'], row.clients ?? chosen, row.repositories ?? null, content]);
+const permitted = (entries, client) => {
+  const holds = entry => (!entry.scopes || entry.scopes.includes('project')) && (!entry.clients || entry.clients.includes(client)) &&
+    (!entry.repositories || entry.repositories.includes(APP));
+  return entries.some(entry => entry.obligation !== 'prohibited' && holds(entry)) && !entries.some(entry => entry.obligation === 'prohibited' && holds(entry));
+};
+// The review must name each entry that differs, with both values in words, and nothing else.
+function assertReviewed(base, content, changes) {
+  const before = byId(base), after = byId(content), named = new Set(changes.flatMap(row => [row.id, row.previousId]));
+  for (const id of new Set([...before.keys(), ...after.keys()])) {
+    if (id.startsWith('review-rule-') || about(base).concat(about(content)).some(entry => entry.id === id)) assert.equal(named.has(id), before.get(id) !== after.get(id), id);
+  }
+  for (const row of changes) {
+    const text = changeText(row);
+    for (const [word, entry] of [['before: ', row.before], ['after: ', row.after]]) {
+      assert.equal(text.includes(word), Boolean(entry));
+      if (entry?.obligation) assert.ok(text.includes(word + entry.obligation) && (entry.clients ?? []).every(client => text.includes(client)), text);
+    }
+  }
+}
+async function assertResult(result, base, rows, chosen, content) {
+  assert.deepEqual(written(result.content).map(plainValues).toSorted(), rows.map(row => expected(row, chosen, content)).toSorted(), JSON.stringify(rows));
+  assert.equal(new Set(result.entryIds).size, rows.length, 'Each rule has its own entry.');
+  assertReviewed(base, result.content, result.changes);
+}
+
+for (const first of ['permitted', 'recommended', 'required', 'prohibited']) {
+  for (const [from, to] of [[['claude-code'], clients], [clients, ['claude-code']]]) {
+    test('two rules on one item never share an entry: ' + first + ' first, chosen CLIs ' + from + ' to ' + to, async () => {
+      const content = { item: 'tools.skill.notes', framework: 'tools' };
+      for (const a of variants.filter(row => row.obligation === first)) {
+        const one = rule(a.obligation, a);
+        const { base, authoring } = await reopen([one], { clients: from });
+        for (const b of variants) {
+          const two = rule(b.obligation, b), draft = savedRule(authoring, two, null);
+          const result = await policy.buildPolicy(choices(readPolicyAuthoring(draft), { clients: to }));
+          await assertResult(result, base, draft.rules, to, content);
+          if (!b.scopes && !b.repositories) {
+            const entries = [...draft.rules.map(row => ({ ...row, scopes: row.scopes ?? ['project'], clients: row.clients ?? to })),
+              ...about(result.content).filter(entry => !entry.id.startsWith('review-rule-'))];
+            assert.deepEqual(await readers(result.content), clients.filter(client => permitted(entries, client)), JSON.stringify(draft.rules));
+          }
+          // Published and reopened, each of the two rules is removed alone and leaves the other.
+          if (draft.rules.length === 2 && !a.scopes && !b.scopes) {
+            const next = { rules: draft.rules, mcp: 'inherit', base: result.content, starting: { rules: draft.rules, items: choices().items, mcp: 'inherit' } };
+            const same = await policy.buildPolicy(choices(next, { clients: to }));
+            assert.deepEqual(same.changes, []);
+            for (const gone of draft.rules) {
+              const left = await policy.buildPolicy(choices(without(next, gone), { clients: to }));
+              await assertResult(left, result.content, draft.rules.filter(row => row !== gone), to, content);
+            }
+          }
+        }
+      }
+    });
+  }
+}
+
+for (const [kind, target, content] of [['framework', tools, { framework: 'tools' }], ['kind', 'mcp', { kind: 'mcp' }]]) {
+  test('two rules on one ' + kind + ' never share an entry', async () => {
+    const rules = variants.filter(row => !row.scopes).map(row => ({ kind, subject: target, ...row }));
+    for (const one of rules) {
+      const { base, authoring } = await reopen([one], { clients: ['claude-code'] });
+      for (const two of rules) {
+        const draft = savedRule(authoring, two, null);
+        await assertResult(await policy.buildPolicy(choices(readPolicyAuthoring(draft))), base, draft.rules, clients, content);
+      }
+    }
+  });
+}
+
+test('a prohibition for every chosen CLI keeps its entry beside one that names the CLI it had', async () => {
+  for (const obligation of ['prohibited', 'permitted']) {
+    for (const order of [rules => rules, rules => rules.toReversed()]) {
+      const broad = rule(obligation), exact = rule(obligation, claude);
+      const { base, authoring } = await reopen([broad], { clients: ['claude-code'] });
+      const [own] = written(base);
+      const result = await policy.reviewPolicy(choices(readPolicyAuthoring({ ...authoring, rules: order([broad, exact]) })));
+      assert.deepEqual(result.content.entries.find(entry => entry.id === own.id).clients, clients);
+      assert.equal(written(result.content).length, 2);
+      const rows = result.changes.filter(row => row.id.startsWith('review-rule-'));
+      assert.deepEqual(rows.map(row => row.change).toSorted(), ['added', 'changed']);
+      assert.deepEqual(rows.find(row => row.change === 'changed').before, own);
+      assert.deepEqual(await readers(result.content), obligation === 'permitted' ? clients : []);
+      assert.equal(result.itemAdmission.length, 2);
+      // The same without the record: the rule for every CLI takes the shared entry.
+      const imported = await policy.buildPolicy(choices({ rules: order([exact, broad]), mcp: 'inherit', base }));
+      assert.deepEqual(imported.content.entries.find(entry => entry.id === own.id).clients, clients);
+      assert.equal(new Set(imported.entryIds).size, 2);
+      if (obligation === 'prohibited') assert.deepEqual(await readers(imported.content), []);
+    }
+  }
+});
+
+test('an entry with the same values that no rule wrote stays listed', async () => {
+  const { base: made, authoring } = await reopen([permit]);
+  const twin = { ...written(made)[0], id: 'review-rule-' + '0'.repeat(24) };
+  const base = { ...made, entries: [...made.entries, twin] };
+  assert.equal(importedEntries({ ...authoring, base }, data).filter(row => row.entry.id.startsWith('review-rule-')).length, 1);
+});
