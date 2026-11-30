@@ -18,8 +18,9 @@ export async function checkRecord({ record, files }) {
   const read = reader.readContent(document);
   if (read.status !== 'ok') return { status: 'ok', stage: 'record', record: { status: read.status, problems: read.problems ?? [], reason: read.reason } };
   const { content } = read;
-  const declared = new Map(content.items.flatMap(item => [...item.files ?? [], ...(item.editions ?? []).flatMap(edition => edition.files ?? [])])
-    .map(file => [file.sourceId + '/' + file.sourcePath, file]));
+  // Catalog names a supplied file by its path alone, whichever source or edition declares it.
+  const declared = new Map(content.items.flatMap(item => [item, ...Object.values(item.editions ?? {})]).flatMap(part => part.files ?? [])
+    .toReversed().map(file => [file.sourcePath, file]));
   let supplied;
   if (files !== undefined) {
     if (!Array.isArray(files) || !files.length || files.length > 512) return refused('Supply between 1 and 512 item files.');
@@ -30,7 +31,7 @@ export async function checkRecord({ record, files }) {
       if (!bytes || typeof file.path !== 'string' || !file.path || file.path.length > 1024 || file.path.split('/').some(part => !part || part === '.' || part === '..')) {
         return refused('Every item file needs a source-relative path and its bytes.');
       }
-      supplied.push({ path: file.path, bytes: new Uint8Array(bytes), sha256: createHash('sha256').update(bytes).digest('hex'), mode: declared.get(sourceId + '/' + file.path)?.executable ? '100755' : '100644' });
+      supplied.push({ path: file.path, bytes: new Uint8Array(bytes), sha256: createHash('sha256').update(bytes).digest('hex'), mode: declared.get(file.path)?.executable ? '100755' : '100644' });
     }
   }
   const checked = await producer.checkContent(content, supplied);
