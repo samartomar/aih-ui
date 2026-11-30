@@ -8,6 +8,7 @@ import { stable } from '../consumer/primitives.mjs';
 import { assessmentRows } from './assessment-rows.mjs';
 import { readCatalogSnapshot, unverifiedReason, verifiedSnapshot } from './catalog-snapshot.mjs';
 import { readSignerList } from './signer-list.mjs';
+import { readTrustRoot, verifyWithRoot } from './trust-root.mjs';
 
 async function readBounded(path, limit) {
   const file = await open(path, 'r');
@@ -214,7 +215,9 @@ export async function approvedEvidence({ itemId, scanKey, revision, original, ac
   const sha256 = hash(bytes);
   const baseline = await releaseBaseline(itemId, scanKey, { revision: summary.revision, sha256 }, revisions);
   return {
-    status: 'read', acquisition: 'supplied', authentication: verification.signer?.trusted === true ? 'verified' : 'not-verified', verification,
+    status: 'read', acquisition: 'supplied',
+    // Trust under the operator's own root is shown as that. It never becomes the authentication that other places rely on.
+    authentication: verification.signer?.trusted === true && !verification.trust?.root ? 'verified' : 'not-verified', verification,
     applicability: { status: 'not-checked', reason: 'The summary key matches the selected Catalog key. Source bytes and modes were not checked.' },
     assessment: { summary, findings: findings.rows, findingsStatus: findings.status, findingProblems: findings.problems },
     liveAdvisoriesAvailable: summary.origin === 'published' && !!summary.dependencies?.length && typeof scan.checkAdvisories === 'function',
@@ -248,15 +251,18 @@ async function signedEvidence({ directory, artifact, bytes, key }) {
   try { options = await withdrawalOptions(key); }
   catch { withdrawalProblem = 'A configured withdrawal artifact could not be read.'; }
   const trust = await configuredSigners();
-  const result = await scan.verifySummary(bytes, signature, trust.signers, options);
-  return { result, bundleSha256: hash(signature), withdrawalProblem, trust };
+  const root = await readTrustRoot({ path: process.env.AIH_APPROVED_SCAN_TRUST_ROOT, read: readBounded });
+  const { result, note } = root ? await verifyWithRoot(scan, root, { bytes, signature, signers: trust.signers, options })
+    : { result: await scan.verifySummary(bytes, signature, trust.signers, options) };
+  return { result, bundleSha256: hash(signature), withdrawalProblem, trust: note ? { ...trust, root: note } : trust };
 }
 
 async function verifySummary(selected) {
   if (typeof scan.verifySummary !== 'function') return { status: 'unavailable', reason: 'Scan signature verification is unavailable.' };
   try {
     const { result, bundleSha256, withdrawalProblem, trust } = await signedEvidence(selected);
-    const trustNote = { source: trust.source, listSha256: trust.listSha256, signerCount: trust.signerCount, ...(trust.problem ? { problem: trust.problem } : {}) };
+    const trustNote = { source: trust.source, listSha256: trust.listSha256, signerCount: trust.signerCount, ...(trust.problem ? { problem: trust.problem } : {}),
+      ...(trust.root ? { root: trust.root } : {}) };
     return result.status === 'ok' ? { status: 'ok', verified: result.verified,
       signer: withdrawalProblem ? { ...result.signer, trusted: false } : result.signer, signedAt: result.signedAt,
       withdrawn: result.withdrawn, withdrawals: result.withdrawals, reason: withdrawalProblem ?? trust.problem, bundleSha256, trust: trustNote }
@@ -280,11 +286,12 @@ async function evidenceAction(selected, action) {
     return { ...answer, sentTo: where.origin ?? await defaultAdvisoryOrigin() };
   }
   if (action.kind !== 'match') return { status: 'invalid', reason: 'Choose an evidence action.' };
-  let assessment = selected.summary;
+  let assessment = selected.summary, rootNote;
   if (typeof scan.verifySummary === 'function') {
     const signed = await signedEvidence(selected).catch(() => null);
-    if (signed?.result?.status === 'ok' && !signed.withdrawalProblem) assessment = signed.result;
+    if (signed?.result?.status === 'ok' && !signed.withdrawalProblem) { assessment = signed.result; rootNote = signed.trust.root; }
   }
+  const matched = answer => rootNote ? { ...answer, trustRoot: rootNote } : answer;
   if (Array.isArray(action.files)) {
     if (typeof scan.matchScan !== 'function') return { status: 'unavailable', reason: 'Scan does not publish byte-inventory matching.' };
     const files = action.files.map(file => {
@@ -292,7 +299,7 @@ async function evidenceAction(selected, action) {
       if (!bytes || bytes.toString('base64') !== file.bytes) throw new Error('Manifest bytes must be base64.');
       return { path: file.path, mode: file.mode, bytes };
     });
-    return scan.matchScan(assessment, files);
+    return matched(await scan.matchScan(assessment, files));
   }
   if (!isAbsolute(action.folder ?? '') || (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(action.folder))) {
     return { status: 'invalid', reason: 'Choose an absolute path on a local drive.' };
@@ -303,7 +310,7 @@ async function evidenceAction(selected, action) {
   }
   const { matchScan } = await import('@aihq/scan/host');
   if (typeof matchScan !== 'function') return { status: 'unavailable', reason: 'Scan does not publish folder matching.' };
-  return matchScan(assessment, folder);
+  return matched(await matchScan(assessment, folder));
 }
 
 async function readFindings({ directory, artifact, summary }) {

@@ -52,8 +52,9 @@ export async function policyEvidence({ items }) {
       const release = bySummary?.get(JSON.stringify([scanKey, summary.revision, read.sha256])) ?? null;
       return { item: id, scanKey, status: 'read', revision: summary.revision, summarySha256: read.sha256, label: summary.label ?? summary.verdict,
         coverage: summary.coverage, scannedAt: summary.scannedAt, findings: read.assessment.findings.length,
-        publisher: read.verification.signer?.subject ?? read.verification.signer?.identity ?? null,
-        trusted: read.verification.signer?.trusted === true, authentication: read.authentication, signerTrust: read.verification.trust ?? null,
+        // The operator's own trust root establishes neither the publisher nor its trust for anyone else.
+        publisher: read.verification.trust?.root ? null : read.verification.signer?.subject ?? read.verification.signer?.identity ?? null,
+        trusted: !read.verification.trust?.root && read.verification.signer?.trusted === true, authentication: read.authentication, signerTrust: read.verification.trust ?? null,
         release, releaseStatus: release ? 'indexed' : releaseStatus === 'read' ? 'not-indexed' : releaseStatus };
     })));
   }

@@ -4,7 +4,7 @@ import { renderEvidenceMap } from './evidence-map.js';
 import { findingDecisions } from './scan-decisions.js';
 import { action, download, facts, field, fileField, hint, input, node, section } from './dom.js';
 import { advisoryPanel } from './scan-advisories.js';
-import { producerFacts, toolOutcome, verificationRows } from './scan-trust.js';
+import { producerFacts, toolOutcome, trustRootRows, verificationRows } from './scan-trust.js';
 
 function evidenceSummary(evidence) {
   const assessment = evidence?.assessment ?? evidence?.value?.assessment;
@@ -23,7 +23,7 @@ export function evidenceDetails(evidence, { mapSignal } = {}) {
     : verification?.status === 'unavailable' ? 'Unavailable'
     : verification?.status && verification.status !== 'ok' ? 'Could not verify' : null;
   const authenticationLabel = signature === 'Verified'
-    ? (verification.withdrawn ? 'Withdrawn by publisher' : signer?.trusted === true ? 'Trusted publisher' : 'Publisher not trusted')
+    ? (verification.withdrawn ? 'Withdrawn by publisher' : signer?.trusted === true ? (verification.trust?.root ? 'Trusted only under the configured trust root' : 'Trusted publisher') : 'Publisher not trusted')
     : (authentication === 'not-verified' ? 'Not verified' : authentication);
   const output = [facts([
     ['Scan key', summary.scanKey],
@@ -135,7 +135,7 @@ function evidenceActions(evidence, item, revision, signal) {
     if (signal.aborted) return;
     status.textContent = result.matches ? 'Content matches this Scan assessment.' : 'Content differs from this Scan assessment.';
     match.replaceChildren(facts([
-      ['Scan key', result.scanKey], ['Signer', result.signer?.identity ?? 'None established'],
+      ['Scan key', result.scanKey], ['Signer', result.signer?.identity ?? 'None established'], ...trustRootRows(result.trustRoot),
       ...Object.entries(result.differences ?? {}).map(([kind, paths]) => [
         ({ missing: 'Missing files', extra: 'Extra files', changed: 'Changed bytes', modeChanged: 'Changed modes' }[kind] ?? kind), paths.join(', ') || 'None',
       ]),
