@@ -92,6 +92,7 @@ function attention(api, row, impact) {
       const members=(result.entries ?? []).flatMap(entry=>entry.members ?? []);
       const list=node('ul');
       for(const member of members) list.append(node('li',[member.action,member.path].filter(Boolean).join(' · ')));
+      for(const step of result.review?.steps ?? []) list.append(node('li',step.sentence ?? [step.op,step.path].filter(Boolean).join(' ')));
       review.replaceChildren(facts([['Resolution','Remove the withdrawn item'],['Allowed by Core','Yes'],['Core review digest',result.review?.reviewDigest],
         ...sourceFacts('Policy source at Prepare',result.source)]),list,hint('Nothing has changed. Close this preview, or review and apply the removal under Preview and verify.'),
       link('Open Preview and verify',api.route('preview')));

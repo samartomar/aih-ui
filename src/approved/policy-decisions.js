@@ -77,8 +77,9 @@ export function explainChoice(api, item) {
     status.textContent = 'Reading the team, Scan and Core records…';
     output.replaceChildren();
     try {
-      const value = await policyRequest('explain', { items: [item.id], clients: api.fullData.clients.filter(client =>
-        (api.published?.selection.clients ?? []).includes(client.id)).map(client => client.id).slice(0, 8) }, api.signal);
+      const { selection } = await policyRequest('policy', undefined, api.signal);
+      const clients = api.fullData.clients.filter(client => selection.clients.includes(client.id)).map(client => client.id).slice(0, 8);
+      const value = await policyRequest('explain', { items: [item.id], clients }, api.signal);
       if (api.signal.aborted) return;
       const { team, scan, core, publisher } = value;
       const opinion = section('Team opinion', facts([['Owner', team.owner ?? 'No accountable person recorded'], ['Organization', team.organization],
