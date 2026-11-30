@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createEnterpriseExecution } from '../server/enterprise-core-execution.mjs';
 import { checkedFiles, changedFiles } from '../../src/approved/source-files.js';
+import { effectiveOf } from '../server/policy-record.mjs';
 import { preparedReview } from '../server/project-review.mjs';
 import { fileManagementId, groupReviewProblem, ORGANIZATION_GROUP, readLeaveOut } from '../server/organization-files.mjs';
 
@@ -75,6 +76,13 @@ test('a draft file keeps the permission only while it is on, and nothing else is
   assert.deepEqual(on.map(file => file.allowRemoval), [true, undefined]);
   assert.deepEqual(changedFiles(on, 'guide.md', { allowRemoval: false }), files, 'clearing it leaves no trace');
   for (const allowRemoval of ['yes', 1, null]) assert.throws(() => checkedFiles([{ ...files[0], allowRemoval }]));
+});
+
+test('two policies that differ only in what members may leave out have different effective identities', () => {
+  const selection = files => effectiveOf({ organization: 'o', catalogPin: {}, items: [], clients: [], itemClients: {}, files }).sha256;
+  const { allowRemoval, ...kept } = checklist;
+  assert.notEqual(selection([checklist]), selection([kept]));
+  assert.equal(selection([{ ...kept, allowRemoval: false }]), selection([kept]), 'an earlier policy keeps its identity');
 });
 
 test('only a short list of distinct names is read as files to leave out', () => {
