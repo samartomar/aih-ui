@@ -54,15 +54,16 @@ export function reviewEffects(result) {
       : [['Catalog data', result.planSource.repository], ['Catalog data revision', result.planSource.commit ?? 'None · not checked against a Git commit']]));
   }
   if (result.recipe) output.push(facts([['Recipe', result.recipe.id], ['Recipe SHA-256', result.recipe.sha256], ['Recipe origin', review?.originNote]]));
-  if (result.group) {
-    const left = result.group.leftOut ?? [];
-    output.push(section('Named change group · ' + result.group.id, facts([
-      ['Members in this review', result.group.members.map(row => row.name + (row.installed ? ' · installed' : '')).join(', ')],
+  if (result.groupNote) output.push(hint(result.groupNote));
+  for (const group of result.groups ?? []) {
+    const left = group.leftOut;
+    output.push(section('Named change group · ' + group.id, facts([
+      ['Members in this review', group.members.map(row => row.name + (row.installed ? ' · installed' : '')).join(', ') || 'None'],
       ['Left out', left.map(row => row.name + (row.installed ? ' · installed' : ' · not installed')).join(', ') || 'None'],
     ]), ...(left.length ? [list(left.map(row => {
       const step = review?.steps?.find(value => value.managementId === row.managementId);
-      return row.name + ' · ' + (!row.installed ? 'stays absent' : step ? [step.sentence, step.effect].filter(Boolean).join(' · ')
-        : row.members?.length ? row.members.map(member => [member.action, member.path, member.reason].filter(Boolean).join(' · ')).join(', ') : 'no change was prepared');
+      return row.name + ' · ' + (step ? [step.sentence, step.effect].filter(Boolean).join(' · ')
+        : row.installed ? 'no change was prepared' : row.onDisk ? 'Core does not manage this file. It stays as it is.' : 'stays absent');
     }))] : [])));
   }
   if (result.entryFile) output.push(facts([['Client entry file', result.entryFile], ['Owned content', 'One marked block']]));

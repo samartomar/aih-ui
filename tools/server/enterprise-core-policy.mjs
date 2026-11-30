@@ -4,6 +4,7 @@ import { loadPublic } from '../workbench/local-packages.mjs';
 import { pinnedInputsUnavailable, readVersionInputs } from '../../src/approved/version-inputs.js';
 import { checkedRules, narrowedRule, ruleProblems } from './policy-rules.mjs';
 import { alsoSelected, boundRules, checkedStarting, compareEntries, startFrom } from './policy-starting.mjs';
+import { removalPermitted } from './organization-file-rules.mjs';
 import { projectRepository } from './project-repository.mjs';
 
 const schema = 'urn:aihq:core:organization:0.1.0';
@@ -505,7 +506,7 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
         if (canUse(entry, target) && await acceptsFile(change, file, target)) clients.push(target.id);
       }
       if (clients.length) files.push({...file, allowUpdates:entry.lifecycle?.replace === true, clients,
-        ...(entry.lifecycle?.remove === true && entry.obligation !== 'required' && {allowRemoval:true})});
+        ...(await removalPermitted(contracts, document, file.name, organizationFileChange) && {allowRemoval:true})});
     }
     const clients = [...new Set([...itemClients.values()].flat().concat(personalClients, files.flatMap(file => file.clients)))];
     return { format:selectionFormat, organization:document.id, catalogPin, items:[...itemClients.keys()],

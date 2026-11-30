@@ -114,7 +114,7 @@ export function effectiveOf(selection) {
   const { organization, catalogPin, items, clients, itemClients, excludedItems, personalClients, files } = selection;
   const result = { organization, catalogPin, items: [...items].sort(), clients: [...clients].sort(), itemClients,
     excludedItems: [...(excludedItems ?? [])].sort(), personalClients: [...(personalClients ?? [])].sort(),
-    files: (files ?? []).map(file => ({ name: file.name, sha256: sha256(file.text), clients: file.clients })) };
+    files: (files ?? []).map(file => ({ name: file.name, sha256: sha256(file.text), clients: file.clients, ...(file.allowRemoval === true && { allowRemoval: true }) })) };
   return { sha256: identityOf(result), items: result.items, clients: result.clients, excludedItems: result.excludedItems };
 }
 

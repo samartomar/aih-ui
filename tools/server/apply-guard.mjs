@@ -50,6 +50,8 @@ const REASONS = {
   unknown: { code: 'REVIEW_ONLY', reason: 'Review only. This host applies known file changes inside the project folder only. Nothing was written.' },
 };
 
+const REFUSALS = new Set(['blocked', 'refused', 'invalid', 'rejected', 'cancelled', 'unavailable', 'unsupported-version']);
+
 /** Why this Core review cannot be applied here, or null when every part of it is a known file change inside `project`. */
 export function applyLimit(review, project) {
   const limit = kind => ({ kind, ...REASONS[kind] });
@@ -62,9 +64,12 @@ export function applyLimit(review, project) {
   return worst ? limit(worst) : null;
 }
 
-/** The limit of a prepared review: work that runs a program is named as soon as Core shows it, anything else once it could be applied.
+/** The limit of a prepared review: work that runs a program is named as soon as Core shows it, anything else once it could be applied,
+ *  and what Core itself denied or refused keeps Core's answer.
  *  A request that names a program stays a program, whatever its review shows. */
 export function preparedLimit(prepared, review, project, program = false) {
+  // Core's own denial or refusal stays Core's: it holds no handle here, and "run it yourself" would contradict it.
+  if (!['ready', 'partial'].includes(prepared.status) && (prepared.code === 'AUTHORITY_DENIED' || REFUSALS.has(prepared.status))) return null;
   const limit = !review && !['ready', 'partial'].includes(prepared.status) ? null
     : program ? { kind: 'program', ...REASONS.program } : applyLimit(review, project);
   return limit && (limit.kind === 'program' || ['ready', 'partial'].includes(prepared.status))
