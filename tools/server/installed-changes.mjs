@@ -152,7 +152,7 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
     } catch { return unavailable('The change source could not be read.'); }
   }
 
-  async function prepare({ path, binding, session, expectedDigest, operation = 'install', include, resolutions }) {
+  async function prepare({ path, binding, session, expectedDigest, operation = 'install', include, omit = [], resolutions }) {
     if (!safePath(project) || binding !== project) return unavailable('Confirm the project folder configured on the host.');
     if (!['install', 'update', 'remove'].includes(operation)) return unavailable('Choose install, update or remove.');
     if (processing) return unavailable('A different project operation is in progress.');
@@ -196,7 +196,8 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
         request = { schema: 'urn:aihq:core:change-request:0.1.0', mode: 'vibe', scope: 'project', target, changes, ...(groups.length && { groups }),
           ...(resolutions && { resolutions }) };
         if (operation === 'update') {
-          const replaced = ids.filter(id => installedIds.has(id));
+          if (!Array.isArray(omit) || omit.some(id => !ids.includes(id) || chosen.includes(id))) return unavailable('Leave out only changes this source declares and you did not include.');
+          const replaced = [...chosen, ...omit].filter(id => installedIds.has(id));
           if (!replaced.length) return unavailable('None of this source\'s changes is installed here. Review an install instead.');
           result = await core.prepareUpdate({ target, scope: 'project', updates: [{ managementIds: replaced, request }] }, controls);
         } else result = await core.prepare(request, controls);

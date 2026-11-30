@@ -24,7 +24,7 @@ export function authoredChanges(api, { review: canReview = true } = {}) {
   const selection = node('div', null, 'ix-stack');
   const reviewOutput = node('div', null, 'ix-stack');
   const buttons = node('div', null, 'ix-buttons');
-  let project, read, active, working = false;
+  let project, read, active, working = false, omitUnchecked = false, lastOnly;
   const included = new Set();
 
   async function post(body, headers = {}) {
@@ -103,15 +103,16 @@ export function authoredChanges(api, { review: canReview = true } = {}) {
     finally { working = false; update(); }
   }
 
-  async function prepare(operation, resolutions) {
+  async function prepare(operation, resolutions, only) {
     if (!read || working) return;
+    lastOnly = only;
     working = true;
     update();
     reviewOutput.replaceChildren();
     status.textContent = '';
     await drop();
     try {
-      const result = await post({ action: 'prepare', path: read.path, expectedDigest: read.digest, operation, include: [...included], ...(resolutions && { resolutions }) });
+      const result = await post({ action: 'prepare', path: read.path, expectedDigest: read.digest, operation, include: only ?? [...included], ...(operation === 'update' && !only && omitUnchecked && { omit: read.changes.map(row => row.managementId).filter(id => !included.has(id)) }), ...(resolutions && { resolutions }) });
       if (api.signal.aborted) return;
       showReview(result, operation);
     } catch (error) { if (!api.signal.aborted) status.textContent = error.message; }
@@ -155,7 +156,7 @@ export function authoredChanges(api, { review: canReview = true } = {}) {
     reviewOutput.append(action('Prepare with these resolutions', () => {
       const resolutions = picks.filter(pick => pick.select.value).map(({ conflict, select }) => ({ managementId: conflict.managementId, step: conflict.step, choice: select.value, observedSha256: conflict.observedSha256 }));
       if (!resolutions.length) { status.textContent = 'Choose a resolution for a conflict.'; return; }
-      void prepare(operation, resolutions);
+      void prepare(operation, resolutions, lastOnly);
     }));
   }
 
@@ -189,7 +190,8 @@ export function authoredChanges(api, { review: canReview = true } = {}) {
   }
 
   const readButton = action('Read change source', readSource);
-  if (canReview) buttons.append(action('Review install', () => prepare('install')), action('Review update from source', () => prepare('update')),
+  if (canReview) buttons.append(action('Review install', () => prepare('install')), action('Review update from source', () => { omitUnchecked = false; return prepare('update'); }),
+    action('Review update leaving out unchecked changes', () => { omitUnchecked = true; return prepare('update'); }),
     action('Review removal of selected changes', () => prepare('remove')));
   const panel = node('details', null, 'ix-evidence-fold');
   panel.append(node('summary', 'Authored changes from your folder'),
@@ -207,7 +209,7 @@ export function authoredChanges(api, { review: canReview = true } = {}) {
     path.value = event.detail.path;
     panel.open = true;
     await readSource();
-    if (read?.status === 'read' && read.changes) await prepare('update');
+    if (read?.status === 'read' && read.changes) { omitUnchecked = false; await prepare('update', undefined, [event.detail.managementId]); }
   }, { signal: api.signal });
   update();
   return panel;
