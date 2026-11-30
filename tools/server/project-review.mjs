@@ -25,11 +25,12 @@ export async function projectInventory(core, project, scope = 'project') {
   return { status: 'ready', project, scope, observation: result.observation, entries: result.entries };
 }
 
-export async function currentClaim(core, project, client, managementId, scope = 'project') {
+export async function currentClaim(core, project, client, managementId, scope = 'project', ownInstructions) {
   if (typeof managementId !== 'string' || !managementId) return false;
   const inventory = await projectInventory(core, project, scope);
   return inventory.entries?.find(entry => entry.managementId === managementId &&
-    entry.claims?.some(claim => claim.cli === client && claim.project === project));
+    entry.claims?.some(claim => claim.project === project &&
+      (claim.cli === client || (claim.cli === null && managementId === ownInstructions))));
 }
 
 export function reviewOutcome(result) {

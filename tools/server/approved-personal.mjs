@@ -7,7 +7,7 @@ import { catalogInstallReason, verifiedCatalogFiles } from '../workbench/catalog
 import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
-import { authoredOperation, buildProjectRequest, loadOperationModules, operationRefusal,
+import { authoredOperation, buildProjectRequest, clientInstructions, loadOperationModules, operationRefusal,
   previewProjectOperation, removalSelection, renderedClients, reviewDetails } from './project-operations.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 
@@ -38,7 +38,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
     if (processing) return unavailable('A different project operation is in progress.');
     processing = true;
     review = undefined;
-    let staging;
+    let staging, ownInstructions;
     try {
       const [{ api: core }, { api: contracts }, { api: harness }, { api: reader, version }] = await load();
       if (['prepare', 'apply', 'checkFiles'].some(operation => typeof core[operation] !== 'function')) {
@@ -53,16 +53,17 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
         renderStep: reader.renderStep, planRecipe: reader.planRecipe }, ...(privateInputs && { privateInputs }) };
       const common = { mode: 'vibe', scope, target: { project: bound.project, client: target } };
       if (operation !== 'install') {
-        const claim = await currentClaim(core, bound.project, target.id, managementId, scope);
+        ownInstructions = await clientInstructions(catalog, target.id);
+        const claim = await currentClaim(core, bound.project, target.id, managementId, scope, ownInstructions);
         if (!claim) return unavailable('This Core-managed item has no claim for the selected CLI in this project.');
-        if (operation === 'update' && claim.claims.some(owner => owner.cli !== target.id || owner.project !== bound.project)) {
+        if (operation === 'update' && claim.claims.some(owner => ![target.id, null].includes(owner.cli) || owner.project !== bound.project)) {
           return unavailable('This installed item has multiple claims. An update must include all current owners.');
         }
       }
       let request, result, built;
       if (operation === 'remove') {
         if (!core.prepareRemoval) return unavailable('Core does not publish removal preparation.');
-        result = await core.prepareRemoval({ ...common, ...removalSelection(managementId, target.id, options) }, controls);
+        result = await core.prepareRemoval({ ...common, ...removalSelection(managementId, target.id, options, ownInstructions) }, controls);
       } else {
         const source = await catalog();
         if (!source) return unavailable('Start the host with prepared Catalog inputs.');

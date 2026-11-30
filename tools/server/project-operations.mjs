@@ -95,10 +95,12 @@ export async function planProjectOperation(modules, { source, items, clients, pr
     }
     const choices = options.recipe.choices ?? {};
     const origin = { repository: options.recipe.source.repository, commit: options.recipe.source.commit };
-    const plan = reader.planRecipe(checked.recipe, planning.contents, profiles, choices, { ...placement, data, source: origin });
     const used = [checked.recipe.framework, ...(checked.recipe.frameworks ?? [])].filter(Boolean);
-    return { parts: { plan, profiles, contents: planning.contents, files: [], recipeProof: {
-      pluginJson: pluginJson.toString('utf8'), recipeJson: recipeJson.toString('utf8'), choices, options: { ...placement, data } } },
+    const contents = planning.contents.filter(content => used.includes(content.framework.id));
+    const plan = reader.planRecipe(checked.recipe, contents, profiles, choices, { ...placement, data, source: origin });
+    return { parts: { plan, profiles, contents, files: [], recipeProof: {
+      pluginJson: pluginJson.toString('utf8'), recipeJson: recipeJson.toString('utf8'), choices,
+      options: { ...(({ scope: _, ...rest }) => rest)(placement), data } } },
     source: { kind: 'catalog', ...data }, recipe: { id: checked.recipe.id, sha256: checked.sha256, frameworks: used } };
   }
   const selected = source.selectedIds(items);
@@ -331,9 +333,18 @@ export const reviewDetails = built => built ? {
 } : {};
 
 /** Core's removal request. A plugin member needs the person's choice: the whole plugin or, where supported, switching it off. */
-export function removalSelection(managementId, client, { item, removalChoice } = {}) {
-  return { removals: [item ? { managementId, item } : { managementId, clis: [client] }],
+export function removalSelection(managementId, client, { item, removalChoice } = {}, ownInstructions) {
+  // Core records no client for an authored change, so its one owner is this project.
+  const owner = managementId === ownInstructions ? { managementId } : { managementId, clis: [client] };
+  return { removals: [item ? { managementId, item } : owner],
     ...(item && removalChoice && { resolutions: [{ managementId, item, choice: removalChoice }] }) };
+}
+
+/** The management id of the shared instructions block in this client's project entry file, or null. */
+export async function clientInstructions(catalog, client) {
+  const source = await catalog();
+  const file = instructionsFile(source?.planning?.profiles.get(client));
+  return file ? instructionsId(file) : null;
 }
 
 export async function renderedClients(modules, { clients, prepared, staging, ...shared }) {

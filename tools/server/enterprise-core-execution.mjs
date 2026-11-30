@@ -8,7 +8,7 @@ import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { organizationFileChange, personalFileChange, validPersonalFile } from './enterprise-core-policy.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
-import { authoredOperation, buildProjectRequest, loadOperationModules, operationRefusal, previewProjectOperation, removalSelection,
+import { authoredOperation, buildProjectRequest, clientInstructions, loadOperationModules, operationRefusal, previewProjectOperation, removalSelection,
   renderedClients, reviewDetails } from './project-operations.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 
@@ -48,7 +48,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
     if (!['project', 'user'].includes(scope)) return unavailable('Choose a project or user scope.');
     if (processing) return unavailable('A different Enterprise project operation is in progress.');
     processing = true;
-    let staging;
+    let staging, ownInstructions;
     try {
       await close();
       const [{api:core}, {api:contracts}, {api:harness}, {api:reader,version}] = await load();
@@ -74,9 +74,10 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       };
       const common = { mode:'enterprise', scope, target:{project:bound.project, client:target} };
       if (operation !== 'install') {
-        const claim = await currentClaim(core, bound.project, target.id, managementId, scope);
+        ownInstructions = await clientInstructions(catalog, target.id);
+        const claim = await currentClaim(core, bound.project, target.id, managementId, scope, ownInstructions);
         if (!claim) return unavailable('This Core-managed item has no claim for the selected CLI in this project.');
-        if (operation === 'update' && claim.claims.some(owner => owner.cli !== target.id || owner.project !== bound.project)) {
+        if (operation === 'update' && claim.claims.some(owner => ![target.id, null].includes(owner.cli) || owner.project !== bound.project)) {
           return unavailable('This installed item has multiple claims. An update must include all current owners.');
         }
       }
@@ -88,7 +89,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       }
       if (operation === 'remove') {
         if (!core.prepareRemoval) return unavailable('Core does not publish removal preparation.');
-        result = await core.prepareRemoval({ ...common, ...removalSelection(managementId, target.id, options) }, controls);
+        result = await core.prepareRemoval({ ...common, ...removalSelection(managementId, target.id, options, ownInstructions) }, controls);
       } else if (files.length) {
         if (items.length || files.length > (organizationFiles ? 16 : 8) || files.some(file => !validPersonalFile(file)) ||
           new Set(files.map(file => file.name.toLowerCase())).size !== files.length) {
