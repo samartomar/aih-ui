@@ -149,8 +149,7 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
       allow(record, access);
       // Only one caller can create the spent record, so the invitation is used before anyone enters.
       try {
-        await writeFile(spentAt(record.id), JSON.stringify({ ...record, acceptedBy: access.identity, acceptedAt: new Date(now()).toISOString() }) + '
-', { flag: 'wx', mode: 0o600 });
+        await writeFile(spentAt(record.id), JSON.stringify({ ...record, acceptedBy: access.identity, acceptedAt: new Date(now()).toISOString() }) + '\n', { flag: 'wx', mode: 0o600 });
       } catch { throw refused('This invitation is not valid. Ask an administrator for a new one.'); }
       await unlink(filed(record.id)).catch(() => {});
       await requireSessions();
