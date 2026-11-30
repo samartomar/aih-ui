@@ -141,7 +141,9 @@ export function bindingInspection(api) {
   const choices = node('select');
   const chosen = new Map();
   const chips = node('ul', null, 'ix-buttons ix-chips');
-  const items = () => api.currentData().items;
+  // Inspection only reads this machine's facts for exact public Catalog records; nothing is selected, planned or installed,
+  // so an organization's selection limits do not narrow what can be inspected here.
+  const items = () => api.fullData.items;
   function fill() {
     const needle = filter.value.trim().toLowerCase();
     const rows = items().filter(item => !chosen.has(item.id) && (!needle || (item.title + ' ' + item.itemId).toLowerCase().includes(needle))).slice(0, 80);
