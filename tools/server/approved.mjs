@@ -3,9 +3,10 @@ import { createLocalCatalog } from '../workbench/local-catalog.mjs';
 import { createApprovedPersonal } from './approved-personal.mjs';
 import { createEnterprisePolicy } from './enterprise-core-policy.mjs';
 import { createEnterpriseExecution } from './enterprise-core-execution.mjs';
+import { createScanRuns } from './scan-runs.mjs';
 import { callServiceAsync } from './service-client.mjs';
 
-export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT } = {}) {
+export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT, stateDirectory } = {}) {
   const published = await callServiceAsync(consumerDir, { op: 'approvedCatalog' });
   if (!published.ok) throw new Error(`Catalog interface could not load: ${published.error}`);
   if (published.state === 'legacy') return null;
@@ -31,10 +32,12 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   const reply = (response, status, value) => response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
   }).end(JSON.stringify(value));
+  const scanRuns = createScanRuns({ consumerDir, stateDirectory });
   return {
     catalog: () => catalog,
     close() { void enterprise.close(); },
     async handle(request, response, pathname) {
+      if (await scanRuns.handle(request, response, pathname)) return true;
       const importing = pathname === '/api/repository-scan-import';
       const evidenceAction = pathname === '/api/approved-evidence-action';
       const projectRoute = /^\/api\/approved-(personal|enterprise)(?:-(prepare|apply|cancel|inventory|observe-native))?$/.exec(pathname);
@@ -146,8 +149,8 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         }
         if (!input || typeof input !== 'object') reply(response, 400, {reason:'Choose a Scan source.'});
         else {
-          const result = await callServiceAsync(consumerDir, { ...input, op: 'repositoryScan' });
-          reply(response, result.ok ? 200 : 422, result.ok ? result : {reason:'The Scan host could not assess this source.'});
+          const result = await scanRuns.run(input);
+          reply(response, result.status === 'unavailable' ? 422 : 200, result);
         }
         return true;
       }

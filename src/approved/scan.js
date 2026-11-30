@@ -1,6 +1,8 @@
 import { renderEvidenceMap } from './evidence-map.js';
 import { findingDecisions } from './scan-decisions.js';
 import { action, download, facts, field, fileField, hint, input, node, section } from './dom.js';
+import { advisoryPanel } from './scan-advisories.js';
+import { toolOutcome, verificationRows } from './scan-trust.js';
 
 function evidenceSummary(evidence) {
   const assessment = evidence?.assessment ?? evidence?.value?.assessment;
@@ -28,6 +30,7 @@ export function evidenceDetails(evidence, { mapSignal } = {}) {
     ['Coverage', { partial: 'Partial', complete: 'Complete' }[coverage] ?? coverage],
     ['Coverage reason', summary.reason],
     ['Signature', signature],
+    ...verificationRows(evidence),
     ['Artifact authentication', authenticationLabel],
     ['Publisher', publisher],
     ['Verification details', evidence.verification?.reason],
@@ -63,7 +66,7 @@ export function evidenceDetails(evidence, { mapSignal } = {}) {
       const producer = [mode, report.version, report.ai?.provider, report.ai?.via, report.ai?.model,
         report.ai?.client?.name, report.ai?.client?.version, report.ai?.effort].filter(Boolean);
       if (producer.length) detector.append(node('small', producer.join(' · ')));
-      tr.append(detector, node('td', report.result ?? report.outcome), node('td', counts.join(', ') || 'No counts supplied'));
+      tr.append(detector, node('td', toolOutcome(report)), node('td', counts.join(', ') || 'No counts supplied'));
       rows.append(tr);
     }
     table.append(heading, rows);
@@ -151,27 +154,8 @@ function evidenceActions(evidence, item, revision, signal) {
     hint('A file inventory uses JSON records with path, Git mode, and base64 bytes.'), manifest, status, match);
   const controls = [details];
   if (evidence.liveAdvisoriesAvailable) {
-    const advisoryStatus = hint('');
-    advisoryStatus.setAttribute('role', 'status');
-    const list = node('ul');
-    const advisory = action('Check live OSV advisories', async () => {
-      advisory.disabled = true;
-      try {
-        const result = await run({ kind: 'advisories', confirmed: true });
-        if (signal.aborted) return;
-        advisoryStatus.textContent = 'Live dependency check · ' + result.checkedAt;
-        list.replaceChildren();
-        for (const dependency of result.results) {
-          const row = node('li', [dependency.name, dependency.version, dependency.state, dependency.reason].filter(Boolean).join(' · '));
-          for (const item of dependency.advisories ?? []) row.append(hint([item.id, item.severity, item.summary, item.fixedIn ? 'Fixed in ' + item.fixedIn : null].filter(Boolean).join(' · ')));
-          list.append(row);
-        }
-      } catch (error) { if (!signal.aborted) advisoryStatus.textContent = error.message; }
-      finally { advisory.disabled = false; }
-    });
-    controls.push(section('Live dependency advisories',
-      hint('An explicit check sends published dependency names, ecosystems, and exact versions to OSV. The saved assessment and its score stay unchanged.'),
-      advisory, advisoryStatus, list));
+    const dependencies = (evidence.assessment ?? evidence.value?.assessment)?.summary?.dependencies ?? [];
+    controls.push(advisoryPanel({ dependencies, published: true, signal, check: ({ confirmed }) => run({ kind: 'advisories', confirmed }) }));
   }
   return controls;
 }

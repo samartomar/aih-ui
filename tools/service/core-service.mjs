@@ -25,6 +25,18 @@ const OPS = {
     const { importRepositoryScan } = await import('./import-repository-scan.mjs');
     return importRepositoryScan(request);
   },
+  async scanRetained(request) {
+    const { scanRetained } = await import('./scan-retained.mjs');
+    return scanRetained(request);
+  },
+  async scanAdvisories(request) {
+    const { scanAdvisories } = await import('./scan-advisories.mjs');
+    return scanAdvisories(request);
+  },
+  async scanCoverage(request) {
+    const { scanCoverage } = await import('./scan-coverage.mjs');
+    return scanCoverage(request);
+  },
   async approvedCatalog() {
     const { approvedCatalog } = await import('./approved-source.mjs');
     return approvedCatalog();
