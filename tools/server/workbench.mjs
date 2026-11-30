@@ -24,7 +24,7 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
     recoveryDirectory: join(dirname(settingsPath ?? SETTINGS_PATH), 'enterprise-github-recovery'),
     ...enterpriseGithubOptions,
   });
-  const authoring = await createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project }) ??
+  const authoring = await createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project, stateDirectory: dirname(settingsPath ?? SETTINGS_PATH) }) ??
     await createAuthoringAdapter(consumerDir, { coreState, frameworkFixtureInventories, frictionEvidence: await journalFrictionEvidence(consumerDir, () => readiness.records()) });
   const batch = createBatchAdapter(consumerDir);
   const report = createReportAdapter(consumerDir, { project });
