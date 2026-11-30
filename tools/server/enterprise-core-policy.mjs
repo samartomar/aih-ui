@@ -137,7 +137,8 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
       (selection.allowPersonal !== undefined && typeof selection.allowPersonal !== 'boolean')) {
       throw selectionError('Choose an organization, CLI targets and the currently installed product version pins.');
     }
-    if (selection.files.length > 16 || selection.files.some(file => !validPersonalFile(file) || typeof file.allowUpdates !== 'boolean') ||
+    if (selection.files.length > 16 || selection.files.some(file => !validPersonalFile(file) || typeof file.allowUpdates !== 'boolean' ||
+      (file.allowRemoval !== undefined && typeof file.allowRemoval !== 'boolean')) ||
       new Set(selection.files.map(file => file.name.toLowerCase())).size !== selection.files.length) {
       throw selectionError('Choose up to sixteen uniquely named supporting text files. Each file can contain up to 32,768 characters.');
     }
@@ -205,7 +206,7 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
       entries.push({
         id:entryId('organization-file', file.name.toLowerCase()), obligation:'permitted', change:{identity:change.changeIdentity},
         scopes:['project'], clients:selectedClients, inputs:{name:{fixed:file.name}, text:{fixed:file.text}},
-        lifecycle:{replace:file.allowUpdates},
+        lifecycle:{replace:file.allowUpdates, ...(file.allowRemoval && {remove:true})},
       });
     }
     const shortId = typeof selection.organizationId === 'string' ? selection.organizationId.trim() : '';
@@ -503,7 +504,8 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
       for (const {target} of tools) {
         if (canUse(entry, target) && await acceptsFile(change, file, target)) clients.push(target.id);
       }
-      if (clients.length) files.push({...file, allowUpdates:entry.lifecycle?.replace === true, clients});
+      if (clients.length) files.push({...file, allowUpdates:entry.lifecycle?.replace === true, clients,
+        ...(entry.lifecycle?.remove === true && entry.obligation !== 'required' && {allowRemoval:true})});
     }
     const clients = [...new Set([...itemClients.values()].flat().concat(personalClients, files.flatMap(file => file.clients)))];
     return { format:selectionFormat, organization:document.id, catalogPin, items:[...itemClients.keys()],

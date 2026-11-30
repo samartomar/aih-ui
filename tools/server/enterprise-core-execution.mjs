@@ -1,16 +1,17 @@
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { checkProjectFolder } from '../consumer/project-folder.mjs';
 import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
-import { organizationFileChange, personalFileChange, validPersonalFile } from './enterprise-core-policy.mjs';
+import { personalFileChange, validPersonalFile } from './enterprise-core-policy.mjs';
 import { projectRepository } from './project-repository.mjs';
 import { publicMessage } from './public-message.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
 import { buildProjectRequest, clientInstructions, operationModules, operationRefusal, planContents, previewProjectOperation,
   removalSelection, renderedClients, reviewDetails, sharedPluginRemoval, unpermittedItems } from './project-operations.mjs';
+import { fileManagementId, groupReviewProblem, leftOutRefusal, organizationRequest, organizationSet } from './organization-files.mjs';
 import { applyRefusal, ownContentDenials, preparedLimit } from './apply-guard.mjs';
 import { projectLock, replacedInputs } from './project-lock.mjs';
 import { projectNativeObservation } from './project-native.mjs';
@@ -53,7 +54,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
     return drop();
   }
 
-  async function prepare({ items, files, organizationFiles, client, binding, source, session, scope = 'project',
+  async function prepare({ items, files, organizationFiles, leaveOut = [], client, binding, source, session, scope = 'project',
     operation = 'install', managementId, inputs, privateInputs, resolutions, options = {} }) {
     if (status().status !== 'configured' || binding !== project) return unavailable('Confirm the project folder configured on this Enterprise host.');
     if (scope !== requestScope(scope)) return unavailable('Choose a project or user scope.');
@@ -100,7 +101,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
           return unavailable('This plugin has multiple claims. Removing the whole plugin must include all current owners.');
         }
       }
-      let request, result, built;
+      let request, result, built, set;
       if (organizationFiles) {
         if (items.length || files.length) return unavailable('Review the organization files on their own.');
         files = managed.selection?.files?.filter(file => file.clients?.includes(target.id)) ?? [];
@@ -115,9 +116,14 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
           return unavailable('Use uniquely named supporting text files and review them separately from Catalog content.');
         }
         request = { ...common, schema:'urn:aihq:core:change-request:0.1.0', changes:files.map(({name,text}) => ({
-          managementId:(organizationFiles ? 'organization-file-' : 'personal-file-') + createHash('sha256').update(name.toLowerCase()).digest('hex').slice(0,24),
-          change:organizationFiles ? organizationFileChange(name) : personalFileChange, inputs:{name,text}, requires:[],
+          managementId:fileManagementId(name, 'personal-file-'), change:personalFileChange, inputs:{name,text}, requires:[],
         })), ...(resolutions && { resolutions }) };
+        if (organizationFiles) {
+          set = await organizationSet(core, {project:bound.project, files, leaveOut});
+          Object.assign(request, organizationRequest(set));
+          const refused = await leftOutRefusal(core, {common, group:set.group, controls});
+          if (refused) return {...refused, project:bound.project, operation, scope, group:set.group};
+        }
       } else {
         if (!options.instructions) controls.catalog = catalogControls(reader, version);
         const catalogSource = await catalog();
@@ -137,6 +143,8 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         result = await core.prepareUpdate({ target: { project: bound.project }, scope: common.scope, updates:[{ managementIds:[managementId], request }] }, controls);
       } else if (!result) result = await core.prepare(request, controls);
       const prepared = preparedReview(result);
+      const problem = set && ['ready', 'partial'].includes(prepared.status) ? groupReviewProblem(result.review, set) : null;
+      if (problem) return {...unavailable(problem), project:bound.project, operation, scope, group:set.group};
       const limit = preparedLimit(prepared, result.review, bound.project, built?.reviewOnly);
       if (limit) return { ...prepared, ...limit, project:bound.project, operation, scope, ...reviewDetails(built),
         affected:await affectedScope(core, {scope, project:bound.project, review:result.review}) };
@@ -151,7 +159,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         digest:result.review.reviewDigest,source:managed.source,request,controls:heldControls(controls),staging,scope,recheck:built?.recheck,partial:prepared.status === 'partial'};
       staging = undefined;
       return {...prepared,id:review.id,project:bound.project,source:review.source,sourceOrigin:'configured-github',operation,scope,...reviewDetails(built),
-        affected:await affectedScope(core, {scope, project:bound.project, review:result.review})};
+        affected:await affectedScope(core, {scope, project:bound.project, review:result.review}), ...(set && {group:set.group})};
     } catch (error) {
       return operationRefusal(error);
     } finally {

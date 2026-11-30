@@ -7,6 +7,7 @@ import { createEnterpriseExecution } from './enterprise-core-execution.mjs';
 import { createOrgSelfScan } from './org-self-scan.mjs';
 import { createScanRuns } from './scan-runs.mjs';
 import { createSourceAssociation } from './source-association.mjs';
+import { readLeaveOut } from './organization-files.mjs';
 import { authoredOperation, readProjectOptions } from './project-operations.mjs';
 import { createProjectBatch } from './project-batch.mjs';
 import { callServiceAsync as callService, HOST_CATALOG } from './service-client.mjs';
@@ -186,6 +187,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
             const ids = input?.items;
             const files = enterprisePath ? input?.files : [];
             const organizationFiles = enterprisePath && input?.organizationFiles === true;
+            const leaveOut = organizationFiles ? readLeaveOut(input.leaveOut) : [];
             const selection = Array.isArray(ids) ? ids.map(id => items.get(id)) : [];
             const options = readProjectOptions(input);
             const authored = authoredOperation(options);
@@ -193,13 +195,13 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
             const validOperation = operation === 'install' ||
               (['remove', 'update'].includes(operation) && typeof managementId === 'string' && managementId.length <= 128 &&
                 !organizationFiles && files?.length === 0 && (operation === 'update' ? !options?.recipe : !authored));
-            const validSelection = options && Array.isArray(ids) && Array.isArray(files) && selection.length <= 64 &&
+            const validSelection = options && leaveOut && Array.isArray(ids) && Array.isArray(files) && selection.length <= 64 &&
               new Set(ids).size === ids.length && selection.every(Boolean) &&
               (authored ? !selection.length && !files.length && !organizationFiles
                 : operation === 'remove' ? !selection.length : Boolean(selection.length || files.length || organizationFiles));
             if (!validOperation || !validSelection) {
               reply(response, 400, { status:'invalid', reason:'Choose exact Catalog items, supporting files, or a managed claim to review.' });
-            } else reply(response, 200, await projectApi.prepare({ items:selection, files, organizationFiles, operation, managementId,
+            } else reply(response, 200, await projectApi.prepare({ items:selection, files, organizationFiles, leaveOut, operation, managementId,
               client:input.client, binding:input.binding, source:input.source, session, scope, inputs, privateInputs, resolutions, options }));
           } else if (['plan', 'render-check'].includes(projectRoute[2])) {
             const options = readProjectOptions(input);

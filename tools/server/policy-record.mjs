@@ -52,7 +52,8 @@ function recordedSelection(selection) {
   const { organization, organizationId, clients, items, versions, versionInputs, allowPersonal, policyAuthoring, files } = selection;
   return { organization, ...(organizationId && { organizationId }), clients, items, versions,
     ...(versionInputs && { versionInputs }), ...(allowPersonal !== undefined && { allowPersonal }),
-    files: (files ?? []).map(file => ({ name: file.name, sha256: sha256(file.text), allowUpdates: file.allowUpdates === true })),
+    files: (files ?? []).map(file => ({ name: file.name, sha256: sha256(file.text), allowUpdates: file.allowUpdates === true,
+      ...(file.allowRemoval === true && { allowRemoval: true }) })),
     rules: policyAuthoring?.rules ?? [], mcp: policyAuthoring?.mcp ?? 'inherit' };
 }
 

@@ -168,6 +168,19 @@ test('extends a Core policy by explicit selectors without discarding unrelated e
   assert.ok(result.content.entries.some(row => row.content?.kind === 'mcp' && row.obligation === 'prohibited'));
 });
 
+test('a file members may leave out is published, read back and never offered where it is required', async () => {
+  const policy = policyWith(catalogSource({ hostPlansWithoutRecord: true }));
+  const files = [{ name: 'kept.md', text: 'Kept', allowUpdates: false }, { name: 'optional.md', text: 'Optional', allowUpdates: true, allowRemoval: true }];
+  const { content, selection } = await policy.buildPolicy({ ...choices, files });
+  assert.deepEqual(selection.files, files);
+  const entryOf = name => content.entries.find(entry => entry.inputs?.name?.fixed === name);
+  assert.deepEqual([entryOf('kept.md').lifecycle, entryOf('optional.md').lifecycle], [{ replace: false }, { replace: true, remove: true }]);
+  const optional = async document => (await policy.openPolicy(document)).files.filter(file => file.allowRemoval).map(file => file.name);
+  assert.deepEqual(await optional(content), ['optional.md']);
+  assert.deepEqual(await optional({ ...content, entries: content.entries.map(entry => entry === entryOf('optional.md') ? { ...entry, obligation: 'required' } : entry) }), []);
+  for (const allowRemoval of ['yes', 1, null]) await assert.rejects(policy.buildPolicy({ ...choices, files: [{ ...files[0], allowRemoval }] }), /supporting text files/);
+});
+
 test('extending an imported policy preserves peers and reads back the ordinary draft choices', async () => {
   const policy = policyWith(catalogSource({ hostPlansWithoutRecord: true }));
   const existing = { name: 'existing.md', text: 'Original\n', allowUpdates: false };
