@@ -26,8 +26,9 @@ export async function cachedCatalogBytes(root,ref) {
     if (sha(bytes)===ref.sha256) return bytes;
   } catch(error) { if (error.code!=='ENOENT') throw error; }
 }
-export async function verifiedCatalogFiles(parts,{root,catalogNode,sourceCache,allowNetwork=true}) {
-  const reason=catalogInstallReason(parts);
+// `reviewOnly` reads the pinned bytes a plan's copied files need for a Core review that is never applied.
+export async function verifiedCatalogFiles(parts,{root,catalogNode,sourceCache,allowNetwork=true,reviewOnly=false}) {
+  const reason=reviewOnly ? null : catalogInstallReason(parts);
   if (reason) throw Error(reason);
   const sources=new Map(), refs=new Map();
   for (const step of parts.plan.plan) if(step.from) refs.set(JSON.stringify([step.from.sourceId,step.from.sourcePath]),step.from);
