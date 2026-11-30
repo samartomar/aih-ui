@@ -58,20 +58,33 @@ export function readTeamProfile(value) {
   return profile;
 }
 
+// Each choice also says why it is or is not available: `eligible`, `blocked` (the Catalog holds it but the
+// current policy does not permit it for these CLI targets) or `missing` (the loaded Catalog has no such item).
+// A saved identity that now resolves to a different Catalog revision is `stale` and names the current identity.
 export function resolveProfileChoices(profile, data, allowed = data) {
   const allowedItems = new Set(allowed.items.map(item => item.id));
   const allowedClients = new Set(allowed.clients.map(client => client.id));
   const items = profile.items.map(id => {
     const exact = data.items.find(item => item.id === id);
-    const matching = exact ? [] : data.items.filter(item => item.itemId === id);
+    const matching = exact ? [] : data.items.filter(item => item.itemId === id || (/^[0-9a-f]{64}\/(.+)$/.exec(id)?.[1] === item.itemId));
     const item = exact ?? (matching.length === 1 ? matching[0] : undefined);
-    const eligible = item && allowedItems.has(item.id) && (!allowed.itemClients ||
-      profile.clients.every(client => allowed.itemClients[item.id]?.includes(client)));
-    return { id, value: eligible ? item : undefined };
+    const permitted = item && allowedItems.has(item.id);
+    const forTargets = permitted && (!allowed.itemClients || profile.clients.every(client => allowed.itemClients[item.id]?.includes(client)));
+    const eligible = Boolean(item && permitted && forTargets);
+    const stale = Boolean(item && !exact && /^[0-9a-f]{64}\//.test(id));
+    const state = !item ? 'missing' : eligible ? stale ? 'stale' : 'eligible' : 'blocked';
+    const reason = !item ? (matching.length > 1 ? 'Several loaded Catalog items match this saved choice.' : 'This item is not in the loaded Catalog revision.')
+      : !permitted ? 'The current organization policy does not permit this item.'
+      : !forTargets ? 'The current organization policy does not permit this item for every CLI target in this Profile.'
+      : stale ? 'Saved against another Catalog revision; reuse names ' + item.id + '.' : undefined;
+    return { id, value: eligible ? item : undefined, state, ...(reason && { reason }), ...(item && { catalogItem: item }) };
   });
-  const clients = profile.clients.map(id => ({
-    id, value: allowedClients.has(id) ? data.clients.find(client => client.id === id) : undefined,
-  }));
+  const clients = profile.clients.map(id => {
+    const known = data.clients.find(client => client.id === id);
+    const permitted = allowedClients.has(id);
+    return { id, value: permitted ? known : undefined, state: permitted && known ? 'eligible' : known ? 'blocked' : 'missing',
+      ...(!permitted && { reason: known ? 'The current organization policy does not permit this CLI target.' : 'This CLI target is not available here.' }) };
+  });
   return { items, clients, eligible: [...items, ...clients].every(choice => choice.value) };
 }
 

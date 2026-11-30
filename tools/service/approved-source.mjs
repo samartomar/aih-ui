@@ -61,7 +61,8 @@ export async function loadApprovedCatalog() {
         description: item.description, framework: sha256, frameworkName: framework.name, scanKey: item.scanKey,
         contentSha256: item.contentSha256,
         ...(item.requirements?.inputs ? { inputDefinitions: inputDefinitions(item) } : {}),
-        ...(item.kind === 'ai-setup' && typeof item.aiSetup?.mcpItem === 'string' ? { mcpItem: item.aiSetup.mcpItem } : {}) });
+        ...(item.kind === 'ai-setup' && typeof item.aiSetup?.mcpItem === 'string' ? { mcpItem: item.aiSetup.mcpItem } : {}),
+        ...(item.kind === 'ai-setup' && Array.isArray(item.aiSetup?.doNotRun?.[0]) ? { upstreamInstaller: item.aiSetup.doNotRun[0] } : {}) });
     }
     return sha256;
   }

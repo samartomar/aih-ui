@@ -3,9 +3,12 @@ import { createLocalCatalog } from '../workbench/local-catalog.mjs';
 import { createApprovedPersonal } from './approved-personal.mjs';
 import { createEnterprisePolicy } from './enterprise-core-policy.mjs';
 import { createEnterpriseExecution } from './enterprise-core-execution.mjs';
-import { callServiceAsync } from './service-client.mjs';
+import { callServiceAsync as callService } from './service-client.mjs';
+import { createToolHostCheck } from './tool-host-check.mjs';
+import { createInstalledRoutes } from './installed-routes.mjs';
 
-export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT } = {}) {
+export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT, inputs, stateDirectory } = {}) {
+  const callServiceAsync = (dir, request) => callService(dir, request, { env: inputs?.env });
   const published = await callServiceAsync(consumerDir, { op: 'approvedCatalog' });
   if (!published.ok) throw new Error(`Catalog interface could not load: ${published.error}`);
   if (published.state === 'legacy') return null;
@@ -16,9 +19,9 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
     code: 'MANAGED_PROJECT',
     reason: 'This host uses an organization policy for project changes. Open the Enterprise User setup to review and apply changes.',
   };
-  const toolConsumer = process.env.AIH_APPROVED_CATALOG_INPUTS ?? process.env.AIH_APPROVED_TOOL_CONSUMER ?? consumerDir;
+  const toolConsumer = inputs?.directory ?? process.env.AIH_APPROVED_CATALOG_INPUTS ?? process.env.AIH_APPROVED_TOOL_CONSUMER ?? consumerDir;
   const versions = Object.fromEntries((summary?.packages ?? []).map(pkg => [pkg.name, pkg.version]));
-  let planner, assessmentCheck;
+  let planner, assessmentCheck, planInputs;
   const catalogPlanner = () => planner ??= isAbsolute(toolConsumer)
     ? createLocalCatalog(consumerDir, undefined, toolConsumer, versions).catch(() => null) : Promise.resolve(null);
   const personal = createApprovedPersonal({ consumer: consumerDir, catalog: catalogPlanner,
@@ -26,15 +29,39 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   const enterprise = createEnterpriseExecution({ consumer:consumerDir, catalog:catalogPlanner,
     sourceConsumer:toolConsumer, project,
     readPolicy:enterpriseGithub && (() => enterpriseGithub.readPolicy()) });
-  enterpriseGithub?.setPolicyHandlers(createEnterprisePolicy({consumer:consumerDir, published, summary, catalog:catalogPlanner}));
+  const toolCheck = createToolHostCheck({ consumer: consumerDir, catalog: catalogPlanner, project,
+    readPolicy: managedProject ? () => enterpriseGithub.readPolicy() : undefined });
+  const policyHandlers = createEnterprisePolicy({consumer:consumerDir, published, summary, catalog:catalogPlanner});
+  const evidenceFor = async ids => {
+    const chosen = ids.map(id => items.get(id)).filter(Boolean).slice(0, 256);
+    const result = chosen.length ? await callServiceAsync(consumerDir, { op: 'policyEvidence', items: chosen.map(({ id, scanKey }) => ({ id, scanKey })) }) : { evidence: [] };
+    return result.evidence ?? [];
+  };
+  // What a policy record states about its inputs comes from this host, never from the page.
+  const recordFacts = async (selection, notes) => {
+    const ids = [...new Set([...selection.items, ...notes.map(note => note.item),
+      ...(selection.policyAuthoring?.rules ?? []).filter(rule => rule.kind === 'item').map(rule => rule.subject)])];
+    const [evidence, identities] = await Promise.all([evidenceFor(ids), callServiceAsync(consumerDir, { op: 'inputIdentities' })]);
+    const used = new Set([...ids.map(id => id.split('/')[0]), ...(selection.policyAuthoring?.rules ?? []).map(rule => rule.subject)]);
+    return { evidence, catalog: identities.catalogPin ?? (({ repository, commit }) => ({ repository, commit }))((await catalogPlanner()).catalog.data),
+      sources: (identities.sources ?? []).filter(row => used.has(row.sha256)).map(({ framework, sha256, pins }) => ({ framework, sha256, pins })) };
+  };
+  const activate = () => enterpriseGithub?.setPolicyHandlers({ ...policyHandlers, evidenceFor,
+    reviewPolicy: async (selection, compare) => policyHandlers.reviewPolicy(selection, compare && { ...compare, installed: await enterprise.installed() }),
+    recordFacts, installed: () => enterprise.installed() });
+  activate();
+  const installedRoutes = createInstalledRoutes({ consumer: consumerDir, project, managed: managedProject, catalog: catalogPlanner, stateDirectory });
   const catalog = { ...published, items: published.items.map(({ scanKey, ...item }) => item) };
   const reply = (response, status, value) => response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
   }).end(JSON.stringify(value));
   return {
     catalog: () => catalog,
+    identities: { published },
+    activate,
     close() { void enterprise.close(); },
     async handle(request, response, pathname) {
+      if (await installedRoutes.handle(request, response, pathname)) return true;
       const importing = pathname === '/api/repository-scan-import';
       const evidenceAction = pathname === '/api/approved-evidence-action';
       const projectRoute = /^\/api\/approved-(personal|enterprise)(?:-(prepare|apply|cancel|inventory|observe-native))?$/.exec(pathname);
@@ -43,7 +70,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
       const enterprisePath = projectRoute?.[1] === 'enterprise';
       const projectApi = enterprisePath ? enterprise : personal;
       if (pathname !== '/api/repository-scan' && pathname !== '/api/approved-evidence' && pathname !== '/api/approved-assessments' &&
-        pathname !== '/api/approved-tool-plan' && pathname !== '/api/approved-catalog-plan' &&
+        pathname !== '/api/approved-tool-plan' && pathname !== '/api/approved-tool-host-check' && pathname !== '/api/approved-catalog-plan' &&
         !importing && !evidenceAction && !personalPath && !enterprisePath && !enterpriseImpact && !pathname.startsWith('/api/authoring-')) return false;
       const host = request.headers.host;
       if (![`127.0.0.1:${request.socket.localPort}`, `localhost:${request.socket.localPort}`].includes(host) ||
@@ -169,7 +196,15 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         try {
           const { response: result } = source.prepareSelection(selected, params.get('client'));
           const { repository, commit } = source.catalog.data;
-          reply(response, 200, { status: result.plan.status, source: { repository, commit }, ...result });
+          const used = new Set((result.plan.plan ?? []).flatMap(step => step.from?.sourceId ? [step.from.sourceId] : []));
+          const frameworks = new Set(selected.map(item => item.framework));
+          planInputs ??= callServiceAsync(consumerDir, { op: 'inputIdentities' });
+          const { sources = [], profiles = [] } = await planInputs;
+          reply(response, 200, { status: result.plan.status, source: { repository, commit }, pins: { catalog: { repository, commit },
+            sources: sources.filter(row => frameworks.has(row.sha256)).map(row => ({ framework: row.framework, sha256: row.sha256,
+              pins: row.pins.filter(pin => used.has(pin.id) || pin.commit) })),
+            packages: (summary?.packages ?? []).map(({ name, version, sha256, commit }) => ({ name, version, sha256, commit })),
+            profiles: profiles.filter(row => row.id === params.get('client')) }, ...result });
         } catch (error) {
           const invalid = error.code === 'CATALOG_INPUT_INVALID';
           reply(response, invalid ? 400 : 500, { status: 'unavailable', reason: invalid ? error.message : 'Catalog could not preview this setup.' });
@@ -189,11 +224,27 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
           return true;
         }
         try {
-          reply(response, 200, source.previewTools(selected, params.get('client'), params.get('platform')));
+          reply(response, 200, source.previewTools(selected, params.get('client'), params.get('platform'), params.getAll('upstream')));
         } catch (error) {
           const invalid = error.code === 'CATALOG_INPUT_INVALID';
           reply(response, invalid ? 400 : 500, { status: 'unavailable', reason: invalid ? error.message : 'Catalog could not preview this tool setup.' });
         }
+      } else if (request.method === 'GET' && pathname === '/api/approved-tool-host-check') {
+        const params = new URL(request.url, `http://${host}`).searchParams;
+        const ids = params.getAll('item');
+        const selected = ids.map(id => items.get(id));
+        const platform = params.get('platform');
+        // Asking Core to prepare is more than a read, so the request must come from this Workbench page.
+        if (request.headers.origin !== `http://${host}` && request.headers['sec-fetch-site'] !== 'same-origin') {
+          reply(response, 403, { status: 'refused', reason: 'Same-origin Workbench request required.' });
+          return true;
+        }
+        if (!ids.length || ids.length > 16 || new Set(ids).size !== ids.length || selected.some(item => item?.kind !== 'ai-setup') ||
+          !/^(windows|darwin|linux)-(x64|arm64)$/.test(platform ?? '') || typeof params.get('client') !== 'string') {
+          reply(response, 400, { status: 'unavailable', reason: 'Select exact Tool Setup recipes, a CLI target and a platform.' });
+          return true;
+        }
+        reply(response, 200, await toolCheck.check({ items: selected, client: params.get('client'), platform, upstream: params.getAll('upstream') }));
       } else if (request.method === 'GET' && pathname === '/api/approved-assessments') {
         assessmentCheck ??= callServiceAsync(consumerDir, { op: 'approvedAssessments',
           items: published.items.map(({ id, scanKey }) => ({ id, scanKey })) });

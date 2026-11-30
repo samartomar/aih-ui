@@ -7,6 +7,7 @@ import * as contracts from '@aihq/catalog/contracts';
 import * as reader from '@aihq/catalog/reader';
 import * as catalogNode from '@aihq/catalog/node';
 import * as source from '@aihq/catalog/source';
+import { checkRecord } from './record-check.mjs';
 import { observeCheckout } from '../consumer/workspace-host.mjs';
 import { bindCheckout, exportWorkspace, planBinding, readWorkspace, verifyBindings } from '../consumer/workspace.mjs';
 import { inputDefinitions, loadApprovedCatalog } from './approved-source.mjs';
@@ -217,15 +218,21 @@ async function profileExample({ bundle }) {
   const recipe = parsed.recipe;
   const itemIds = new Set(recipe.members.filter(member => member.preTicked).map(member => member.item));
   for (const choice of Object.values(bundle.choices ?? {})) for (const id of choice) itemIds.add(id);
+  // An example is written for one Catalog revision. When its pinned source is not the one loaded here, an item is
+  // still named by the single loaded document that holds it, and the answer says the revision differs.
+  let reresolved = 0;
   const items = [...itemIds].map(id => {
     const frameworkId = id.split('.')[0];
     const pinned = recipe.framework === frameworkId ? recipe.content : recipe.content?.[frameworkId];
-    const matches = pinned && records ? [...records.entries()].filter(([, { content }]) =>
-      content.framework.id === frameworkId && reader.getItem(content, id).status === 'ok' &&
+    const holders = records ? [...records.entries()].filter(([, { content, bundled }]) => !bundled &&
+      content.framework.id === frameworkId && reader.getItem(content, id).status === 'ok') : [];
+    const matches = pinned ? holders.filter(([, { content }]) =>
       content.sources.some(entry => entry.repository === pinned.repository && entry.commit === pinned.commit)) : [];
-    return matches.length === 1 ? `${matches[0][0]}/${id}` : `unresolved:${id}`;
+    if (matches.length === 1) return `${matches[0][0]}/${id}`;
+    if (!matches.length && holders.length === 1) { reresolved++; return `${holders[0][0]}/${id}`; }
+    return `unresolved:${id}`;
   });
-  return { status: 'ok', profile: {
+  return { status: 'ok', otherRevision: reresolved, profile: {
     format: 'aih-workbench-profile/1', id: recipe.id, name: bundle.title, description: bundle.outcome,
     firstTask: bundle.firstTask, items, clients: Object.keys(recipe.routes),
     files: bundle.files.map(({ path, text }) => ({ name: path, text, allowUpdates: false })),
@@ -379,6 +386,7 @@ const setupActions = {
   'inspect-fit': inspectFit,
   'preview-selections': previewSelections,
   'verify-content': verifyContent,
+  'check-record': checkRecord,
   'profile-example': profileExample,
   'inspect-recipe': inspectRecipe,
   'inspect-qualification': inspectQualification,
