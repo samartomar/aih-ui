@@ -1,5 +1,6 @@
 import { action, checkbox, downloadJson, facts, field, hint, input, node, section } from './dom.js';
 import { setupMessage, setupRequest } from './setup-host.js';
+import { applicable, approvalsPanel, associationFacts, checkAssociation, checkedAssociation, chooseAssociation, curationFacts, curationIntent, evidenceStatement } from './own-source-evidence.js';
 
 const sourceKinds = new Map([
   ['local', 'Local folder'], ['git', 'Git'], ['npm', 'npm'], ['pypi', 'PyPI'],
@@ -57,8 +58,9 @@ export function checkedOwnSources(entries = []) {
       if (!text(value)) throw Error('Invalid saved source details.');
       return [key, value];
     }));
+    const association = checkedAssociation(entry.association);
     return { id: entry.id, identity: checkedIdentity(entry.identity), artifactKind: entry.artifactKind, status: entry.status,
-      fingerprint: entry.fingerprint ?? null, integrity: entry.integrity ?? null, ...details };
+      fingerprint: entry.fingerprint ?? null, integrity: entry.integrity ?? null, ...details, ...(association ? { association } : {}) };
   });
 }
 
@@ -83,6 +85,7 @@ export function ownSourceSummary(entries) {
       ['Evidence or receipt', entry.evidence || null],
       ['Upstream framework and item', entry.upstream || null],
       ['Audit reference', entry.audit || null],
+      ...associationFacts(entry), ...curationFacts(entry),
       ['Review status', entry.status === 'read' ? 'Material read. Project operation needs a separate review.' : 'Declared. No material was acquired.'],
     ])));
 }
@@ -139,8 +142,9 @@ export function ownSources(api) {
       }));
       return panel;
     }));
+    const curation = queued.map(curationIntent).filter(Boolean);
     if (queued.length) list.append(action('Export source intake', () => downloadJson('workbench-source-intake.json',
-      { format: 'aih-workbench-source-intake/1', sources: queued })));
+      { format: 'aih-workbench-source-intake/1', sources: queued, ...(curation.length ? { curation } : {}) })));
   }
 
   function showCandidate(result) {
@@ -226,9 +230,29 @@ export function ownSources(api) {
         (entry.fingerprint !== record.fingerprint || !exactSource.includes(entry)))) {
       proposed.append(hint('The material changed at this source. The draft retains the previous identity separately.'));
     }
-    proposed.append(...ownSourceSummary([record]), action('Add reviewed source to draft', () => {
+    let current = record;
+    const summaryHost = node('div', null, 'ix-stack');
+    const draw = () => summaryHost.replaceChildren(...ownSourceSummary([current]));
+    draw();
+    const associate = scanLocal => async () => {
+      if (!applicable(current.artifactKind)) { status.textContent = 'Scan does not assess this artifact type.'; return; }
+      if (!source.files?.length) { status.textContent = 'Read the source material first; a declaration has no files to match.'; return; }
+      status.textContent = scanLocal ? 'Scanning the source, then matching it…' : 'Matching retained Scan results with this source…';
+      try {
+        const result = await checkAssociation({ files: source.files, reference: current.evidence, scanLocal, signal: api.signal });
+        if (api.signal?.aborted) return;
+        const association = chooseAssociation(result, current.evidence);
+        [current] = checkedOwnSources([{ ...current, ...(association ? { association } : {}) }]);
+        if (!association) delete current.association;
+        draw();
+        status.textContent = (association ? 'Scan result matched this source.' : 'No Scan result covers this exact source yet.') + ' ' + evidenceStatement(result, current.evidence);
+      } catch (error) { if (!api.signal?.aborted) status.textContent = error.message; }
+    };
+    const tools = [action('Check Scan association', associate())];
+    if (record.identity.kind === 'local') tools.push(action('Scan this source, then associate', associate(record.identity.path)));
+    proposed.append(summaryHost, ...(admin && applicable(record.artifactKind) && source.files ? tools : []), action('Add reviewed source to draft', () => {
       if (saved.length >= 32) { status.textContent = 'This draft can hold up to 32 sources.'; return; }
-      api.change('ownSources', [...saved, record]);
+      api.change('ownSources', [...saved, current]);
       proposed.replaceChildren();
       status.textContent = 'Source saved to the draft.';
       renderQueue();
@@ -253,7 +277,7 @@ export function ownSources(api) {
   panel.append(node('summary', 'Inspect and record your sources'), field('Artifact type', kind), field('Source type', method),
     classifications, declaration, ...[...baseLabels, ...(admin ? adminLabels : [])].map(([id, label]) =>
       field(label, id === 'platform' ? targetPlatform : newText(id))),
-    ...(admin ? [hint('Hooks require a compatible client route. MCP approvals and revocations are controlled by the organization policy.')] : []),
+    ...(admin ? [hint('Hooks require a compatible client route. MCP approvals and revocations are controlled by the organization policy.'), approvalsPanel(api)] : []),
     action('Preview source intake', preview), status, proposed, list);
   setMethod();
   renderQueue();

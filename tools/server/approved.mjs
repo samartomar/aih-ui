@@ -3,6 +3,9 @@ import { createLocalCatalog } from '../workbench/local-catalog.mjs';
 import { createApprovedPersonal } from './approved-personal.mjs';
 import { createEnterprisePolicy } from './enterprise-core-policy.mjs';
 import { createEnterpriseExecution } from './enterprise-core-execution.mjs';
+import { createOrgSelfScan } from './org-self-scan.mjs';
+import { createScanRuns } from './scan-runs.mjs';
+import { createSourceAssociation } from './source-association.mjs';
 import { authoredOperation, readProjectOptions } from './project-operations.mjs';
 import { callServiceAsync as callService } from './service-client.mjs';
 import { createToolHostCheck } from './tool-host-check.mjs';
@@ -56,6 +59,9 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   const reply = (response, status, value) => response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
   }).end(JSON.stringify(value));
+  const scanRuns = createScanRuns({ consumerDir, stateDirectory, env: inputs?.env, frameworks: (published.frameworks ?? []).map(({ id, name }) => ({ id, name })) });
+  const selfScan = createOrgSelfScan({ consumerDir, enterpriseGithub, scanRuns, stateDirectory, env: inputs?.env });
+  const association = createSourceAssociation({ consumerDir, scanRuns, project, env: inputs?.env });
   return {
     catalog: () => catalog,
     identities: { published },
@@ -63,6 +69,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
     close() { void enterprise.close(); },
     async handle(request, response, pathname) {
       if (await installedRoutes.handle(request, response, pathname)) return true;
+      if (await scanRuns.handle(request, response, pathname) || await selfScan.handle(request, response, pathname) || await association.handle(request, response, pathname)) return true;
       const importing = pathname === '/api/repository-scan-import';
       const evidenceAction = pathname === '/api/approved-evidence-action';
       const projectRoute = /^\/api\/approved-(personal|enterprise)(?:-(prepare|plan|render-check|apply|cancel|inventory|observe-native))?$/.exec(pathname);
@@ -187,8 +194,8 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         }
         if (!input || typeof input !== 'object') reply(response, 400, {reason:'Choose a Scan source.'});
         else {
-          const result = await callServiceAsync(consumerDir, { ...input, op: 'repositoryScan' });
-          reply(response, result.ok ? 200 : 422, result.ok ? result : {reason:'The Scan host could not assess this source.'});
+          const result = await scanRuns.run(input);
+          reply(response, result.status === 'unavailable' ? 422 : 200, result);
         }
         return true;
       }

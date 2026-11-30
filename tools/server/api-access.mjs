@@ -29,6 +29,16 @@ export const endpointAccess = new Map(Object.entries({
   '/api/approved-evidence-action': 'member',
   '/api/repository-scan': 'member',
   '/api/repository-scan-import': 'member',
+  // Scan runs, retained output, coverage and advisories: every role scans its own content.
+  '/api/repository-scan-cancel': 'member',
+  '/api/scan-environment': 'read',
+  '/api/scan-output': 'member',
+  '/api/scan-output-file': 'member',
+  '/api/scan-advisories': 'member',
+  '/api/scan-coverage': 'member',
+  // Organization self-scan starts and imports against the organization repository; intake association is part of the administrator's source intake.
+  '/api/org-self-scan/': 'admin',
+  '/api/source-association': 'admin',
   '/api/authoring-catalog': 'read',
   '/api/authoring-': 'admin',
   '/api/catalog-sets': 'read',
