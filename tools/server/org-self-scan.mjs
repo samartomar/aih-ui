@@ -7,6 +7,15 @@ import { writeContained } from './portable-names.mjs';
 const FORMAT = 'aih-workbench-org-self-scan/1';
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHELLS = ['powershell', 'posix'];
+/**
+ * The state of a set of results against a revision. `differs` when any result lists a file that is missing or changed, `partial` when
+ * nothing differs but a result lists only some of its folder (Scan's summary of a whole repository does), `matched` only when every
+ * result lists exactly its folder.
+ */
+export function rollup(rows) {
+  const outcomes = rows.map(row => row.outcome ?? (row.matched ? 'exact' : 'differs'));
+  return !rows.length ? 'empty' : outcomes.includes('differs') ? 'differs' : outcomes.includes('partial') ? 'partial' : 'matched';
+}
 /** A word for the shell that will run it: single quotes in both, doubled inside PowerShell, closed and reopened in POSIX sh. */
 export const quoted = (value, shell) => shell === 'powershell' ? "'" + String(value).replace(/'/g, "''") + "'" : "'" + String(value).replace(/'/g, "'\\''") + "'";
 /** The command a person pastes where the scanner runs. Git is told not to rewrite line endings, so the bytes it checks out are the bytes the revision holds. */
@@ -94,8 +103,8 @@ export function createOrgSelfScan({ consumerDir, enterpriseGithub, scanRuns, sta
       task.run = { runId: run.output?.runId, status: run.status, items: run.results?.length ?? 0 };
       const matched = run.output?.runId ? await call(consumerDir, { op: 'selfScanMatch', outDir: join(scanRuns.root, run.output.runId), repo: repoFiles(read) }, env) : { ok: false };
       task.matches = matched.ok ? withTrees(matched.matches, read) : [];
-      task.status = run.output?.keys?.length ? (task.matches.length && task.matches.every(row => row.matched) ? 'matched' : 'mismatch') : 'refused';
-      if (!run.output?.keys?.length) task.reason = run.reason ?? 'Scan produced no result.';
+      task.status = run.output?.keys?.length && task.matches.length ? rollup(task.matches) : 'refused';
+      if (task.status === 'refused') task.reason = !run.output?.keys?.length ? run.reason ?? 'Scan produced no result.' : 'The result could not be compared with the revision.';
       await saveTask(task);
       return { task, run };
     } finally { await rm(join(root, task.id), { recursive: true, force: true }); }
@@ -117,15 +126,16 @@ export function createOrgSelfScan({ consumerDir, enterpriseGithub, scanRuns, sta
     const retained = outDir ? await call(consumerDir, { op: 'scanRetained', outDir }, env) : { results: [] };
     const results = retained.ok ? retained.results : [];
     matched.matches = withTrees(matched.matches, read);
-    const kept = matched.matches.filter(row => row.matched).length;
-    const entry = { at: new Date().toISOString(), results: matched.matches.length, matched: kept, unmatched: matched.matches.length - kept,
-      status: !matched.matches.length ? 'empty' : kept === matched.matches.length ? 'matched' : kept ? 'partial' : 'mismatch', matches: matched.matches };
+    const outcomes = matched.matches.map(row => row.outcome ?? (row.matched ? 'exact' : 'differs'));
+    const count = name => outcomes.filter(outcome => outcome === name).length;
+    const entry = { at: new Date().toISOString(), results: matched.matches.length, matched: count('exact'), partial: count('partial'), differs: count('differs'),
+      unmatched: matched.matches.length - count('exact'), status: rollup(matched.matches), matches: matched.matches };
     task.imports.push(entry);
-    task.status = entry.status === 'matched' ? 'matched' : entry.status;
+    task.status = entry.status;
     task.matches = matched.matches;
     await saveTask(task);
-    return { task, import: entry, results, authentication: 'Matched by content: every file a matched summary lists is in ' + task.repository + ' at commit ' + task.commitSha +
-      ' with the same SHA-256 and mode, as read through ' + revision.identity.login + '. The report itself carries no signature.' };
+    return { task, import: entry, results, authentication: 'Matched by content: every file a summary lists, exact or partial, is in ' + task.repository + ' at commit ' + task.commitSha +
+      ' with the same SHA-256 and mode, as read through ' + revision.identity.login + '. A partial summary says nothing about the rest of its folder. The report itself carries no signature.' };
   }
 
   async function tasks() {

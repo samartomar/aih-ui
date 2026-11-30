@@ -10,14 +10,24 @@ const post = async (route, body, signal) => {
   return result;
 };
 
+const outcomeOf = row => row.outcome ?? (row.matched ? 'exact' : 'differs');
+const outcomeLabel = { exact: 'Exact', partial: 'Partial', differs: 'Differs' };
+
 function matchRows(matches) {
   const list = node('ul', null, 'ix-evidence-files');
   for (const row of matches) {
-    list.append(node('li', [row.scanKey, row.matched ? 'Matched · ' + row.folder + (row.exactFolder ? ' · whole folder' : '') : 'Not matched · ' + row.reason,
-      row.label].filter(Boolean).join(' · ')));
+    const outcome = outcomeOf(row);
+    list.append(node('li', [row.scanKey, outcomeLabel[outcome] + ' · ' + (outcome === 'exact' ? row.folder + ' · lists every file of the folder' : row.reason), row.label].filter(Boolean).join(' · ')));
   }
   return list;
 }
+
+/** One sentence for the state of a returned result. */
+const stateSentence = state => ({
+  matched: 'The result matches the pinned revision.',
+  partial: 'Every file the result lists is in the pinned revision with the same bytes, but it does not list every file of its folder.',
+  differs: 'The result differs from the pinned revision.',
+}[state] ?? 'The result could not be compared with the pinned revision.');
 
 /** Admin setup: pick the organization's authorized repository and a revision, then scan it here or hand off the exact command. */
 export function orgSelfScan(api) {
@@ -67,7 +77,7 @@ export function orgSelfScan(api) {
         status.textContent = 'Reading the Scan output and comparing it with the pinned revision…';
         const result = await post('import', { task: value.id, folder: folder.value.trim() }, api.signal);
         if (api.signal.aborted) return;
-        status.textContent = result.import.status === 'matched' ? 'The result matches the pinned revision.' : 'The result does not fully match the pinned revision.';
+        status.textContent = stateSentence(result.import.status);
         showTask(result.task);
         showReturned(result);
       }));
@@ -76,7 +86,7 @@ export function orgSelfScan(api) {
     }
     if (run) task.append(outputView(run.output ?? { runId: '', directory: '', keys: [] }, results.signal));
     if (value.matches?.length) task.append(node('h4', 'Binding to the repository revision'), matchRows(value.matches),
-      hint('A result is matched when every file its summary lists is in this repository at the pinned commit with the same SHA-256 and mode.'));
+      hint('Exact: the summary lists exactly the files of one folder, each in this repository at the pinned commit with the same SHA-256 and mode. Partial: every file it lists matches, but it lists only some of the folder’s files (Scan’s summary of a whole repository lists only the files outside the item folders), so it says nothing about the rest. Differs: a listed file is missing here or its bytes or mode differ. Only exact results set the task to matched.'));
   }
 
   function showReturned(result) {
@@ -85,8 +95,10 @@ export function orgSelfScan(api) {
     for (const [index, item] of result.results.entries()) {
       const match = result.import.matches.find(row => row.scanKey === item.summary?.scanKey);
       const details = node('details');
-      details.append(node('summary', (match?.matched ? 'Matched · ' : 'Not matched · ') + item.name + ' · ' + (item.label ?? item.status)));
-      if (match?.matched) details.append(...evidenceDetails({ assessment: { summary: item.summary, findings: item.findings,
+      const outcome = match ? outcomeOf(match) : 'differs';
+      details.append(node('summary', (outcome === 'exact' ? 'Matched · ' : outcome === 'partial' ? 'Partly covers its folder · ' : 'Differs · ') + item.name + ' · ' + (item.label ?? item.status)));
+      if (outcome === 'partial') details.append(hint(match.reason));
+      if (outcome !== 'differs') details.append(...evidenceDetails({ assessment: { summary: item.summary, findings: item.findings,
         ...(item.findingProblems?.length ? { findingsStatus: 'partial', findingProblems: item.findingProblems } : {}) }, authentication: 'not-verified', acquisition: 'supplied' },
       { mapSignal: results.signal }));
       else details.append(hint(match?.reason ?? 'This result is not bound to the pinned revision, so its findings are not opened for it.'));
