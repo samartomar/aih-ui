@@ -1,4 +1,4 @@
-import { checkedRules, ruleCandidates, ruleEntryId, ruleKey } from './policy-rules.mjs';
+import { checkedRules, narrowedRule, ruleCandidates, ruleEntryId, ruleKey } from './policy-rules.mjs';
 
 // How a draft builds on a starting policy. Each rule is bound to the entry it wrote there, so an edit replaces exactly
 // that entry and a removal removes it. Everything no draft rule or removal names keeps its exact bytes.
@@ -87,12 +87,12 @@ export function startFrom({ base, bound, ruleEntries, rules, selectorOf, generat
   for (const item of items) {
     const id = entryId('exclude', key(item));
     const exclude = { id, obligation: 'prohibited', content: { item: item.item, framework: item.framework } };
-    const wide = (entry, index) => entry.obligation !== 'prohibited' && within(entry.content, item) &&
-      added.has(rules[index]) && !rules[index].clients && !rules[index].scopes && !rules[index].repositories;
+    const broad = (entry, index) => within(entry.content, item) && !narrowedRule(rules[index]);
+    const wide = (entry, index) => entry.obligation !== 'prohibited' && broad(entry, index) && added.has(rules[index]);
     if (sameEntry(held.get(id), exclude) && ruleEntries.some(wide)) result.delete(id);
     const freed = deselected.includes(item) || lost.some(content => within(content, item));
     if (freed && !selected.has(key(item)) && !gone(id) && (!frameworks || frameworks.includes(item.framework)) &&
-      ![...ruleEntries, ...result.values()].some(entry => entry.obligation !== 'prohibited' && (sameContent(entry.content, item) ||
+      !ruleEntries.some(broad) && ![...ruleEntries, ...result.values()].some(entry => entry.obligation !== 'prohibited' && (sameContent(entry.content, item) ||
         ruleEntries.includes(entry) && within(entry.content, item)))) result.set(id, exclude);
   }
   // An unchanged rule keeps the exact entry, whatever order its fields were written in.

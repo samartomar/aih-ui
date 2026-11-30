@@ -176,6 +176,21 @@ test('a CLI taken out of a reopened selection is prohibited for every selected i
   assert.ok(content.entries.some(entry => entry.obligation === 'prohibited' && entry.content?.item === 'tools.skill.review' && entry.clients?.includes('codex')));
 });
 
+test('a rule edited through every effect over several publications ends where it started', async () => {
+  let rules = [permit], base, seen = [];
+  for (const next of [rule('permitted', claude), rule('recommended'), rule('required', { clients: ['codex'] }), rule('prohibited'), rule('permitted', claude), permit]) {
+    const authoring = base ? { rules, mcp: 'inherit', base, starting: { rules, items: choices().items, mcp: 'inherit' } } : (await reopen(rules)).authoring;
+    const { content, changes } = await policy.buildPolicy(choices(savedRule(authoring, next, { rule: rules[0] })));
+    assert.deepEqual(obligations(content), [next.obligation]);
+    assert.deepEqual(changes.map(row => row.change), ['changed']);
+    seen.push(await readers(content));
+    base = content;
+    rules = [next];
+  }
+  assert.deepEqual(seen, [['claude-code'], clients, ['codex'], [], ['claude-code'], clients]);
+  assert.deepEqual(byId(base), byId((await reopen([permit])).base));
+});
+
 test('a second rule on the same content leaves the first entry alone', async () => {
   const { base, authoring } = await reopen([permit]);
   const [own] = written(base);
