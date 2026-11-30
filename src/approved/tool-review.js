@@ -65,8 +65,9 @@ export function priorCapture(step) {
   return { available: true, reason: 'The readback runs first and its output is kept as the prior value; removal runs the restore with that value.' };
 }
 
-function list(title, rows) {
+function list(title, rows, open = false) {
   const details = node('details');
+  details.open = open;
   details.append(node('summary', title));
   const items = node('ul');
   for (const row of rows) items.append(node('li', row));
@@ -121,7 +122,8 @@ function toolCard(tool) {
       ['Upstream installer command', command(tool.installer.argv)],
       ['Managed by Core', tool.installer.managed === false ? 'No. Core cannot remove what the installer writes; removal releases only Core’s record.' : 'Yes'],
       ['Approval', tool.installer.approval],
-      ['Impact', 'Core installs no pinned artifact and writes no MCP entry for this tool on this route.'],
+      ['Impact', tool.artifact || tool.commands.length ? 'This plan also carries managed steps for this tool.'
+        : 'This plan carries no pinned artifact and no settings command for this tool. Core runs only the installer program after approval.'],
     ]));
   }
   for (const step of tool.commands) {
@@ -154,7 +156,10 @@ function checkRows(answer) {
   if (cache) {
     rows.push(node('h5', 'Local artifact cache'));
     rows.push(hint(cache.configured ? 'The host’s artifact folder is read for each planned file.' : cache.reason ?? 'No local artifact folder is configured. Core would download each file from its pinned source.'));
-    for (const file of cache.files) rows.push(hint([file.file, file.state, file.state === 'different' ? 'found ' + file.observedSha256 : null].filter(Boolean).join(' · ')));
+    const states = Map.groupBy(cache.files, file => file.state);
+    rows.push(hint(cache.files.length + ' planned files · ' + [...states].map(([state, files]) => files.length + ' ' + state).join(', ')));
+    if (cache.files.length) rows.push(list('Planned files and their local state', cache.files.map(file =>
+      [file.file, file.state, file.state === 'different' ? 'found ' + file.observedSha256 : null].filter(Boolean).join(' · '))));
   }
   for (const step of answer.core?.steps ?? []) {
     if (step.program) rows.push(facts([
@@ -185,6 +190,7 @@ export function renderToolReview(client, result, { titles, check } = {}) {
   }
   box.append(hint('Nothing here installs or runs a tool. Core acquires and verifies a tool only after a separate reviewed approval.'));
   for (const tool of model.tools) box.append(toolCard(tool));
+  box.append(renderRoutes(result.plan));
   if (check) {
     const output = node('div', null, 'ix-stack');
     output.setAttribute('role', 'status');
@@ -229,12 +235,45 @@ export function renderSharedAndSpecific(results) {
   box.open = true;
   box.append(node('summary', 'Shared inputs and CLI-specific settings'));
   box.append(hint('The platform, tool choices and acquired tools are shared. Each CLI receives its own configuration entries.'));
-  box.append(list('Shared by every selected CLI (' + split.shared.length + ')', split.shared.map(opLabel)));
+  box.append(list('Shared by every selected CLI (' + split.shared.length + ')', split.shared.map(opLabel), true));
   for (const { client, steps } of split.specific) {
     box.append(list('Only for ' + client.name + ' (' + steps.length + ')', steps.map(step => {
       const entry = step.entry ? ' · ' + JSON.stringify(step.entry) : '';
       return opLabel(step) + entry;
-    })));
+    }), true));
+  }
+  return box;
+}
+
+const routes = [
+  { op: 'acquire', title: 'Core-managed acquisition', managed: 'Yes',
+    verifies: 'Every download and extracted member against the qualified SHA-256, and the tool version it reads back',
+    removes: 'The folder Core made, with its receipt; configuration changes are restored from the prior value where the recipe provides a restore' },
+  { op: 'upstream-installer', title: 'Upstream installer program', managed: 'No',
+    verifies: 'The installer program’s SHA-256 at review. Not what it installs.',
+    removes: 'Nothing the installer wrote. Removal releases only Core’s record.' },
+  { op: 'upstream-setup', title: 'Pinned upstream setup', managed: 'The clone only',
+    verifies: 'The clone is exactly the pinned commit before the command runs. Not what the command writes.',
+    removes: 'The clone and its marker. What the command wrote elsewhere stays.' },
+];
+
+/** Compares the managed, upstream-installer and pinned-setup routes, marking the ones this plan uses. */
+export function renderRoutes(plan) {
+  const steps = Array.isArray(plan) ? plan : [];
+  const box = node('details', null, 'ix-tool-card');
+  box.open = true;
+  box.append(node('summary', 'Compare setup routes'));
+  box.append(hint('How Core treats each route, from Core’s documentation. Core’s own answer for a prepared review is shown by Check this computer.'));
+  for (const route of routes) {
+    const used = steps.filter(step => step.op === route.op);
+    const detail = used.map(step => step.op === 'upstream-setup'
+      ? [step.repository + ' at ' + step.commit, 'into ' + step.into, 'runs ' + command(step.command), step.needs?.length ? 'needs ' + step.needs.join(', ') : null].filter(Boolean).join(' · ')
+      : step.op === 'upstream-installer' ? command(step.argv) + ' · approval ' + step.approval : (step.aiSetup ?? '') + ' · ' + step.cell).join('; ');
+    box.append(node('h4', route.title), facts([
+      ['In this plan', used.length ? used.length + ' step' + (used.length === 1 ? '' : 's') + ' · ' + detail : 'Not used'],
+      ['Approval', used.length ? [...new Set(used.map(step => step.approval ?? (step.op === 'acquire' ? 'part of the reviewed install' : null)))].filter(Boolean).join(', ') : null],
+      ['Managed by Core', route.managed], ['What Core verifies', route.verifies], ['What Core can later remove', route.removes],
+    ]));
   }
   return box;
 }

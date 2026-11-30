@@ -123,7 +123,7 @@ export function createToolHostCheck({ consumer, catalog, project, readPolicy, ar
       const core_ = { status: result.status, ...(result.code && { code: result.code }), ...(result.reason && { reason: result.reason }),
         ...(result.step !== undefined && { step: result.step }), ...(result.review && { reviewDigest: result.review.reviewDigest, steps: reviewSummary(result.review) }),
         ...(Array.isArray(result.problems) && { problems: result.problems.slice(0, 20) }) };
-      return { status: result.status === 'ok' ? 'prepared' : 'refused', cell, core: core_, cache, installed: await installed(core, bound.project), discarded: true };
+      return { status: result.handle && result.review ? 'prepared' : 'refused', cell, core: core_, cache, installed: await installed(core, bound.project), discarded: true };
     } catch (error) {
       return unavailable(error?.message ?? 'Core could not check this computer.');
     } finally {
