@@ -6,12 +6,15 @@ export function preparedReview(result) {
   const status = result.status === 'ok' && result.handle
     ? result.entries?.some(entry => entry.status === 'partial') ? 'partial' : 'ready'
     : result.status;
+  // Core says which change it kept. The reason is the one a person needs to act on.
+  const retained = !result.handle && result.entries?.some(entry => entry.disposition === 'retained');
+  const reason = result.reason ?? (retained ? 'Core kept a change that another installed change still requires.' : undefined);
   return {
     status,
     ...(review && { review }),
     ...(result.entries && { entries: result.entries }),
     ...(result.code && { code: result.code }),
-    ...(result.reason && { reason: result.reason }),
+    ...(reason && { reason }),
     ...(result.code === 'input-missing' && { missingInput: { item: result.item, input: result.input } }),
     diagnostics: result.diagnostics ?? result.problems ?? review?.organization?.denials ?? [],
   };

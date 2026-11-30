@@ -151,7 +151,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       if (!['ready', 'partial'].includes(prepared.status) || !result.handle || typeof result.review?.reviewDigest !== 'string') {
         const reason = result.code === 'AUTHORITY_DENIED'
           ? 'Core blocked this request under the current organization policy.'
-          : result.reason ?? 'Core did not prepare an applicable Enterprise change.';
+          : prepared.reason ?? 'Core did not prepare an applicable Enterprise change.';
         return { ...prepared, reason };
       }
       if (began !== generation) return replacedInputs();

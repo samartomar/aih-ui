@@ -102,6 +102,8 @@ export function reviewEffects(result) {
   for (const step of steps) for (const cli of step.clis ?? (step.cli ? [step.cli] : [])) byClient.set(cli, (byClient.get(cli) ?? 0) + 1);
   if (byClient.size) output.push(node('h4', 'Client effects'), list([...byClient].map(([cli, count]) => cli + ' · ' + count + ' changes')));
   if (review?.warnings?.length) output.push(node('h4', 'Review warnings'), list(review.warnings));
+  const retained = (entries ?? []).filter(entry => entry.disposition === 'retained');
+  if (retained.length) output.push(node('h4', 'Kept because another installed change requires it'), list(retained.map(entry => entry.managementId)));
   for (const entry of entries ?? []) {
     if (entry.reason !== 'plugin-indivisible') continue;
     output.push(section('This item is part of one plugin', hint('The plugin cannot be split. Remove the whole plugin, or switch this item off where the client supports it.'),

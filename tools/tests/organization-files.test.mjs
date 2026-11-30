@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createEnterpriseExecution } from '../server/enterprise-core-execution.mjs';
+import { preparedReview } from '../server/project-review.mjs';
 import { fileManagementId, groupReviewProblem, ORGANIZATION_GROUP, readLeaveOut } from '../server/organization-files.mjs';
 
 const session = '0'.repeat(36);
@@ -53,6 +54,14 @@ async function fixture(t, { files = [guide, checklist, other], installed = [] } 
   const prepare = (leaveOut, extra) => api.prepare({ items: [], files: [], organizationFiles: true, leaveOut, client: 'codex', binding: project, source, session, ...extra });
   return { state, api, project, prepare };
 }
+
+test('a removal Core refuses for a dependant says so, and one it prepares keeps no such reason', () => {
+  const entries = [{ managementId: 'base', disposition: 'retained' }];
+  assert.match(preparedReview({ status: 'ok', entries }).reason, /another installed change still requires/);
+  assert.equal(preparedReview({ status: 'ok', entries, reason: 'Core said more.' }).reason, 'Core said more.');
+  assert.equal(preparedReview({ status: 'ok', entries, handle: {}, review: { reviewDigest: 'd' } }).reason, undefined);
+  assert.equal(preparedReview({ status: 'ok', entries: [{ managementId: 'base', disposition: 'absent' }] }).reason, undefined);
+});
 
 test('only a short list of distinct names is read as files to leave out', () => {
   assert.deepEqual(readLeaveOut(undefined), []);
