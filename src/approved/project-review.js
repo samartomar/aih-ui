@@ -1,6 +1,9 @@
 import { sourceFacts } from './policy-decisions.js';
 import { action, checkbox, downloadJson, facts, field, hint, node, section } from './dom.js';
 
+import { planFindings, reviewEffects } from './operation-review.js';
+import { planPreview, simulatedExample } from './plan-preview.js';
+
 const list = rows => {
   const view = node('ul');
   for (const row of rows) view.append(node('li', row));
@@ -26,6 +29,8 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   const eligible = api.published?.selection;
   const files = enterprise && eligible.allowPersonal ? api.draft.files : [];
   const scope = api.draft.scope ?? 'project';
+  const preview = planPreview(api, sharedItems, clients, { changed: () => reset() });
+  const acquisition = checkbox('Allow fetching the pinned source files at their recorded revision', false, () => reset());
 
   const requestedItems = () => new Set([...sharedItems.map(item => item.id), ...(api.draft.baseItems?.[selectedClient.value] ?? [])]);
   const items = () => api.itemsForClient?.(sharedItems, selectedClient.value) ?? sharedItems.filter(item =>
@@ -62,6 +67,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   const checkNative = action('Check native client loading', readNative);
   const scopePicker = node('select');
   scopePicker.append(new Option('Project', 'project'), new Option('User', 'user'));
+  scopePicker.value = scope;
   scopePicker.addEventListener('change', () => { installedOutput.replaceChildren(); });
 
   function update() {
@@ -104,7 +110,8 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     status.textContent = '';
     try {
       await invalidate();
-      const result = await post('-prepare', { ...options, ...values, items: chosen.map(item => item.id),
+      const placement = options.organizationFiles || options.files?.length || options.operation === 'remove' ? {} : preview.options();
+      const result = await post('-prepare', { ...placement, acquire: acquisition.querySelector('input').checked, ...options, ...values, items: chosen.map(item => item.id),
         files: options.files ?? [], client, binding: project, scope, source });
       if (api.signal.aborted || preparedAt !== intentRevision) {
         if (result.id && result.review?.reviewDigest) void post('-cancel', binding(result), true).catch(() => undefined);
@@ -124,7 +131,12 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
           const effects = result.entries.flatMap(entry => (entry.members ?? []).map(member => [member.action, member.path].filter(Boolean).join(' · ')));
           if (effects.length) output.append(list(effects));
         }
-        output.append(details);
+        output.append(...reviewEffects(result), details);
+      } else output.append(...reviewEffects(result));
+      if (result.plan) output.append(...planFindings(result.plan));
+      for (const entry of result.entries ?? []) for (const choice of entry.choices ?? []) {
+        output.append(action(choice === 'switch-off' ? 'Review switching off this item' : 'Review removing the whole plugin',
+          () => prepare({ ...options, removalChoice: choice })));
       }
       output.append(...diagnostics(result));
       if (result.status === 'blocked' && result.review?.conflicts?.length) {
@@ -226,7 +238,13 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
           facts([['Catalog data commit', entry.data?.commit], ['Last run', entry.lastRun?.runId],
             ['Client claims', entry.clis?.join(', ')], ['Run outcome', entry.lastRun?.outcome]]),
           list((entry.members ?? []).map(member => [member.path, member.state, member.linkType, member.clis?.join(', ')].filter(Boolean).join(' · '))));
-        if (scope === 'project' && selectedScope === 'project' && entry.claims?.some(owner => owner.cli === client && owner.project === inventory.project)) {
+        const plugin = entry.localPlugin ?? entry.plugins?.[0];
+        if (plugin) details.append(hint('Plugin members: ' + (plugin.contains?.join(', ') ?? plugin.files?.join(', '))));
+        if (entry.switchOff) details.append(hint(entry.switchOff.name + ' is switched off. Removing this entry turns it back on.'));
+        if (scope === 'project' && selectedScope === 'project' && (entry.switchOff?.cli === client || entry.managementId.startsWith('project-instructions-') ||
+          entry.claims?.some(owner => owner.cli === client && owner.project === inventory.project))) {
+          for (const item of plugin?.contains ?? []) details.append(action('Review removing ' + item,
+            () => prepare({ operation: 'remove', managementId: entry.managementId, item })));
           details.append(action('Review removal for this CLI', () => prepare({ operation: 'remove', managementId: entry.managementId })));
           const replacement = items().filter(item => entry.items?.includes(item.itemId));
           if (replacement.length) details.append(action('Review update from the selected Catalog input',
@@ -272,8 +290,9 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   controls.append(catalog);
   if (eligible?.files.length) controls.append(organization);
   if (enterprise && eligible.allowPersonal) controls.append(personal);
-  host.append(section(enterprise ? 'Apply organization setup' : 'Prepare project files',
-    projectInfo, field('CLI target', selectedClient), eligibility, confirmation, controls, status, output),
+  host.append(preview.node, section(enterprise ? 'Apply organization setup' : 'Prepare project files',
+    projectInfo, field('CLI target', selectedClient), eligibility, confirmation, acquisition, controls, status, output),
+  simulatedExample(),
   section('Installed files and ownership', field('Check scope', scopePicker), check, installedOutput),
   section('Native client loading', checkNative, nativeOutput));
   update();

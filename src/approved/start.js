@@ -194,7 +194,7 @@ function render(focus = false, refresh = false) {
     api.signal = mounted.signal;
     host.replaceChildren();
     if (!workspaceReady) host.append(hint('Opening this Workbench workspace…'));
-    else if (special) step.render(host, api);
+    else if (special && managedWorkspace().status !== 'signed-out') step.render(host, api);
     else renderJourney(host, step.id, api);
   }
   const footer = $('ix-footer');

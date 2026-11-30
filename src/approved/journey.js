@@ -7,6 +7,7 @@ import { contractMatrix, inputIdentities, planInputs } from './input-identities.
 import { organizationIdentity } from './policy-identity.js';
 import { compareDecisions } from './policy-decisions.js';
 import { recordCheck } from './record-check.js';
+import { managedWorkspace } from './managed-policy.js';
 import { teamEntry } from './team-entry.js';
 import { readVersionInputs } from './version-inputs.js';
 import { renderCatalog, verifyCatalogDocument } from './catalog.js';
@@ -20,6 +21,8 @@ import { workspaceSetup } from './workspace-setup.js';
 import { setupMessage, setupRequest } from './setup-host.js';
 import { recipeDocuments } from './tool-documents.js';
 import { checkedOrdinaryValues, setupInputsPanel } from './setup-inputs.js';
+import { planPreview } from './plan-preview.js';
+import { surfaceHandoff } from './surface-handoff.js';
 import { renderScan } from './scan.js';
 import { personalPreparation } from './personal.js';
 import { authoredChanges } from './installed-changes.js';
@@ -321,6 +324,7 @@ function plan(host, api) {
     host.append(details, section('User placement preview',
       hint('Open an item in Catalog to compare the published user and project placements. This host prepares project-folder installation reviews.'),
       link('Back to Catalog', api.route('content'))));
+    if (data.hostMode === 'read-only') host.append(planPreview(api, selected, eligibleClients).node);
     return;
   }
   if (role === 'enterprise' && data.hostMode === 'read-only') {
@@ -363,6 +367,11 @@ function plan(host, api) {
 
 export function renderJourney(host, step, api) {
   const { draft, data, role, change } = api;
+  // Nothing of the team is shown, or can be read, until GitHub verifies access again.
+  if (managedWorkspace().status === 'signed-out') {
+    host.append(teamEntry(api));
+    return;
+  }
   if (role === 'admin' && step !== 'versions' && step !== 'org' && versionUnavailable(draft.versions, data, draft.versionInputs)) {
     host.append(section('Version set unavailable', hint('This draft refers to a version set that is not installed.'),
       link('Choose installed versions', api.route('versions'))));
@@ -400,7 +409,11 @@ export function renderJourney(host, step, api) {
     renderCatalog(panel, api);
     if (data.hostMode === 'read-only') {
       panel.append(verifyCatalogDocument(api));
-      if (step === 'catalog') { panel.append(recipeDocuments(api)); host.append(sourceMenu(api)); }
+      if (step === 'catalog') {
+        panel.append(recipeDocuments(api), planPreview(api, data.items.filter(item => draft.items.includes(item.id)),
+          data.clients.filter(client => draft.clients.includes(client.id))).node);
+        host.append(sourceMenu(api));
+      }
       else panel.append(recordCheck(api));
     }
     if (step === 'content') {
@@ -431,16 +444,19 @@ export function renderJourney(host, step, api) {
     renderScan(host, api);
   } else if (step === 'review') {
     reviewTeamSelection(host, api);
+    if (data.hostMode === 'read-only') host.append(surfaceHandoff(api, files(api)));
     host.append(workspaceSetup(api));
   } else if (step === 'preview') {
     plan(host, api);
+    if (data.hostMode === 'read-only') host.append(surfaceHandoff(api, files(api)));
     if (prepared) host.append(planInputs(api, data.items.filter(item => draft.items.includes(item.id)),
       data.clients.filter(client => draft.clients.includes(client.id))));
     host.append(workspaceSetup(api));
   } else if (step === 'files' || step === 'publish') {
     if (step === 'publish') {
       reviewTeamSelection(host, api, true);
-
+      if (data.hostMode === 'read-only') host.append(planPreview(api, data.items.filter(item => draft.items.includes(item.id)),
+        data.clients.filter(client => draft.clients.includes(client.id))).node);
     }
     host.append(section(step === 'publish' ? 'Keep the draft' : 'Saved setup files', files(api)), ...(role === 'individual' && prepared ? [catalogSets(api)] : []), workspaceSetup(api));
     if (step === 'files' && role !== 'admin' && data.hostMode === 'read-only') host.append(maintenancePanel(api), ...(role === 'individual' ? [authoredChanges(api)] : []));

@@ -1,5 +1,6 @@
 import { action, checkbox, facts, field, fileField, hint, input, node } from './dom.js';
 import { fileBytes, setupMessage, setupRequest } from './setup-host.js';
+import { operationPanel } from './operation-review.js';
 import { planResult } from './setup-plan.js';
 import { renderRoutes } from './tool-review.js';
 
@@ -108,6 +109,13 @@ export function recipeDocuments(api) {
     }, api.status),
     read, field('Recipe target', select), field('Recipe source repository', repository), field('Recipe source commit', commit),
     choicesBox, review, recipeOutput,
+    ...(api.role === 'admin' ? [] : [operationPanel(api, { title: 'Prepare this recipe', label: 'Prepare recipe changes',
+      clients: api.data.clients.filter(client => api.draft.clients.includes(client.id)),
+      build() {
+        if (!recipe || !plugin) throw Error('Choose plugin.json and recipe.json first.');
+        return { scope: api.draft.scope ?? 'project', recipe: { recipe, plugin, choices: currentChoices,
+          source: { repository: repository.value.trim(), commit: commit.value.trim() } } };
+      } }).node]),
     fileField('Open a Catalog qualification record', '.json,application/json', async file => {
       const began = ++qualificationAttempt;
       qualificationOutput.replaceChildren(hint('Checking the qualification record…'));

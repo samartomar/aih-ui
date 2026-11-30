@@ -361,6 +361,16 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
     });
     return catalogPreview(ids, client, cell ?? platform, upstream);
   }
-  return { catalog, evidence, reviewEvidence, plan, assets, readAsset, profilePreview, catalogPreview, previewTools, prepareSelection,
+  // Exact pinned item ids for a browser selection.
+  function selectedIds(items) {
+    return items.map(({ id, itemId }) => {
+      const entry = byId.get(itemId)?.entry;
+      const framework = frameworks.find(value => value.id === entry?.framework);
+      if (!entry || id !== `${framework?.sha256}/${itemId}`) throw invalid('The exact item is unavailable from the prepared Catalog source.');
+      return itemId;
+    });
+  }
+  const planning = { contents, profiles, data: { repository: snapshot.data.repository, commit: pin } };
+  return { planning, selectedIds, catalog, evidence, reviewEvidence, plan, assets, readAsset, profilePreview, catalogPreview, previewTools, prepareSelection,
     qualificationDocuments: () => qualifications };
 }

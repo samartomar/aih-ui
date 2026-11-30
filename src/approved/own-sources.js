@@ -250,7 +250,7 @@ export function ownSources(api) {
     };
     const tools = [action('Check Scan association', associate())];
     if (record.identity.kind === 'local') tools.push(action('Scan this source, then associate', associate(record.identity.path)));
-    proposed.append(summaryHost, ...(applicable(record.artifactKind) && source.files ? tools : []), action('Add reviewed source to draft', () => {
+    proposed.append(summaryHost, ...(admin && applicable(record.artifactKind) && source.files ? tools : []), action('Add reviewed source to draft', () => {
       if (saved.length >= 32) { status.textContent = 'This draft can hold up to 32 sources.'; return; }
       api.change('ownSources', [...saved, current]);
       proposed.replaceChildren();
