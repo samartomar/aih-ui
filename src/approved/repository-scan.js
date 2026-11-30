@@ -1,6 +1,7 @@
 import { renderEvidenceMap } from './evidence-map.js';
 import { evidenceDetails } from './scan.js';
 import { action, checkbox, downloadJson, facts, field, fileField, hint, input, node, section } from './dom.js';
+import { orgSelfScan } from './org-self-scan.js';
 import { advisoryPanel } from './scan-advisories.js';
 import { scanCoverage } from './scan-coverage.js';
 import { outputView, retainedRuns } from './scan-output.js';
@@ -247,5 +248,5 @@ export function repositoryScan(host, api) {
     }
   });
   host.append(section('Scan your repository', localFolder, settings, submit, cancel, picker,
-    field('Open a Scan summary with SARIF or a Workbench archive', native), status, output, ...retainedRuns(api.signal)), scanCoverage(api));
+    field('Open a Scan summary with SARIF or a Workbench archive', native), status, output, ...retainedRuns(api.signal)), ...(api.role === 'admin' ? [section(null, orgSelfScan(api))] : []), scanCoverage(api));
 }

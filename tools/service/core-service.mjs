@@ -37,6 +37,14 @@ const OPS = {
     const { scanCoverage } = await import('./scan-coverage.mjs');
     return scanCoverage(request);
   },
+  async selfScanMatch(request) {
+    const { selfScanMatch } = await import('./self-scan-match.mjs');
+    return selfScanMatch(request);
+  },
+  async sourceAssociation(request) {
+    const { sourceAssociation } = await import('./source-association.mjs');
+    return sourceAssociation(request);
+  },
   async approvedCatalog() {
     const { approvedCatalog } = await import('./approved-source.mjs');
     return approvedCatalog();

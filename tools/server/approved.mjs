@@ -3,7 +3,9 @@ import { createLocalCatalog } from '../workbench/local-catalog.mjs';
 import { createApprovedPersonal } from './approved-personal.mjs';
 import { createEnterprisePolicy } from './enterprise-core-policy.mjs';
 import { createEnterpriseExecution } from './enterprise-core-execution.mjs';
+import { createOrgSelfScan } from './org-self-scan.mjs';
 import { createScanRuns } from './scan-runs.mjs';
+import { createSourceAssociation } from './source-association.mjs';
 import { callServiceAsync } from './service-client.mjs';
 
 export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT, stateDirectory } = {}) {
@@ -33,11 +35,13 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
     'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
   }).end(JSON.stringify(value));
   const scanRuns = createScanRuns({ consumerDir, stateDirectory });
+  const selfScan = createOrgSelfScan({ consumerDir, enterpriseGithub, scanRuns, stateDirectory });
+  const association = createSourceAssociation({ consumerDir, scanRuns, project });
   return {
     catalog: () => catalog,
     close() { void enterprise.close(); },
     async handle(request, response, pathname) {
-      if (await scanRuns.handle(request, response, pathname)) return true;
+      if (await scanRuns.handle(request, response, pathname) || await selfScan.handle(request, response, pathname) || await association.handle(request, response, pathname)) return true;
       const importing = pathname === '/api/repository-scan-import';
       const evidenceAction = pathname === '/api/approved-evidence-action';
       const projectRoute = /^\/api\/approved-(personal|enterprise)(?:-(prepare|apply|cancel|inventory|observe-native))?$/.exec(pathname);
