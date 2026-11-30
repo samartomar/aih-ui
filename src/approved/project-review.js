@@ -1,5 +1,6 @@
 import { sourceFacts } from './policy-decisions.js';
 import { action, checkbox, downloadJson, facts, field, hint, node, section } from './dom.js';
+import { originRow, recipePreparation, reviewFacts } from './recipe-setup.js';
 
 import { planFindings, reviewEffects } from './operation-review.js';
 import { planPreview, simulatedExample } from './plan-preview.js';
@@ -25,7 +26,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   const installedOutput = node('div', null, 'ix-stack');
   const nativeOutput = node('div', null, 'ix-stack');
   const eligibility = hint('');
-  let project, confirmed = false, working = false, active, intentRevision = 0;
+  let project, confirmed = false, working = false, active, recipe, intentRevision = 0;
   const eligible = api.published?.selection;
   const files = enterprise && eligible.allowPersonal ? api.draft.files : [];
   const scope = api.draft.scope ?? 'project';
@@ -71,18 +72,19 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   scopePicker.addEventListener('change', () => { installedOutput.replaceChildren(); });
 
   function update() {
-    const ready = Boolean(project && confirmed && selectedClient.value && !working && scope === 'project');
+    const ready = Boolean(project && confirmed && selectedClient.value && !working);
     const exact = items();
     const missing = sharedItems.length !== api.draft.items.length || exact.length !== requestedItems().size;
-    eligibility.textContent = scope !== 'project' ? 'This setup selects user scope. The local host currently prepares project changes.'
+    eligibility.textContent = scope !== 'project' ? 'This setup selects user scope. Core’s review names the account folder it changes and every project that shares it.'
       : missing ? 'One or more selected Catalog items are unavailable for this CLI.' : '';
     catalog.disabled = !ready || missing || !exact.length;
-    personal.disabled = !ready || !files.length || !eligible?.personalClients?.includes(selectedClient.value);
-    organization.disabled = !ready || !eligible?.files.some(file => file.clients?.includes(selectedClient.value));
+    personal.disabled = !ready || scope !== 'project' || !files.length || !eligible?.personalClients?.includes(selectedClient.value);
+    organization.disabled = !ready || scope !== 'project' || !eligible?.files.some(file => file.clients?.includes(selectedClient.value));
     check.disabled = !project || !confirmed || working;
     checkNative.disabled = !ready;
     selectedClient.disabled = working;
     confirmInput.disabled = working;
+    recipe?.update();
   }
 
   function reset() {
@@ -95,7 +97,11 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     update();
   }
   selectedClient.addEventListener('change', reset);
-  api.setupInputEvents?.addEventListener('change', reset, { signal: api.signal });
+  api.setupInputEvents?.addEventListener('change', () => {
+    const reviewed = active;
+    reset();
+    if (reviewed) status.textContent = 'A setting changed, so this review is stale. Prepare the changes again.';
+  }, { signal: api.signal });
   api.signal.addEventListener('abort', () => { void invalidate(true); }, { once: true });
 
   async function prepare(options) {
@@ -124,7 +130,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
         output.append(facts([['Project folder', result.project ?? project], ['CLI target', client], ['Scope', scope],
           ['GitHub commit', result.source?.commitSha],
           ...(enterprise ? sourceFacts('Policy source at Prepare', result.source) : []), ['Core review digest', review.reviewDigest],
-          ['Catalog data commit', review.plan?.data?.commit]]));
+          ['Catalog data commit', review.plan?.data?.commit], ...reviewFacts(result)]));
         if (review.steps?.length) output.append(node('h4', 'Core reviewed changes'),
           list(review.steps.map(step => step.sentence ?? [step.op, step.path].filter(Boolean).join(' '))));
         if (result.entries?.length) {
@@ -147,7 +153,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
         return;
       }
       active = result;
-      showApproval(result);
+      showApproval(result, () => options.operation === 'remove' || options.recipe ? {} : api.selectionInputs?.(chosen, client));
       status.textContent = result.status === 'partial'
         ? 'Core prepared a partial change. Review the skipped effects before deciding.' : 'Core prepared the changes for your review.';
     } catch (error) {
@@ -178,7 +184,16 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     }));
   }
 
-  function showApproval(result) {
+  function showApproval(result, currentValues) {
+    if (scope !== 'project') {
+      output.append(section(null, hint('User-scope changes can be reviewed here. This host applies project changes only.'), action('Cancel review', async () => {
+        if (active !== result || working) return;
+        await invalidate();
+        output.replaceChildren();
+        status.textContent = 'Review cancelled. No changes were applied.';
+      })));
+      return;
+    }
     const apply = action(enterprise ? 'Apply reviewed Enterprise changes' : 'Apply reviewed project files', async () => {
       if (active !== result || working) return;
       active = undefined;
@@ -187,7 +202,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
       for (const control of controls.querySelectorAll('input, button')) control.disabled = true;
       status.textContent = '';
       try {
-        const outcome = await post('-apply', { ...binding(result), confirmed: true, ...(result.status === 'partial' && { allowPartial: true }) });
+        const outcome = await post('-apply', { ...binding(result), ...currentValues(), confirmed: true, ...(result.status === 'partial' && { allowPartial: true }) });
         if (api.signal.aborted) return;
         status.textContent = outcome.status === 'applied'
           ? outcome.fileState === 'match' ? 'Core applied the change and matched the reviewed files.' : 'Core completed the reviewed operation.'
@@ -236,12 +251,13 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
         const details = node('details');
         details.append(node('summary', entry.managementId + ' · ' + (entry.installState ?? 'Unknown install state')),
           facts([['Catalog data commit', entry.data?.commit], ['Last run', entry.lastRun?.runId],
-            ['Client claims', entry.clis?.join(', ')], ['Run outcome', entry.lastRun?.outcome]]),
+            ['Client claims', entry.clis?.join(', ')], ['Claiming projects', entry.claims?.map(claim => [claim.cli, claim.project].filter(Boolean).join(' · ')).join(', ')],
+            ['Run outcome', entry.lastRun?.outcome], originRow(entry)]),
           list((entry.members ?? []).map(member => [member.path, member.state, member.linkType, member.clis?.join(', ')].filter(Boolean).join(' · '))));
         const plugin = entry.localPlugin ?? entry.plugins?.[0];
         if (plugin) details.append(hint('Plugin members: ' + (plugin.contains?.join(', ') ?? plugin.files?.join(', '))));
         if (entry.switchOff) details.append(hint(entry.switchOff.name + ' is switched off. Removing this entry turns it back on.'));
-        if (scope === 'project' && selectedScope === 'project' && (entry.switchOff?.cli === client || entry.managementId.startsWith('project-instructions-') ||
+        if (scope === selectedScope && (entry.switchOff?.cli === client || entry.managementId.startsWith('project-instructions-') ||
           entry.claims?.some(owner => owner.cli === client && owner.project === inventory.project))) {
           for (const item of plugin?.contains ?? []) details.append(action('Review removing ' + item,
             () => prepare({ operation: 'remove', managementId: entry.managementId, item })));
@@ -290,8 +306,9 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   controls.append(catalog);
   if (eligible?.files.length) controls.append(organization);
   if (enterprise && eligible.allowPersonal) controls.append(personal);
+  recipe = recipePreparation(api, { prepare, ready: () => Boolean(project && confirmed && selectedClient.value && !working), changed: reset });
   host.append(preview.node, section(enterprise ? 'Apply organization setup' : 'Prepare project files',
-    projectInfo, field('CLI target', selectedClient), eligibility, confirmation, acquisition, controls, status, output),
+    projectInfo, field('CLI target', selectedClient), eligibility, confirmation, acquisition, controls, recipe.node, status, output),
   simulatedExample(),
   section('Installed files and ownership', field('Check scope', scopePicker), check, installedOutput),
   section('Native client loading', checkNative, nativeOutput));

@@ -6,6 +6,7 @@ import { lstat, open, readdir, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { checkProjectFolder } from '../consumer/project-folder.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
+import { requestScope, reviewOnly } from './project-request.mjs';
 import { preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
 
 export const MANIFEST = 'aih-changes.json';
@@ -44,6 +45,13 @@ async function readTree(folder) {
 
 const targetText = target => target ? [target.root, ...(target.segments ?? []).map(slot => 'literal' in slot ? String(slot.literal) : '{' + slot.input + '}')].join('/') : null;
 const staticPath = target => target?.segments?.every(slot => 'literal' in slot) ? target.segments.map(slot => String(slot.literal)).join('/') : null;
+
+// A change reaches this account, not only the project, when the request, the document or the reviewed effect says so.
+export function changeScope(requested, rows, review) {
+  const account = requested === 'user' || rows.some(row => row?.targets?.includes('user') ||
+    row?.operations?.some(operation => operation.scope === 'user')) || review?.scope === 'user' || review?.steps?.some(step => step.root === 'user');
+  return account ? 'user' : 'project';
+}
 
 export function createInstalledChanges({ consumer, project, onApplied }) {
   let modules, review, processing = false;
@@ -152,8 +160,9 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
     } catch { return unavailable('The change source could not be read.'); }
   }
 
-  async function prepare({ path, binding, session, expectedDigest, operation = 'install', include, omit = [], resolutions }) {
+  async function prepare({ path, binding, session, scope = 'project', expectedDigest, operation = 'install', include, omit = [], resolutions }) {
     if (!safePath(project) || binding !== project) return unavailable('Confirm the project folder configured on the host.');
+    if (scope !== requestScope(scope)) return unavailable('Choose a project or user scope.');
     if (!['install', 'update', 'remove'].includes(operation)) return unavailable('Choose install, update or remove.');
     if (processing) return unavailable('A different project operation is in progress.');
     processing = true;
@@ -212,7 +221,7 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
           reason: prepared.reason ?? (entries?.some(entry => entry.disposition === 'retained') ? 'Core kept a change that another installed change still requires.' : 'Core did not prepare an applicable change.') };
       }
       review = { session, id: randomUUID(), project: bound.project, directory, handle: result.handle, digest: result.review.reviewDigest,
-        source: { path, digest: read.digest }, controls, request, operation, partial: prepared.status === 'partial',
+        source: { path, digest: read.digest }, scope: changeScope(scope, chosen.map(id => documents.get(id)), result.review), controls, request, operation, partial: prepared.status === 'partial',
         identities: Object.fromEntries(chosen.map(id => [id, documents.get(id).identity])) };
       return { ...prepared, ...(entries && { entries }), id: review.id, project: bound.project, operation, path, digest: read.digest };
     } catch (error) {
@@ -232,6 +241,7 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
     if (review.partial && allowPartial !== true) return unavailable('Explicitly approve the partial Core review to continue.');
     const selected = review;
     review = undefined;
+    if (selected.scope !== 'project') return reviewOnly();
     processing = true;
     try {
       const [{ api: core }, { api: contracts }] = await load();

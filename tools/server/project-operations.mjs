@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { permittedPublicGit, publicGitReason } from '../service/public-git.mjs';
+import { checkedRecipe } from './project-request.mjs';
 import { instructionsChange, instructionsFile, instructionsId, instructionsProblem } from './project-instructions.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -18,16 +19,14 @@ export function readProjectOptions(input) {
   const valid = (copy === undefined || typeof copy === 'boolean') && (acquire === undefined || typeof acquire === 'boolean') &&
     (names === undefined || (record(names) && Object.keys(names).length <= 64 &&
       Object.entries(names).every(([id, name]) => text(id, 300) && text(name, 80) && name))) &&
-    (recipe === undefined || (record(recipe) && text(recipe.recipe, 524288) && text(recipe.plugin, 90000) && record(recipe.source) &&
-      text(recipe.source.repository, 500) && exactCommit.test(recipe.source.commit ?? '') &&
-      (recipe.choices === undefined || (record(recipe.choices) && Object.values(recipe.choices).every(ids))))) &&
+    (recipe === undefined || checkedRecipe(recipe)) &&
     (folder === undefined || (record(folder) && text(folder.path, 1024) && folder.path &&
       (folder.items === undefined || ids(folder.items)))) &&
     (instructions === undefined || !instructionsProblem(instructions)) &&
     (item === undefined || text(item, 300)) &&
     (removalChoice === undefined || ['remove-plugin', 'switch-off'].includes(removalChoice)) &&
     [recipe, folder, instructions].filter(value => value !== undefined).length <= 1;
-  return valid ? { copy, names, recipe, folder, instructions, acquire: acquire === true, item, removalChoice } : null;
+  return valid ? { copy, names, recipe: recipe && checkedRecipe(recipe), folder, instructions, acquire: acquire === true, item, removalChoice } : null;
 }
 
 export const authoredOperation = options => Boolean(options?.recipe || options?.folder || options?.instructions);
@@ -49,8 +48,8 @@ function folderFingerprint(files) {
 
 // Own content is planned with no data pin. Its identity is the fingerprint of the folder's exact files.
 export async function readOwnFolder(modules, project, { path }) {
-  const { catalogNode, catalogSource, producer } = modules;
   const target = await containedFolder(project, path);
+  const [catalogNode, catalogSource, producer] = await Promise.all([modules.catalogNode(), modules.catalogSource(), modules.producer()]);
   const read = catalogNode.readLocalSource(target.folder);
   if (read.status !== 'ok') throw refuse(read.reason ?? read.code ?? 'Catalog could not read this folder.');
   const found = catalogSource.findItems(read.files, { framework: 'own-content', sourceId: 'local' });
@@ -71,45 +70,31 @@ function clientProfile(planning, client) {
 
 /** Plans one operation for one or more clients. Nothing is read from the network and nothing is written. */
 export async function planProjectOperation(modules, { source, items, clients, project, scope, options }) {
-  const { reader } = modules;
   const { planning } = source;
-  const profiles = clients.map(client => clientProfile(planning, client));
+  const profiles = planning ? clients.map(client => clientProfile(planning, client)) : [];
   const placement = { scope, ...(options.copy !== undefined && { copy: options.copy }), ...(options.names && { names: options.names }) };
   if (options.folder) {
     const own = await readOwnFolder(modules, project, options.folder);
     const available = own.content.items.map(item => item.id);
     const selected = options.folder.items?.length ? options.folder.items : available;
     if (selected.some(id => !available.includes(id))) throw refuse('Choose items found in this folder.');
-    const plan = reader.planInstall(selected, [own.content], profiles, { ...placement, data: null });
+    const plan = modules.reader.planInstall(selected, [own.content], profiles, { ...placement, data: null });
     return { parts: { plan, profiles, contents: [own.content], files: [] }, supplied: own.supplied, source: own.source, selected,
       available: own.content.items.map(({ id, kind, name }) => ({ id, kind, name })) };
   }
-  if (options.recipe) {
-    const pluginJson = Buffer.from(options.recipe.plugin, 'base64');
-    const recipeJson = Buffer.from(options.recipe.recipe, 'base64');
-    const checked = reader.readRecipe(pluginJson, recipeJson);
-    if (checked.status !== 'ok') throw refuse(checked.problems?.[0]?.message ?? checked.reason ?? 'Catalog could not read this recipe.');
-    const { data } = checked.recipe;
-    if (data.repository !== planning.data.repository || data.commit !== planning.data.commit) {
-      throw refuse('This recipe was written for a different Catalog revision from the prepared one.');
-    }
-    const choices = options.recipe.choices ?? {};
-    const origin = { repository: options.recipe.source.repository, commit: options.recipe.source.commit };
-    const used = [checked.recipe.framework, ...(checked.recipe.frameworks ?? [])].filter(Boolean);
-    const contents = planning.contents.filter(content => used.includes(content.framework.id));
-    const plan = reader.planRecipe(checked.recipe, contents, profiles, choices, { ...placement, data, source: origin });
-    return { parts: { plan, profiles, contents, files: [], recipeProof: {
-      pluginJson: pluginJson.toString('utf8'), recipeJson: recipeJson.toString('utf8'), choices,
-      options: { ...(({ scope: _, ...rest }) => rest)(placement), data } } },
-    source: { kind: 'catalog', ...data }, recipe: { id: checked.recipe.id, sha256: checked.sha256, frameworks: used } };
+  // The prepared Catalog plans every single-client request. Several clients are planned together only to compare them.
+  if (clients.length === 1) {
+    const { response, requestParts } = options.recipe ? source.prepareRecipe(options.recipe, clients[0], scope, placementOptions(options))
+      : source.prepareSelection(items, clients[0], undefined, [], scope, placementOptions(options));
+    return { parts: requestParts ?? { plan: response.plan, profiles, contents: planning?.contents ?? [], files: [] }, members: response.members,
+      source: { kind: 'catalog', ...planning?.data }, ...(options.recipe && { recipe: response.plan.recipe ?? null }) };
   }
   const selected = source.selectedIds(items);
-  const plan = reader.planInstall(selected, planning.contents, profiles, { ...placement, data: planning.data });
-  const used = new Set(selected);
-  for (const step of plan.plan ?? []) for (const id of [step.item, ...(step.items ?? [])]) if (id) used.add(id);
-  return { parts: { plan, profiles, contents: planning.contents.filter(content => content.items.some(item => used.has(item.id))), files: [] },
-    source: { kind: 'catalog', ...planning.data }, selected };
+  const plan = modules.reader.planInstall(selected, planning.contents, profiles, { ...placement, data: planning.data });
+  return { parts: { plan, profiles, contents: planning.contents, files: [] }, source: { kind: 'catalog', ...planning.data } };
 }
+
+const placementOptions = ({ copy, names }) => ({ ...(copy !== undefined && { copy }), ...(names && { names }) });
 
 const fileOperations = new Set(['write', 'merge', 'link', 'fetch']);
 
@@ -119,7 +104,8 @@ export function projectPlanReason(plan, { scope, plugins = false }) {
   for (const step of plan.plan) {
     if (step.op === 'plugin' && plugins) continue;
     if (!fileOperations.has(step.op)) return 'This plan requires actions beyond verified files, settings and reviewed plugin commands.';
-    if (scope === 'project' && step.root !== 'project') return 'This plan changes user-wide files. Choose the user scope to review it.';
+    if (step.root !== scope) return scope === 'project' ? 'This plan changes user-wide files. Choose the user scope to review it.'
+      : 'This plan changes project files. Choose the project scope to review it.';
   }
   return null;
 }
@@ -147,7 +133,7 @@ function acquisition(source, sourcePath, data) {
 
 /** Each source byte a plan names, verified against the plan's own digest before Core sees it. */
 export async function verifiedPlanFiles(modules, { parts, supplied = [], prepared, staging, acquire, data }) {
-  const { reader, catalogNode } = modules;
+  const { reader } = modules;
   const hasPrepared = typeof prepared === 'string' && isAbsolute(prepared);
   const refs = new Map();
   for (const step of parts.plan.plan) {
@@ -192,7 +178,7 @@ export async function verifiedPlanFiles(modules, { parts, supplied = [], prepare
       if (!fetched.has(key)) {
         const outDir = join(staging, 'acquisition');
         await mkdir(outDir, { recursive: true });
-        const result = await catalogNode.fetchSource({ kind: 'git', repository: origin.repository, ref: origin.commit,
+        const result = await (await modules.catalogNode()).fetchSource({ kind: 'git', repository: origin.repository, ref: origin.commit,
           ...(origin.subpath && { subpath: origin.subpath }) }, { outDir, timeoutMs: 120_000 });
         if (result.status !== 'ok' || result.source?.commit !== origin.commit) {
           throw refuse('The pinned source could not be fetched at its recorded revision. Nothing was prepared.',
@@ -225,18 +211,11 @@ export function describePlan(plan, contents) {
   });
 }
 
-const libraryFramework = reader => reader.aihContent.content.framework.id;
-
 /** The documents a plan names, with Catalog's own library content when the plan places any of it. */
 export function planContents(reader, { plan, contents }) {
   const used = (plan.plan ?? []).some(step => step.from?.sourceId === 'aih' || [step.item, ...(step.items ?? [])].some(id => id?.startsWith('aih.')));
-  return used ? [...contents, reader.aihContent.content] : contents;
+  return used && !contents.some(content => content.framework?.id === 'aih') ? [...contents, reader.aihContent.content] : contents;
 }
-
-/** Core passes a request's documents back to the renderer, which supplies its own library content and refuses another copy. */
-export const catalogControls = (reader, version) => ({ version, readRecipe: reader.readRecipe, planRecipe: reader.planRecipe,
-  renderStep: (step, contents, ...rest) => reader.renderStep(step,
-    contents.filter(content => content.framework.id !== libraryFramework(reader)), ...rest) });
 
 function altered(bytes) {
   const copy = Buffer.from(bytes);
@@ -284,13 +263,13 @@ export async function buildProjectRequest(modules, { source, items, client, proj
   const reason = projectPlanReason(plan, { scope, plugins: Boolean(options.recipe) });
   if (reason) throw refuse(plan.reason ?? reason, { plan, diagnostics: plan.problems ?? [] });
   const files = await verifiedPlanFiles(modules, { parts: planned.parts, supplied: planned.supplied, prepared, staging,
-    acquire: options.acquire, data: source.planning.data });
+    acquire: options.acquire, data: source.planning?.data });
   // A mixed plan also places Catalog's own duplicate report and resolver, which its library content documents.
   const contents = planContents(modules.reader, planned.parts);
   return {
     request: { ...planned.parts, contents, ...common, schema: 'urn:aihq:core:plan-request:0.1.0', files,
       ...(inputs && { inputs }), ...(resolutions && { resolutions }) },
-    operations: describePlan(plan, contents), planSource: planned.source, recipe: planned.recipe,
+    operations: describePlan(plan, contents), planSource: planned.source, recipe: planned.recipe, members: planned.members,
     // Own folders can change after the review. The reviewed identity is checked again before Apply.
     ...(options.folder && { recheck: async () => {
       const now = await readOwnFolder(modules, project, options.folder).catch(() => null);
@@ -316,7 +295,8 @@ export async function previewProjectOperation(modules, { source, items, clients,
   const rows = [];
   for (const client of clients) {
     const planned = await planProjectOperation(modules, { source, items, clients: [client], project, scope, options });
-    const { plan, profiles: [profile] } = planned.parts;
+    const { plan } = planned.parts;
+    const profile = source.planning.profiles.get(client);
     rows.push({ client, plan, operations: describePlan(plan, planned.parts.contents), source: planned.source,
       ...(planned.available && { available: planned.available }), ...(planned.recipe && { recipe: planned.recipe }),
       profile: { version: profile.version, checkedWith: profile.checkedWith, userOnly: profile.userOnly, agentFile: profile.agentFile,
@@ -336,15 +316,36 @@ export async function previewProjectOperation(modules, { source, items, clients,
 export const operationRefusal = error => error?.refusal ??
   { status: 'unavailable', reason: error?.message ?? 'The operation could not be prepared.' };
 
-export async function loadOperationModules(loadPublic, consumer, reader) {
-  const [{ api: catalogNode }, { api: catalogSource }, { api: producer }] = await Promise.all(
-    ['./node', './source', './producer'].map(entry => loadPublic(consumer, '@aihq/catalog', entry)));
-  return { reader, catalogNode, catalogSource, producer };
+/** Catalog's other public entries are opened only by the operations that read a source. */
+export function operationModules(loadPublic, consumer, reader) {
+  const open = entry => loadPublic(consumer, '@aihq/catalog', entry).then(({ api }) => api);
+  return { reader, catalogNode: () => open('./node'), catalogSource: () => open('./source'), producer: () => open('./producer') };
+}
+
+/** Every catalog item a request places, contains or needs that the organization policy does not permit for this client. */
+export function unpermittedItems(source, { plan, profiles, contents }, selection, client, options) {
+  if (options.folder || options.instructions || !plan) return [];
+  const permitted = selection?.permittedClients;
+  if (!permitted && !options.recipe) return [];
+  const pending = [...new Set(plan.plan.flatMap(step => [step.item, ...(step.items ?? []), ...(step.contains ?? [])]).filter(id => id && !id.startsWith('aih.')))];
+  // A whole plugin is every recorded item of its framework: none of them is placed without its own permit.
+  for (const step of plan.plan) if (step.op === 'plugin') for (const content of contents) if (content.framework.id === step.framework) {
+    pending.push(...content.items.filter(item => item.kind !== 'hook' || plan.plan.some(row => row.item === item.id)).map(item => item.id));
+  }
+  const seen = new Set();
+  while (pending.length) {
+    const id = pending.pop();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    pending.push(...(source.catalog?.items.find(item => item.id === id)?.dependencies ?? []));
+  }
+  const refused = [...seen].filter(id => !permitted?.[id]?.includes(client)).sort();
+  return options.recipe && !seen.size ? [plan.recipe?.id ?? 'recipe'] : refused;
 }
 
 export const reviewDetails = built => built ? {
   ...(built.operations && { operations: built.operations }), ...(built.planSource && { planSource: built.planSource }),
-  ...(built.recipe && { recipe: built.recipe }), ...(built.entryFile && { entryFile: built.entryFile }),
+  ...(built.recipe && { recipe: built.recipe }), ...(built.members && { members: built.members }), ...(built.entryFile && { entryFile: built.entryFile }),
 } : {};
 
 /** Core's removal request. A plugin member needs the person's choice: the whole plugin or, where supported, switching it off. */

@@ -27,6 +27,8 @@ import { personalPreparation } from './personal.js';
 import { authoredChanges } from './installed-changes.js';
 import { maintenancePanel } from './installed-maintenance.js';
 import { enterprisePreparation } from './enterprise.js';
+import { projectBatch } from './project-batch.js';
+import { baseRoutes } from './recipe-setup.js';
 
 const personalSteps = [
   ['clients', 'CLI targets', 'Choose the clients and a base for each.'],
@@ -171,6 +173,7 @@ function targets(api) {
     setup.replaceChildren(node('h3', 'Choose a starting framework'));
     const chosen = api.data.clients.filter(client => api.draft.clients.includes(client.id));
     if (!chosen.length) setup.append(hint('Select a CLI target to choose its starting framework.'));
+    else if (api.data.hostMode === 'read-only') setup.append(baseRoutes(api, () => chosen));
     for (const client of chosen) {
       const select = node('select');
       select.append(new Option('Choose later', ''));
@@ -319,21 +322,17 @@ function plan(host, api) {
   }
   const output = node('div', null, 'ix-stack');
   if (data.hostMode === 'read-only') details.append(setupInputsPanel(api, selected, eligibleClients));
-  if (draft.scope === 'user') {
-    host.append(details, section('User placement preview',
-      hint('Open an item in Catalog to compare the published user and project placements. This host prepares project-folder installation reviews.'),
-      link('Back to Catalog', api.route('content'))));
-    if (data.hostMode === 'read-only') host.append(planPreview(api, selected, eligibleClients).node);
-    return;
-  }
+  if (draft.scope === 'user') details.append(hint('User scope changes this account’s client folders. Core’s review names the exact folder. This host applies project changes only.'));
   if (role === 'enterprise' && data.hostMode === 'read-only') {
     host.append(details);
     enterprisePreparation(host, api, selected, eligibleClients);
+    host.append(projectBatch(api, selected, eligibleClients));
     return;
   }
   if (role === 'individual' && data.hostMode === 'read-only') {
     host.append(details);
     personalPreparation(host, api, selected.length === draft.items.length ? selected : [], eligibleClients);
+    host.append(projectBatch(api, selected, eligibleClients));
     return;
   }
   output.setAttribute('role', 'status');

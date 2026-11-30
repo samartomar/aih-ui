@@ -3,15 +3,15 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { checkProjectFolder } from '../consumer/project-folder.mjs';
-import { catalogInstallReason, verifiedCatalogFiles } from '../workbench/catalog-install.mjs';
 import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { organizationFileChange, personalFileChange, validPersonalFile } from './enterprise-core-policy.mjs';
 import { projectRepository } from './project-repository.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
-import { authoredOperation, buildProjectRequest, catalogControls, clientInstructions, loadOperationModules, operationRefusal, planContents, previewProjectOperation, removalSelection,
-  clientProgramReview, runsClientProgram, renderedClients, reviewDetails } from './project-operations.mjs';
+import { buildProjectRequest, clientInstructions, clientProgramReview, operationModules, operationRefusal, previewProjectOperation,
+  removalSelection, renderedClients, reviewDetails, runsClientProgram, unpermittedItems } from './project-operations.mjs';
 import { projectNativeObservation } from './project-native.mjs';
+import { affectedScope, catalogControls, heldControls, ordinaryInputsChanged, requestScope, reviewOnly, staleInputs } from './project-request.mjs';
 
 const unavailable = reason => ({status:'unavailable',reason});
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
@@ -46,7 +46,8 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
   async function prepare({ items, files, organizationFiles, client, binding, source, session, scope = 'project',
     operation = 'install', managementId, inputs, privateInputs, resolutions, options = {} }) {
     if (status().status !== 'configured' || binding !== project) return unavailable('Confirm the project folder configured on this Enterprise host.');
-    if (scope !== 'project') return unavailable('This host prepares project changes. A user-scope selection requires a separate Core review.');
+    if (scope !== requestScope(scope)) return unavailable('Choose a project or user scope.');
+    if (scope === 'user' && (files.length || organizationFiles)) return unavailable('Supporting files are placed in a project.');
     if (processing) return unavailable('A different Enterprise project operation is in progress.');
     processing = true;
     let staging, ownInstructions;
@@ -104,27 +105,12 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         if (!options.instructions) controls.catalog = catalogControls(reader, version);
         const catalogSource = await catalog();
         if (!catalogSource) return unavailable('Start the host with prepared Catalog inputs.');
-        if (authoredOperation(options) || items.every(item => item.kind !== 'ai-setup')) {
-          const catalogModules = await loadOperationModules(loadPublic, consumer, reader);
-          built = await buildProjectRequest(catalogModules, { source:catalogSource, items, client, project:bound.project, scope, options,
-            prepared:sourceConsumer, staging, common, inputs, resolutions, managementId:operation === 'update' ? managementId : undefined });
-          request = built.request;
-        } else {
-          const { response, requestParts } = catalogSource.prepareSelection(items, client);
-          const refusal = catalogInstallReason(requestParts);
-          if (refusal) return {...unavailable(response.plan.reason ?? refusal), diagnostics:response.plan.problems ?? []};
-          let sourceCache;
-          if (requestParts.plan.plan.some(step => step.from)) {
-            try {
-              const cached = JSON.parse(await readFile(join(sourceConsumer,'source-cache.json'),'utf8'));
-              sourceCache = {...cached, files:cached.files.map(file => ({...file,
-                bytes:typeof file.bytes?.data === 'string' ? Buffer.from(file.bytes.data,'base64') : undefined }))};
-            } catch { return unavailable('The prepared Catalog source cache is unavailable.'); }
-          }
-          const verified = await verifiedCatalogFiles(requestParts, {root:staging,sourceCache,allowNetwork:false});
-          request = {...requestParts, ...common, schema:'urn:aihq:core:plan-request:0.1.0', files:verified,
-            ...(inputs && { inputs }), ...(resolutions && { resolutions })};
-        }
+        built = await buildProjectRequest(operationModules(loadPublic, consumer, reader), { source:catalogSource, items, client, project:bound.project, scope, options,
+          prepared:sourceConsumer, staging, common, inputs, resolutions, managementId:operation === 'update' ? managementId : undefined });
+        request = built.request;
+        const refused = unpermittedItems(catalogSource, request, managed.selection, target.id, options);
+        if (refused.length) return { status:'blocked', code:'AUTHORITY_DENIED', reason:'The organization policy does not permit every item this change needs.',
+          diagnostics:refused.map(item => ({ code:'AUTHORITY_DENIED', path:item, message:'No permit for this item and CLI.' })) };
       }
       if (operation === 'update') {
         if (!core.prepareUpdate) return unavailable('Core does not publish update preparation.');
@@ -139,9 +125,10 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         return { ...prepared, reason };
       }
       review = {session,id:randomUUID(),project:bound.project,directory,handle:result.handle,
-        digest:result.review.reviewDigest,source:managed.source,request,controls,staging,scope,recheck:built?.recheck,partial:prepared.status === 'partial'};
+        digest:result.review.reviewDigest,source:managed.source,request,controls:heldControls(controls),staging,scope,recheck:built?.recheck,partial:prepared.status === 'partial'};
       staging = undefined;
-      return {...prepared,id:review.id,project:bound.project,source:review.source,sourceOrigin:'configured-github',operation,scope,...reviewDetails(built)};
+      return {...prepared,id:review.id,project:bound.project,source:review.source,sourceOrigin:'configured-github',operation,scope,...reviewDetails(built),
+        affected:await affectedScope(core, {scope, project:bound.project, review:result.review})};
     } catch (error) {
       return operationRefusal(error);
     } finally {
@@ -168,14 +155,17 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       if (managed.status !== 'ready' || typeof managed.text !== 'string') return unavailable('Read the managed organization policy before previewing changes.');
       const source = await catalog();
       if (!source) return unavailable('Start the host with prepared Catalog inputs.');
-      const catalogModules = await loadOperationModules(loadPublic, consumer, reader);
+      const catalogModules = operationModules(loadPublic, consumer, reader);
       const organization = JSON.parse(managed.text);
       const admit = async ({ client, parts }) => {
         if (parts.plan.status !== 'ok') return { status:'unavailable' };
+        const target = selectedClientTarget(harness, client);
+        const refused = unpermittedItems(source, parts, managed.selection, target.id, options);
         const result = await contracts.previewAdmission({ organization, request:{ plan:parts.plan, profiles:parts.profiles,
-          contents:planContents(reader, parts), files:[], schema:'urn:aihq:core:plan-request:0.1.0', mode:'enterprise', scope,
-          target:{ project:bound.project, client:selectedClientTarget(harness, client) } } });
-        return result.status === 'ok' ? { status:'ok', admitted:result.value.admitted, denials:result.value.denials }
+          contents:parts.contents, files:[], schema:'urn:aihq:core:plan-request:0.1.0', mode:'enterprise', scope,
+          target:{ project:bound.project, client:target } } });
+        return result.status === 'ok' ? { status:'ok', admitted:result.value.admitted && !refused.length, denials:[...result.value.denials ?? [],
+          ...refused.map(item => ({ code:'AUTHORITY_DENIED', item, message:'No permit for this item and CLI.' }))] }
           : { status:result.status, problems:result.problems };
       };
       const shared = { source, items, project:bound.project, scope, options };
@@ -217,7 +207,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
     finally { processing = false; }
   }
 
-  async function apply({id, reviewDigest, session, confirmed, allowPartial}) {
+  async function apply({id, reviewDigest, session, confirmed, allowPartial, inputs, privateInputs}) {
     if (processing) return unavailable('A different Enterprise project operation is in progress.');
     if (confirmed !== true || !reviewMatches(review, { id, reviewDigest, session })) {
       return unavailable('A current Core review and explicit confirmation are required.');
@@ -225,6 +215,14 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
     if (review.partial && allowPartial !== true) return unavailable('Explicitly approve the partial Core review to continue.');
     const selected = review;
     review = undefined;
+    if (selected.scope !== 'project') {
+      await cleanup(selected.staging);
+      return reviewOnly();
+    }
+    if (ordinaryInputsChanged(selected.request, inputs)) {
+      await cleanup(selected.staging);
+      return staleInputs();
+    }
     processing = true;
     try {
       const [{api:core}, {api:contracts}] = await load();
@@ -243,10 +241,11 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         return { status:'rejected', reason:'The reviewed folder content changed. Prepare again.', diagnostics:[{ code:'REVIEW_STALE', changed:'source' }] };
       }
       const result = await core.apply(selected.handle, {approved:true,origin:'interactive',reviewDigest,
-        ...(selected.partial && {allowPartial:true})}, selected.controls);
+        ...(selected.partial && {allowPartial:true})}, {...selected.controls, ...(privateInputs && {privateInputs})});
       const outcome = {...reviewOutcome(result), source:managed.source, sourceOrigin:'configured-github', scope:selected.scope};
       if (result.completion !== 'complete' || !(selected.request?.plan || selected.request?.changes)) return outcome;
-      const verification = await core.checkFiles(selected.request, selected.controls.catalog && {catalog:selected.controls.catalog}).catch(() => null);
+      const verification = await core.checkFiles(selected.request, {...(selected.controls.catalog && {catalog:selected.controls.catalog}),
+        ...(privateInputs && {privateInputs})}).catch(() => null);
       return {...outcome, fileState:verification?.fileState, diagnostics:verification?.diagnostics ?? outcome.diagnostics};
     } catch {
       return unavailable('Core could not complete this Enterprise change. Check project files before preparing again.');

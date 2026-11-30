@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkRenderedSteps, projectPlanReason, readOwnFolder, readProjectOptions, removalSelection, runsClientProgram, verifiedPlanFiles } from '../server/project-operations.mjs';
+import { checkRenderedSteps, projectPlanReason, readOwnFolder, readProjectOptions, removalSelection, runsClientProgram, unpermittedItems, verifiedPlanFiles } from '../server/project-operations.mjs';
 import { instructionsChange, instructionsFile, instructionsProblem } from '../server/project-instructions.mjs';
 import { currentClaim } from '../server/project-review.mjs';
 
@@ -49,7 +49,7 @@ test('prepared bytes must match the plan and nothing is fetched without consent'
   const parts = { plan: { plan: [{ op: 'write', from: ref }] }, contents: [{ framework: { id: 'one' }, items: [],
     sources: [{ id: 'one', kind: 'git', repository: 'https://example.test/one', commit: 'a'.repeat(40) }] }] };
   let fetched = 0;
-  const modules = { reader: { aihContent: { files: [] } }, catalogNode: { async fetchSource() { fetched++; return { status: 'refused' }; } } };
+  const modules = { reader: { aihContent: { files: [] } }, catalogNode: async () => ({ async fetchSource() { fetched++; return { status: 'refused' }; } }) };
   const read = acquire => verifiedPlanFiles(modules, { parts, prepared, staging: prepared, acquire });
   await assert.rejects(read(false), error => error.refusal.code === 'source-missing');
   await assert.rejects(read(true), /GitHub/);
@@ -100,4 +100,20 @@ test('native plugin commands are review only', () => {
   assert.equal(runsClientProgram({ steps: [{ op: 'write' }] }), false);
   assert.equal(runsClientProgram({ steps: [{ op: 'plugin', commands: [] }] }), true);
   assert.equal(runsClientProgram({ steps: [{ op: 'remove', commands: [{}] }] }), true);
+});
+
+test('a recipe needs a permit for every item it places, contains or needs', () => {
+  const plan = { recipe: { id: 'base' }, plan: [{ op: 'write', item: 'a.skill.one', clis: ['codex'] }, { op: 'write', contains: ['a.skill.two'] }] };
+  const source = { catalog: { items: [{ id: 'a.skill.one', dependencies: ['b.mcp.needed'] }, { id: 'b.mcp.needed', dependencies: ['b.skill.deep'] }] } };
+  const options = { recipe: {} }, check = permittedClients => unpermittedItems(source, { plan, contents: [] }, permittedClients && { permittedClients }, 'codex', options);
+  const all = { 'a.skill.one': ['codex'], 'a.skill.two': ['codex'], 'b.mcp.needed': ['codex'], 'b.skill.deep': ['codex'] };
+  assert.deepEqual(check(all), []);
+  for (const id of Object.keys(all)) {
+    assert.deepEqual(check({ ...all, [id]: ['claude-code'] }), [id]);
+    assert.deepEqual(check({ ...all, [id]: undefined }), [id]);
+  }
+  assert.equal(check(undefined).length, 4, 'a policy that cannot be read permits nothing');
+  const plugin = { recipe: { id: 'base' }, plan: [{ op: 'plugin', framework: 'a' }] };
+  const contents = [{ framework: { id: 'a' }, items: [{ id: 'a.skill.one', kind: 'skill' }, { id: 'a.skill.two', kind: 'skill' }] }];
+  assert.deepEqual(unpermittedItems({}, { plan: plugin, contents }, { permittedClients: { 'a.skill.one': ['codex'] } }, 'codex', options), ['a.skill.two']);
 });

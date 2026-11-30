@@ -4,6 +4,7 @@ import { evidenceDetails } from './scan.js';
 import { action, checkbox, facts, field, fileField, hint, input, link, node, section } from './dom.js';
 import { fileBytes, setupMessage, setupRequest } from './setup-host.js';
 import { offeredToolRecipes } from './tool-setup.js';
+import { catalogFacts, itemRecord } from './catalog-facts.js';
 
 const categoryLabels = new Map([
   ['workflow-framework', 'Workflow frameworks'],
@@ -35,10 +36,7 @@ function itemDetails(checked, data) {
   ])];
   if (sources.length) children.push(disclosure('Pinned sources and notices', sources));
   if (item.files?.length) children.push(disclosure('Declared files and hashes', item.files));
-  if (item.editions?.length) children.push(disclosure('Published editions', item.editions));
-  if (item.requirements || item.dependencies) children.push(disclosure('Needed items and inputs', {
-    requirements: item.requirements, dependencies: item.dependencies,
-  }));
+  children.push(...itemRecord(item, sources));
   for (const fit of fits) {
     const label = data.clients.find(client => client.id === fit.client)?.name ?? fit.client;
     const status = fit.available ? (fit.how === 'edition' ? 'Published edition' : 'Rendered placement')
@@ -441,7 +439,7 @@ export function renderCatalog(host, api) {
   grid.append(result, inspector);
   host.append(filters, filterSummary);
   if (sourceStatus.textContent) host.append(sourceStatus);
-  host.append(previous, compare, grid);
+  host.append(previous, compare, ...(data.hostMode === 'read-only' ? catalogFacts(api, checked => itemDetails(checked, data)) : []), grid);
   renderPrevious();
   renderComparison();
   render();

@@ -408,36 +408,61 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     }));
     const companionEntry = entry => entry.id.startsWith(companionPrefix) &&
       configured.has(contentKey(entry.content?.framework, entry.content?.item));
-    const itemClients = new Map(), excludedItems = [];
+    const matchesItem = (entry, item, framework) => entry.content && (!entry.content.item || entry.content.item === item.itemId) &&
+      (!entry.content.framework || entry.content.framework === framework.id) &&
+      !entry.content.recipe && (!entry.content.kind || entry.content.kind === item.kind);
+    // Every item this one needs, directly or through another, or null when one of them is unavailable.
+    const neededItems = id => {
+      const found = new Map(), pending = [id];
+      while (pending.length) {
+        const current = source.catalog.items.find(entry => entry.id === pending[0]);
+        pending.shift();
+        for (const need of current?.dependencies ?? []) {
+          if (need === id || found.has(need)) continue;
+          const item = published.items.find(entry => entry.itemId === need && source.catalog.frameworks.some(row => row.sha256 === entry.framework));
+          const framework = item && source.catalog.frameworks.find(row => row.sha256 === item.framework);
+          if (!item || found.size >= 64) return null;
+          found.set(need, { item, permits: permits.filter(entry => !companionEntry(entry) && matchesItem(entry, item, framework)) });
+          pending.push(need);
+        }
+      }
+      return [...found.values()];
+    };
+    const itemClients = new Map(), excludedItems = [], permittedClients = {};
     for (const item of published.items) {
       const framework = source.catalog.frameworks.find(framework => framework.sha256 === item.framework);
       if (!framework) continue;
-      const matches = entry => entry.content && (!entry.content.item || entry.content.item === item.itemId) &&
-        (!entry.content.framework || entry.content.framework === framework.id) &&
-        !entry.content.recipe && (!entry.content.kind || entry.content.kind === item.kind);
+      const matches = entry => matchesItem(entry, item, framework);
       const matching = permits.filter(entry => !companionEntry(entry) && matches(entry));
       if (!matching.length) {
         if (document.entries.some(entry => entry.obligation === 'prohibited' && matches(entry) &&
             (!entry.scopes || entry.scopes.includes('project')) && applies(entry))) excludedItems.push(item.id);
         continue;
       }
+      // Permission alone, apart from whether the item has a complete plan on its own.
+      permittedClients[item.itemId] = tools.filter(({target}) => matching.some(entry => canUse(entry, target))).map(({target}) => target.id);
       // A Tool Setup recipe is planned for this host's platform first, then for each other
       // platform Catalog qualifies it on, so members receive it whatever their host's platform.
       // A recipe without a qualified platform is not offered. Core admits each plan.
       const setup = item.kind === 'ai-setup' ? source.catalog.items.find(entry => entry.id === item.itemId &&
         entry.framework === framework.id)?.setup : null;
+      // An item is usable only with every item it needs. The policy must permit each of them for the same client,
+      // and Core judges the whole selection.
+      const needed = neededItems(item.itemId);
+      if (!needed) continue;
+      const selection = [item, ...needed.map(entry => entry.item)];
       const cells = item.kind !== 'ai-setup' ? [undefined] : [...new Set((setup?.qualifications ?? [])
         .filter(record => record.status === 'qualified' && typeof record.platform === 'string').map(record => record.platform))];
       if (cells.length && item.kind === 'ai-setup') cells.unshift(hostPlatform);
       const clients = [];
       for (const {id, target} of tools) {
-        if (!matching.some(entry => canUse(entry, target))) continue;
+        if (![matching, ...needed.map(entry => entry.permits)].every(list => list.some(entry => canUse(entry, target)))) continue;
         for (const cell of cells) {
           let requestParts;
-          if (cell === hostPlatform) ({requestParts} = source.prepareSelection([item], id));
+          if (cell === hostPlatform) ({requestParts} = source.prepareSelection(selection, id));
           else {
             // A qualified cell this Catalog source cannot plan is skipped.
-            try { ({requestParts} = source.prepareSelection([item], id, cell)); } catch { continue; }
+            try { ({requestParts} = source.prepareSelection(selection, id, cell)); } catch { continue; }
           }
           if (requestParts && await accepted({...requestParts,...requestFor('plan', target)})) {
             clients.push(target.id);
@@ -473,7 +498,7 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     }
     const clients = [...new Set([...itemClients.values()].flat().concat(personalClients, files.flatMap(file => file.clients)))];
     return { format:selectionFormat, organization:document.id, catalogPin, items:[...itemClients.keys()],
-      clients, itemClients:Object.fromEntries(itemClients), excludedItems, personalClients, files, allowPersonal:personalClients.length > 0 };
+      clients, itemClients:Object.fromEntries(itemClients), permittedClients, excludedItems, personalClients, files, allowPersonal:personalClients.length > 0 };
   }
 
   return { buildPolicy, openPolicy, reviewPolicy, decide };

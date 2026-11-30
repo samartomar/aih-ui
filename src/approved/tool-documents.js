@@ -2,6 +2,7 @@ import { action, checkbox, facts, field, fileField, hint, input, node } from './
 import { fileBytes, setupMessage, setupRequest } from './setup-host.js';
 import { operationPanel } from './operation-review.js';
 import { planResult } from './setup-plan.js';
+import { recipeRecord, routeCards } from './recipe-setup.js';
 import { renderRoutes } from './tool-review.js';
 
 function documentDetails(summary, data) {
@@ -44,7 +45,7 @@ export function recipeDocuments(api) {
         ['Recipe ID', value.id], ['Recipe kind', value.kind], ['SHA-256', checked.sha256],
         ['Frameworks', [value.framework, ...(value.frameworks ?? [])].filter(Boolean).join(', ')],
         ['Published routes', routes.join(', ') || 'None declared'],
-      ]), documentDetails('Recipe members, options, pins and overrides', value), documentDetails('Plugin metadata', checked.plugin));
+      ]), ...recipeRecord(value), documentDetails('Recipe members, options, pins and overrides', value), documentDetails('Plugin metadata', checked.plugin));
       if (checked.plan) {
         const label = api.data.clients.find(client => client.id === select.value)?.name ?? select.value;
         recipeOutput.append(hint('Catalog preview for the contributor-declared recipe origin.'), planResult({ name: label }, checked.plan));
@@ -88,15 +89,33 @@ export function recipeDocuments(api) {
     currentChoices = {};
     read.disabled = !recipe || !plugin;
     review.disabled = read.disabled || !select.value;
+    compare.disabled = read.disabled;
+    routes.replaceChildren();
   }
   function clearPlan() {
     recipeAttempt++;
+    routes.replaceChildren();
     recipeOutput.querySelector('.ix-tool-card')?.remove();
     review.disabled = read.disabled || !select.value;
   }
   for (const control of [select, repository, commit]) control.addEventListener('input', clearPlan);
   const read = action('Read recipe documents', () => readRecipe(false));
   const review = action('Preview recipe route', () => readRecipe(true));
+  const proof = checkbox('Include the recipe documents as proof of its origin', true, () => {});
+  const routes = node('div', null, 'ix-stack');
+  routes.setAttribute('role', 'status');
+  const compare = action('Compare recipe routes', async () => {
+    const began = ++recipeAttempt;
+    routes.replaceChildren(hint('Planning the same selection through each route…'));
+    try {
+      const result = await setupRequest('compare-recipe', { recipe, plugin, scope: api.draft.scope, choices: currentChoices,
+        clients: api.draft.clients, source: { repository: repository.value.trim(), commit: commit.value.trim() } }, api.signal);
+      if (began !== recipeAttempt || api.signal.aborted) return;
+      routes.replaceChildren(...(result.status === 'ok' ? routeCards(result, api) : [hint(setupMessage(result))]));
+    } catch {
+      if (began === recipeAttempt && !api.signal.aborted) routes.replaceChildren(hint('Catalog could not compare the recipe routes.'));
+    }
+  });
   changed();
   panel.append(node('summary', 'Inspect recipe and qualification documents'),
     fileField('Choose plugin.json', '.json,application/json', async file => {
@@ -108,12 +127,12 @@ export function recipeDocuments(api) {
       changed();
     }, api.status),
     read, field('Recipe target', select), field('Recipe source repository', repository), field('Recipe source commit', commit),
-    choicesBox, review, recipeOutput,
-    ...(api.role === 'admin' ? [] : [operationPanel(api, { title: 'Prepare this recipe', label: 'Prepare recipe changes',
+    choicesBox, review, compare, recipeOutput, routes,
+    ...(api.role === 'admin' ? [] : [proof, operationPanel(api, { title: 'Prepare this recipe', label: 'Prepare recipe changes',
       clients: api.data.clients.filter(client => api.draft.clients.includes(client.id)),
       build() {
         if (!recipe || !plugin) throw Error('Choose plugin.json and recipe.json first.');
-        return { scope: api.draft.scope ?? 'project', recipe: { recipe, plugin, choices: currentChoices,
+        return { scope: api.draft.scope ?? 'project', recipe: { recipe, plugin, choices: currentChoices, proof: proof.querySelector('input').checked,
           source: { repository: repository.value.trim(), commit: commit.value.trim() } } };
       } }).node]),
     fileField('Open a Catalog qualification record', '.json,application/json', async file => {
