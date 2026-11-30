@@ -16,8 +16,9 @@ export function advisoryPanel({ dependencies, published, check, signal, labels =
   const state = node('p', null, 'ix-hint');
   // Where a check would go is read from the host, never assumed: its operator can point it at another service.
   const target = hint('Reading where a live check would send them…');
-  let blocked = true;
+  let blocked = true, ready = Promise.resolve();
   const run = action(labels.run ?? 'Check live OSV advisories', async () => {
+    await ready;
     if (blocked) { status.textContent = 'Where a live check would send them is not known yet, so nothing is sent.'; return; }
     const includePrivate = privateChoice?.querySelector('input').checked === true;
     if (!published && !includePrivate) {
@@ -44,7 +45,7 @@ export function advisoryPanel({ dependencies, published, check, signal, labels =
       if (!signal?.aborted) status.textContent = error.message;
     } finally { run.disabled = false; }
   });
-  fetch('/api/scan-environment', { signal }).then(response => response.json()).then(environment => {
+  ready = fetch('/api/scan-environment', { signal }).then(response => response.json()).then(environment => {
     const where = environment?.advisory;
     if (where?.status === 'ok' && typeof where.origin === 'string') {
       blocked = false;
