@@ -36,6 +36,11 @@ export async function verifiedCatalogFiles(parts,{root,catalogNode,sourceCache,m
   if (reason) throw Error(reason);
   const sources=new Map(), refs=new Map();
   for (const step of parts.plan.plan) if(step.from) refs.set(JSON.stringify([step.from.sourceId,step.from.sourcePath]),step.from);
+  // Core also reads the server record behind an MCP entry, which the step itself does not name.
+  for (const step of parts.plan.plan) if(step.op==='merge' && !step.from) for(const id of [step.item,...(step.items ?? [])]) {
+    const item=parts.contents.flatMap(content=>content.items).find(entry=>entry.id===id && entry.kind==='mcp');
+    for(const file of item?.files ?? []) refs.set(JSON.stringify([file.sourceId,file.sourcePath]),file);
+  }
   const directory=join(root,'catalog-materials');
   await mkdir(directory,{recursive:true});
   const files=[];
@@ -43,6 +48,7 @@ export async function verifiedCatalogFiles(parts,{root,catalogNode,sourceCache,m
     let bytes=authoredBytes(authored,ref) ?? await cachedCatalogBytes(root,ref) ?? (materials && await cachedCatalogBytes(materials,ref));
     if(!bytes) {
       const source=sourceFor(parts,ref.sourceId);
+      if(!pinned(source)) throw Error('The Catalog file '+ref.sourcePath+' is not in the prepared materials.');
       let acquired=sources.get(source);
       if(!acquired) {
         if(sourceCache?.source?.repository===source.repository && sourceCache.source.commit===source.commit) acquired=sourceCache;

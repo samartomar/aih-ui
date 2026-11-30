@@ -439,7 +439,7 @@ export function renderCatalog(host, api) {
   grid.append(result, inspector);
   host.append(filters, filterSummary);
   if (sourceStatus.textContent) host.append(sourceStatus);
-  host.append(previous, compare, ...(data.hostMode === 'read-only' ? catalogFacts(api) : []), grid);
+  host.append(previous, compare, ...(data.hostMode === 'read-only' ? catalogFacts(api, checked => itemDetails(checked, data)) : []), grid);
   renderPrevious();
   renderComparison();
   render();

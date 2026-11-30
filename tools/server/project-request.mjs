@@ -28,6 +28,11 @@ export function catalogSelection(source, { items, client, scope, recipe }) {
   return recipe ? source.prepareRecipe(recipe, client, scope) : source.prepareSelection(items, client, undefined, scope);
 }
 
+// Catalog's renderer supplies its own authored content and refuses it from a caller, while Core needs it in the request.
+export const catalogControls = (reader, version) => ({ version, readRecipe: reader.readRecipe, planRecipe: reader.planRecipe,
+  renderStep: (step, contents, profiles, files) =>
+    reader.renderStep(step, contents.filter(content => content.framework?.id !== 'aih'), profiles, files) });
+
 const sorted = value => JSON.stringify(Object.entries(value ?? {}).map(([id, entry]) =>
   [id, Object.entries(entry ?? {}).sort(([a], [b]) => a < b ? -1 : 1)]).sort(([a], [b]) => a < b ? -1 : 1));
 

@@ -92,6 +92,8 @@ export function setupInputsPanel(api, items, clients) {
       api.rememberSetupPlan(selected, client.id, result.inputRequirements);
       output.replaceChildren(hint(result.inputRequirements.length ? 'Review each value before preparing the Core changes. Private values stay in this session.'
         : 'No settings were declared for this selection.'));
+      for (const entry of result.dependencies ?? []) output.append(section(entry.title + ' · needed items',
+        facts(entry.needs.map(({ id, selected }) => [id, selected ? 'Selected' : 'Not selected']))));
       for (const entry of result.inputRequirements) {
         const group = section(entry.title);
         for (const definition of entry.inputs) {

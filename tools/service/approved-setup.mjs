@@ -155,7 +155,10 @@ async function previewSelections({ ids, client, scope }) {
         binding.item === item.id && binding.input === entry.name).map(({ path, root, at }) => ({ path, root, at })) })),
     }));
   });
-  return { ...result, inputRequirements };
+  const chosen = new Set(context.selected);
+  const needed = context.contents.flatMap(content => content.items.filter(item => chosen.has(item.id) && item.dependencies?.length)
+    .map(item => ({ item: item.id, title: item.name ?? item.id, needs: item.dependencies.map(id => ({ id, selected: chosen.has(id) })) })));
+  return { ...result, inputRequirements, dependencies: needed };
 }
 
 async function inspectItem({ id, clients, scope }) {

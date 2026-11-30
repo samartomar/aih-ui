@@ -363,6 +363,12 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
       // A recipe without a qualified platform is not offered. Core admits each plan.
       const setup = item.kind === 'ai-setup' ? source.catalog.items.find(entry => entry.id === item.itemId &&
         entry.framework === framework.id)?.setup : null;
+      // An item is usable only with the items it needs, so Core judges them together.
+      const needed = [...new Set(source.catalog.items.find(entry => entry.id === item.itemId && entry.framework === framework.id)?.dependencies ?? [])]
+        .map(id => published.items.find(entry => entry.itemId === id &&
+          source.catalog.frameworks.some(row => row.sha256 === entry.framework)));
+      if (needed.some(entry => !entry)) continue;
+      const selection = [item, ...needed];
       const cells = item.kind !== 'ai-setup' ? [undefined] : [...new Set((setup?.qualifications ?? [])
         .filter(record => record.status === 'qualified' && typeof record.platform === 'string').map(record => record.platform))];
       if (cells.length && item.kind === 'ai-setup') cells.unshift(hostPlatform);
@@ -371,10 +377,10 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
         if (!matching.some(entry => canUse(entry, target))) continue;
         for (const cell of cells) {
           let requestParts;
-          if (cell === hostPlatform) ({requestParts} = source.prepareSelection([item], id));
+          if (cell === hostPlatform) ({requestParts} = source.prepareSelection(selection, id));
           else {
             // A qualified cell this Catalog source cannot plan is skipped.
-            try { ({requestParts} = source.prepareSelection([item], id, cell)); } catch { continue; }
+            try { ({requestParts} = source.prepareSelection(selection, id, cell)); } catch { continue; }
           }
           if (requestParts && await accepted({...requestParts,...requestFor('plan', target)})) {
             clients.push(target.id);

@@ -44,7 +44,7 @@ function availabilityRow(row) {
   ]);
 }
 
-function availabilityPanel(api) {
+function availabilityPanel(api, itemDetails) {
   const all = (api.fullData ?? api.data).items;
   const id = input(api.viewState.exactItem ?? '', value => { api.viewState.exactItem = value; });
   id.spellcheck = false;
@@ -66,8 +66,11 @@ function availabilityPanel(api) {
     }
     output.replaceChildren(hint('Checking each client and scope…'));
     try {
-      const result = await setupRequest('inspect-availability', { id: item.id, clients: api.data.clients.map(client => client.id),
-        platform: platform.value || undefined }, api.signal);
+      const clients = api.data.clients.map(client => client.id);
+      const [result, record] = await Promise.all([
+        setupRequest('inspect-availability', { id: item.id, clients, platform: platform.value || undefined }, api.signal),
+        setupRequest('inspect-item', { id: item.id, clients: [], scope: api.draft.scope }, api.signal),
+      ]);
       if (began !== attempt || api.signal.aborted) return;
       if (result.status !== 'ok') {
         output.replaceChildren(hint(setupMessage(result)));
@@ -87,7 +90,8 @@ function availabilityPanel(api) {
         ['Qualified platforms', result.kind === 'ai-setup' ? result.qualifications.map(entry =>
           [entry.platform, entry.status, entry.reason].filter(Boolean).join(' · ')).join('; ') || 'None recorded' : null],
         ['Organization selection', api.role === 'enterprise' && !offered ? 'Not offered by the current organization policy' : null],
-      ]), grid);
+      ]), grid, ...(record.status === 'ok' ? [section('Item record', hint(record.item.description || 'No description published.'),
+        ...itemDetails(record))] : []));
     } catch {
       if (began === attempt && !api.signal.aborted) output.replaceChildren(hint('Catalog could not check this item.'));
     }
@@ -159,6 +163,6 @@ function profilePanel(api) {
   return panel;
 }
 
-export function catalogFacts(api) {
-  return [availabilityPanel(api), profilePanel(api)];
+export function catalogFacts(api, itemDetails) {
+  return [availabilityPanel(api, itemDetails), profilePanel(api)];
 }

@@ -9,7 +9,7 @@ import { loadPublic } from '../workbench/local-packages.mjs';
 import { organizationFileChange, personalFileChange, validPersonalFile } from './enterprise-core-policy.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
 import { projectNativeObservation } from './project-native.mjs';
-import { affectedScope, catalogSelection, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
+import { affectedScope, catalogControls, catalogSelection, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
 
 const unavailable = reason => ({status:'unavailable',reason});
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
@@ -99,7 +99,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
           change:organizationFiles ? organizationFileChange(name) : personalFileChange, inputs:{name,text}, requires:[],
         })), ...(resolutions && { resolutions }) };
       } else {
-        controls.catalog = {version, readRecipe:reader.readRecipe, renderStep:reader.renderStep, planRecipe:reader.planRecipe};
+        controls.catalog = catalogControls(reader, version);
         const catalogSource = await catalog();
         if (!catalogSource) return unavailable('Start the host with prepared Catalog inputs.');
         const { response, requestParts } = catalogSelection(catalogSource, { items, client, scope, recipe });

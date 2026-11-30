@@ -136,7 +136,7 @@ export async function createLocalCatalog(consumer, sourceCache, inputConsumer = 
     for (const item of reader.listItems(content)) {
       if (byId.has(item.id)) throw invalid('Duplicate Catalog item');
       const derived = reader.derive(item, content), indexed = index?.records[item.scanKey];
-      const entry = { id: item.id, title: item.name || item.id, kind: item.kind, description: item.description || '', framework: framework.id, frameworkName: framework.name, scanKey: item.scanKey, paths: derived.packagePath, bytes: derived.size, sources: content.sources.filter(source => derived.sourceIds.includes(source.id)), availability: Object.fromEntries([...profiles].map(([id, profile]) => [id, reader.availability(item, profile)])), status: indexed ? 'indexed' : 'missing' };
+      const entry = { id: item.id, title: item.name || item.id, kind: item.kind, description: item.description || '', framework: framework.id, frameworkName: framework.name, scanKey: item.scanKey, paths: derived.packagePath, bytes: derived.size, sources: content.sources.filter(source => derived.sourceIds.includes(source.id)), availability: Object.fromEntries([...profiles].map(([id, profile]) => [id, reader.availability(item, profile)])), status: indexed ? 'indexed' : 'missing', ...(item.dependencies && { dependencies: item.dependencies }) };
       if (item.kind === 'ai-setup') {
         const { version, executable, launch, settings, mcpItem } = item.aiSetup;
         const server = content.items.find(member => member.id === mcpItem);

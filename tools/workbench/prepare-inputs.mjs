@@ -68,6 +68,15 @@ async function preparePinnedInputs(consumer, output, options) {
       const { content, item } = selected[0];
       const refs = [...item.files, ...Object.values(item.editions ?? {}).flatMap(edition => edition.files ?? [])];
       const origins = new Set(refs.map(file => file.sourceId));
+      const noticesOf = entries => entries.flatMap(source => source.notices ?? []);
+      await mkdir(join(output, 'catalog-materials'), { recursive: true });
+      // Files Catalog generated from a pinned source travel in the same data revision.
+      const generated = refs.map(ref => input.files.find(file => file.path === content.framework.id + '/generated/' + ref.sourcePath &&
+        file.sha256 === ref.sha256 && file.bytes && sha256(file.bytes) === ref.sha256));
+      if (generated.every(Boolean)) {
+        for (const [index, ref] of refs.entries()) await writeFile(join(output, 'catalog-materials', ref.sha256), generated[index].bytes);
+        continue;
+      }
       const origin = content.sources.find(source => origins.size === 1 && origins.has(source.id));
       if (origin?.kind !== 'git') throw Error('The item needs exact materials from a host-prepared source cache.');
       const cacheKey = JSON.stringify([origin.repository, origin.commit, origin.subpath]);
@@ -83,9 +92,7 @@ async function preparePinnedInputs(consumer, output, options) {
       }
       // The first item's source is the planning cache. Every named item's files and notices are also kept by digest.
       if (first) await writeFile(join(output, 'source-cache.json'), JSON.stringify({ status: 'ok', source: cache.source, files }));
-      await mkdir(join(output, 'catalog-materials'), { recursive: true });
-      const notices = content.sources.filter(source => source.repository === origin.repository && source.commit === origin.commit)
-        .flatMap(source => source.notices ?? []);
+      const notices = noticesOf(content.sources.filter(source => source.repository === origin.repository && source.commit === origin.commit));
       for (const ref of [...refs, ...notices]) {
         const file = files.find(entry => entry.path === ref.sourcePath && entry.sha256 === ref.sha256);
         if (file) await writeFile(join(output, 'catalog-materials', ref.sha256), Buffer.from(file.bytes.data, 'base64'));
