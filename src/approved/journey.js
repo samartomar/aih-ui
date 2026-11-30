@@ -425,6 +425,6 @@ export function renderJourney(host, step, api) {
 
     }
     host.append(section(step === 'publish' ? 'Keep the draft' : 'Saved setup files', files(api)), workspaceSetup(api));
-    if (step === 'files' && role !== 'admin' && data.hostMode === 'read-only') host.append(maintenancePanel(api));
+    if (step === 'files' && role !== 'admin' && data.hostMode === 'read-only') host.append(maintenancePanel(api), ...(role === 'individual' ? [authoredChanges(api)] : []));
   }
 }

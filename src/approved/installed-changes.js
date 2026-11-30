@@ -136,7 +136,7 @@ export function authoredChanges(api, { review: canReview = true } = {}) {
     if (result.entries?.length) reviewOutput.append(node('h4', 'Per-change outcome'), list(result.entries.flatMap(entry => [
       `${entry.managementId} · ${entry.disposition}${entry.status ? ' · ' + entry.status : ''}${entry.reason ? ' · ' + entry.reason : ''}`,
       ...(entry.members ?? []).map(member => `  ${member.action ?? ''} · ${member.path}${member.reason ? ' · ' + member.reason : ''}`)])));
-    if (result.status === 'blocked' && result.review?.conflicts?.length) conflicts(result.review.conflicts, operation);
+    if (!result.id && result.review?.conflicts?.length) conflicts(result.review.conflicts, operation);
     for (const diagnostic of result.diagnostics ?? []) reviewOutput.append(hint([diagnostic.path, diagnostic.message ?? diagnostic.reason ?? diagnostic.code].filter(Boolean).join(' · ')));
     if (!result.id || !['ready', 'partial'].includes(result.status) || !result.review?.reviewDigest) { status.textContent = result.reason ?? result.code ?? result.status; return; }
     active = result;
