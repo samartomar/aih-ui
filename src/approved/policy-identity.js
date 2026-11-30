@@ -25,7 +25,8 @@ export function draftFromRecord(api, record, policy) {
     accountableContact: organization.accountable.contact ?? '', policyRepository: organization.repository, policyLabel: label ?? '',
     clients: selection.clients, items: selection.items, versions: selection.versions, versionInputs: selection.versionInputs ?? {},
     personalFilePermission: selection.allowPersonal,
-    policyAuthoring: readPolicyAuthoring({ rules: selection.rules, mcp: selection.mcp, base: policy }),
+    policyAuthoring: readPolicyAuthoring({ rules: selection.rules, mcp: selection.mcp, base: policy,
+      starting: { rules: selection.rules, items: selection.items } }),
     policyQueue: artifacts.map(row => known.get(row.sha256)).filter(Boolean), reviewed: '' };
 }
 

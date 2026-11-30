@@ -1,5 +1,6 @@
 import { action, checkbox, download, downloadJson, facts, field, fileField, hint, input, node, section } from './dom.js';
 import { inspectPolicyDraft, readManagedPolicy } from './managed-policy.js';
+import { entryText, importedEntries } from './policy-entries.js';
 import { exportFindingNotes, restoreFindingNotes } from './scan-decisions.js';
 
 const workspaceFormat = 'aih-workbench-policy-review/1';
@@ -23,6 +24,13 @@ export function withRule(rules, rule) {
     !(direct(row) && direct(rule) && row.kind === rule.kind && row.subject === rule.subject)), ruleOf(rule)];
 }
 
+// Saves a rule from the form. An edited rule or imported entry gives way to it, and nothing else does.
+export function savedRule(authoring, rule, editing) {
+  const rules = editing?.rule ? authoring.rules.filter(row => ruleKey(row) !== ruleKey(editing.rule)) : authoring.rules;
+  return { ...authoring, rules: withRule(rules, rule),
+    ...(editing?.entry && { removed: [...new Set([...authoring.removed ?? [], editing.entry])] }) };
+}
+
 export function readPolicyAuthoring(input) {
   const value = input ?? emptyPolicyAuthoring();
   if (typeof value !== 'object' || Array.isArray(value) || !mcpChoices.some(([id]) => id === value.mcp) ||
@@ -33,11 +41,15 @@ export function readPolicyAuthoring(input) {
       !selector(rule.clients, entry => entry.length <= 128) || !selector(rule.scopes, entry => ['project', 'user'].includes(entry)) ||
       !selector(rule.repositories, repositoryIs)) ||
     new Set(value.rules.map(ruleKey)).size !== value.rules.length ||
-    (value.base !== undefined && (value.base?.schema !== 'urn:aihq:core:organization:0.1.0' || !Array.isArray(value.base.entries)))) {
+    (value.base !== undefined && (value.base?.schema !== 'urn:aihq:core:organization:0.1.0' || !Array.isArray(value.base.entries))) ||
+    (value.removed !== undefined && (!value.base || !Array.isArray(value.removed) || value.removed.some(id => typeof id !== 'string'))) ||
+    (value.starting !== undefined && (!value.base || !Array.isArray(value.starting?.rules) || !Array.isArray(value.starting.items)))) {
     throw new Error('Open a valid policy editing draft.');
   }
   return { rules: value.rules.map(ruleOf), mcp: value.mcp,
-    ...(value.base && { base: value.base }) };
+    ...(value.base && { base: value.base }),
+    ...(value.starting && { starting: { rules: value.starting.rules.map(ruleOf), items: value.starting.items } }),
+    ...(value.removed?.length && { removed: value.removed }) };
 }
 
 const option = ([value, text]) => new Option(text, value);
@@ -104,8 +116,11 @@ export function renderPolicyAuthoring(api) {
   const limited = select('rule-placement', [['project', 'Project'], ['user', 'User'], ['project,user', 'Project and user']]);
   const ruleClients = new Set();
   const clientChoices = node('fieldset');
-  clientChoices.append(node('legend', 'Only for these CLIs · every chosen CLI when empty'), ...api.data.clients.map(client =>
-    checkbox(client.name, false, checked => { if (checked) ruleClients.add(client.id); else ruleClients.delete(client.id); })));
+  function drawClients() {
+    clientChoices.replaceChildren(node('legend', 'Only for these CLIs · every chosen CLI when empty'), ...api.data.clients.map(client =>
+      checkbox(client.name, ruleClients.has(client.id), checked => { if (checked) ruleClients.add(client.id); else ruleClients.delete(client.id); })));
+  }
+  drawClients();
   const ruleRepositories = input('', () => {});
   ruleRepositories.placeholder = 'github.com/owner/name';
   function setSubjects() { subject.replaceChildren(new Option('Choose policy scope', ''), ...choices[mode.value].map(option)); }
@@ -114,6 +129,21 @@ export function renderPolicyAuthoring(api) {
   const form = node('form', null, 'ix-stack');
   form.method = 'post';
   form.setAttribute('aria-label', 'Edit a policy rule');
+  let editing = null;
+  function edit(rule, target, title) {
+    editing = target;
+    mode.value = rule.kind;
+    setSubjects();
+    subject.value = rule.subject;
+    obligation.value = rule.obligation;
+    limited.value = (rule.scopes ?? ['project']).join(',');
+    ruleClients.clear();
+    for (const client of rule.clients ?? []) ruleClients.add(client);
+    drawClients();
+    ruleRepositories.value = (rule.repositories ?? []).join(' ');
+    status.textContent = 'Editing ' + title + '. Saving the draft rule replaces it.';
+    mode.focus();
+  }
   const save = node('button', 'Save draft rule', 'ix-secondary');
   save.type = 'submit';
   form.append(field('Rule scope', mode), field('Rule subject', subject), field('Rule effect', obligation), field('Rule placement', limited), clientChoices,
@@ -126,11 +156,14 @@ export function renderPolicyAuthoring(api) {
     const rule = { kind: mode.value, subject: subject.value, obligation: obligation.value,
       ...(ruleClients.size && { clients: [...ruleClients] }), ...(limited.value !== 'project' && { scopes: limited.value.split(',') }),
       ...(repositories.length && { repositories: [...new Set(repositories)] }) };
-    const rules = withRule(current.rules, rule);
-    if (rules.length > 64) { status.textContent = 'Remove a draft rule before adding another.'; return; }
-    draftUpdate(api, { ...current, rules });
+    const next = savedRule(current, rule, editing);
+    if (next.rules.length > 64) { status.textContent = 'Remove a draft rule before adding another.'; return; }
+    editing = null;
+    draftUpdate(api, next);
     draw();
-    status.textContent = 'Saved the draft rule for ' + label(rule) + '.';
+    const others = next.rules.filter(row => row.kind === rule.kind && row.subject === rule.subject).length - 1;
+    status.textContent = 'Saved the draft rule for ' + label(rule) + '.' +
+      (others ? ' ' + others + ' other draft rule' + (others === 1 ? '' : 's') + ' for the same content also appl' + (others === 1 ? 'ies.' : 'y.') : '');
   });
   const mcp = select('mcp-configuration', mcpChoices);
   const saveMcp = action('Save MCP policy choice', () => {
@@ -146,8 +179,10 @@ export function renderPolicyAuthoring(api) {
       const row = node('div', null, 'ix-stack');
       const title = label(rule);
       const description = [rule.kind, title, rule.obligation, rule.scopes?.join(' and '), rule.clients?.join(', '), rule.repositories?.join(', ')].filter(Boolean).join(' · ');
-      row.append(hint(description), action('Review reversion for ' + title, () => {
-        row.replaceChildren(hint('Restore the starting policy for ' + title + '.'),
+      row.append(hint(description), action('Edit rule for ' + title, () => edit(rule, { rule }, title)), action('Review reversion for ' + title, () => {
+        const published = current.starting?.rules.some(entry => ruleKey(entry) === ruleKey(rule));
+        row.replaceChildren(hint(published ? 'Remove the starting policy’s rule for ' + title + ' from this draft.'
+          : 'Restore the starting policy for ' + title + '.'),
           action('Revert rule for ' + title, () => {
             const active = draft();
             draftUpdate(api, { ...active, rules: active.rules.filter(entry => ruleKey(entry) !== ruleKey(rule)) });
@@ -157,6 +192,28 @@ export function renderPolicyAuthoring(api) {
       }));
       changes.append(row);
     }
+    if (current.base) changes.append(renderImported(current));
+  }
+  function renderImported(current) {
+    const list = node('div', null, 'ix-stack');
+    const removed = new Set(current.removed ?? []);
+    const rows = importedEntries(current, api.data);
+    const set = (ids, text) => { draftUpdate(api, { ...draft(), removed: ids }); draw(); status.textContent = text; };
+    for (const { entry, rule } of rows) {
+      const row = node('div', null, 'ix-stack');
+      const gone = removed.has(entry.id);
+      const beside = !gone && rule && current.rules.some(own => own.kind === rule.kind && own.subject === rule.subject);
+      row.append(hint([entry.id, entryText(entry), gone ? 'Removed in this draft' : rule ? '' : 'This form cannot edit this entry',
+        beside ? 'Same content as a draft rule' : ''].filter(Boolean).join(' · ')));
+      if (gone) row.append(action('Keep imported entry ' + entry.id, () => set([...removed].filter(id => id !== entry.id), 'Kept the imported entry.')));
+      else {
+        if (rule) row.append(action('Edit imported entry ' + entry.id, () => edit(rule, { entry: entry.id }, entry.id)));
+        row.append(action('Remove imported entry ' + entry.id, () => set([...removed, entry.id], 'Removed the imported entry from this draft.')));
+      }
+      list.append(row);
+    }
+    return disclosure('Imported entries (' + rows.length + ')',
+      hint('Entries of the starting policy that no draft rule owns. Each stays in force until you edit or remove it.'), list);
   }
   draw();
   return section('Draft policy rules',
@@ -208,7 +265,8 @@ export function renderPolicyImport(api) {
     const details = disclosure('Inspect the starting policy', node('pre', JSON.stringify(base, null, 2)));
     const use = merge => {
       const current = readPolicyAuthoring(api.draft.policyAuthoring);
-      draftUpdate(api, { ...(merge ? current : emptyPolicyAuthoring()), base });
+      const { rules, mcp } = merge ? current : emptyPolicyAuthoring();
+      draftUpdate(api, { rules, mcp, base });
       if (!api.draft.organization) api.change('organization', checked.selection.organization);
       status.textContent = 'Imported starting policy saved in this review workspace.';
       result.replaceChildren();

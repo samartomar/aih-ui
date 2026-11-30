@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { selectedClientTarget } from '../workbench/client-target.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { pinnedInputsUnavailable, readVersionInputs } from '../../src/approved/version-inputs.js';
-import { checkedRules, narrowedRule, ruleEntryId, ruleProblems } from './policy-rules.mjs';
+import { checkedRules, narrowedRule, ruleProblems } from './policy-rules.mjs';
+import { alsoSelected, boundRules, checkedStarting, compareEntries, startFrom } from './policy-starting.mjs';
 import { projectRepository } from './project-repository.mjs';
 
 const schema = 'urn:aihq:core:organization:0.1.0';
@@ -54,21 +55,9 @@ function policyEdits(value) {
   if (typeof value !== 'object' || value === null || !rules || !['inherit', 'grant', 'decline'].includes(value.mcp)) {
     throw selectionError('Choose distinct framework defaults and exact exceptions.');
   }
-  return { ...value, rules };
-}
-
-function compareEntries(before, after) {
-  const original = new Map(before.map(entry => [entry.id, entry]));
-  const proposed = new Map(after.map(entry => [entry.id, entry]));
-  const rows = [];
-  for (const [id, entry] of original) {
-    const next = proposed.get(id);
-    if (JSON.stringify(entry) !== JSON.stringify(next)) rows.push({ id, change: next ? 'changed' : 'removed', before: entry, after: next });
-  }
-  for (const [id, entry] of proposed) {
-    if (!original.has(id)) rows.push({ id, change: 'added', after: entry });
-  }
-  return rows;
+  const start = checkedStarting(value);
+  if (!start) throw selectionError('The draft names entries that its starting policy does not hold. Open the starting policy again.');
+  return { rules, mcp: value.mcp, ...(value.base && { base: value.base }), ...start };
 }
 
 function importedSelection(base, entries, selected, allowPersonal, personalIdentity) {
@@ -233,12 +222,16 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
     const frameworkByDigest = new Map(inventory.frameworks.map(row => [row.sha256, row.id]));
     const registryIds = new Set(harness.listTools().tools.map(tool => tool.id));
     const rules = [...edits.rules].sort((a, b) => Number(narrowedRule(a)) - Number(narrowedRule(b)));
-    const ruleEntries = rules.map(rule => {
+    const selectorOf = rule => {
       const item = exact.get(rule.subject);
       const framework = frameworkByDigest.get(rule.subject);
-      const selector = rule.kind === 'item' && item ? { item: item.id, framework: item.framework }
+      return rule.kind === 'item' && item ? { item: item.id, framework: item.framework }
         : rule.kind === 'framework' && framework ? { framework }
         : rule.kind === 'kind' && inventory.items.some(row => row.kind === rule.subject) ? { kind: rule.subject } : null;
+    };
+    const bound = boundRules({ base, rules: edits.rules, selectorOf, starting: edits.starting, removed: edits.removed });
+    const ruleEntries = rules.map(rule => {
+      const selector = selectorOf(rule);
       if (!selector) throw selectionError('A policy selector is unavailable in the pinned Catalog.');
       if (selector.framework && rule.obligation === 'permitted' && importedFrameworks &&
           !importedFrameworks.includes(selector.framework)) {
@@ -254,7 +247,7 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
         }
         allowedFrameworks.add(selector.framework);
       }
-      return { id: ruleEntryId(edits.rules, rule), obligation: rule.obligation,
+      return { id: bound.ids.get(rule), obligation: rule.obligation,
         scopes: rule.scopes ?? ['project'], clients: rule.clients ?? selectedClients,
         ...(rule.repositories && { repositories: rule.repositories }), content: selector };
     });
@@ -263,9 +256,20 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
       (rule.content.item === undefined || entry.content?.item === rule.content.item);
     const overridden = entries.filter(entry =>
       !ruleEntries.some(rule => broadEntries.has(rule) && rule.content.framework && ruleMatchesItem(rule, entry)));
-    const proposed = base ? importedSelection(base, entries, selectedIds, selection.allowPersonal, personalIdentity)
-      : new Map(overridden.map(entry => [entry.id, entry]));
-    for (const entry of ruleEntries) proposed.set(entry.id, entry);
+    const pair = item => ({ item: item.id, framework: item.framework });
+    const built = base && startFrom({ base, bound, ruleEntries, rules, selectorOf, generated: entries, selected: selectedIds, entryId,
+      starting: edits.starting && { rules: edits.starting.rules,
+        items: edits.starting.items.filter(id => exact.has(id)).map(id => itemKey(exact.get(id))) },
+      removed: edits.removed, items: inventory.items.map(pair),
+      merge: (policy, generated) => importedSelection(policy, generated, selectedIds, selection.allowPersonal, personalIdentity) });
+    const proposed = built?.proposed ?? new Map([...overridden, ...ruleEntries].map(entry => [entry.id, entry]));
+    if (base && edits.mcp !== 'inherit') {
+      // Granting and declining replace each other's entries.
+      for (const [id, entry] of proposed) {
+        if (edits.mcp === 'grant' ? id === entryId('mcp-decline', JSON.stringify(entry.content ?? null))
+          : id === entryId('mcp-grant', entry.content?.framework ?? '')) proposed.delete(id);
+      }
+    }
     if (edits.mcp === 'decline') {
       const targets = [{ kind: 'mcp' }, ...inventory.items.filter(item => item.kind === 'ai-setup' && item.setup?.mcpItem &&
         (allowedFrameworks.has(item.framework) || base)).map(item => ({ item: item.id, framework: item.framework }))];
@@ -289,7 +293,8 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
         proposed.set(id, { id, obligation: 'permitted', scopes: ['project'], clients: selectedClients, content: { kind: 'mcp', framework } });
       }
     }
-    const finalSources = base?.sources ?? { ...sources, frameworks: [...allowedFrameworks] };
+    const finalSources = built?.sources ?? { ...sources, frameworks: [...allowedFrameworks] };
+    const generated = new Set(entries.map(entry => entry.id));
     const content = { ...(base ?? {schema, id}), entries:[...proposed.values()], sources: finalSources };
     try { validate(contracts, content); }
     catch (error) { throw Object.assign(selectionError(error.message), { problems: error.problems }); }
@@ -298,7 +303,11 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
       ...(selection.policyAuthoring && { policyAuthoring: edits }), ...(Object.keys(versionInputs).length && { versionInputs }),
       ...(shortId && { organizationId: shortId }),
       ...(selection.allowPersonal !== undefined && { allowPersonal: selection.allowPersonal })},
-      changes: compareEntries(base?.entries ?? entries, content.entries)};
+      entryIds: edits.rules.map(rule => bound.ids.get(rule)),
+      retained: alsoSelected((base?.entries ?? []).filter(entry => proposed.has(entry.id) && !generated.has(entry.id)), ruleEntries),
+      changes: [...compareEntries(base?.entries ?? entries, content.entries, bound.dropped),
+        ...(base && finalSources !== base.sources ? [{ id: 'sources.frameworks', change: 'changed',
+          before: { frameworks: base.sources.frameworks }, after: { frameworks: finalSources.frameworks } }] : [])]};
   }
 
   async function reviewPolicy(selection, compare) {
@@ -328,7 +337,7 @@ export function createEnterprisePolicy({ consumer, published, summary, catalog, 
       const target = { project: null, client: selectedClientTarget(harness, client) };
       const check = requestParts && await contracts.previewAdmission({ organization: draft.content,
         request: { ...requestParts, schema: 'urn:aihq:core:plan-request:0.1.0', mode: 'enterprise', scope: 'project', target } });
-      return { item: rule.subject, client, rule: ruleEntryId(draft.selection.policyAuthoring.rules, rule),
+      return { item: rule.subject, client, rule: draft.entryIds[draft.selection.policyAuthoring.rules.indexOf(rule)],
         ...(check ?? { status: 'unavailable' }) };
     }));
     const subjects = [...new Set([...draft.selection.items, ...(compare?.items ?? [])])].slice(0, 32);
