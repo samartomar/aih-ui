@@ -98,7 +98,8 @@ export function renderProfileEffects(api, profile, choices, label) {
           if (api.signal.aborted) return;
           for (const member of candidates) {
             const answer = fit.fits?.[member.catalogItem.id];
-            if (answer && answer.available === false) incompatible.set(member.id, 'The Catalog has no placement for this item on ' + (client.name ?? choice.id) + ' (' + (answer.reason ?? 'none') + ').');
+            // 'incomplete' means placeable once the names it uses are included; the plan reports that, so it is not a block.
+            if (answer && answer.available === false && answer.reason !== 'incomplete') incompatible.set(member.id, 'The Catalog has no placement for this item on ' + (client.name ?? choice.id) + ' (' + (answer.reason ?? 'none') + ').');
           }
         }
         const allowed = candidates.filter(member => !incompatible.has(member.id));
