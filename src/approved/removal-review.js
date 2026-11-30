@@ -59,7 +59,7 @@ export function removalReview(api) {
   const panel = node('details', null, 'ix-evidence-fold');
   panel.append(node('summary', 'Installed changes and their removal'),
     hint('Reviews the project folder configured on this host. Core says what each authored change owns and what removing that change alone would restore or remove. Whether the policy permits a removal is decided where it is applied.'),
-    hint('A change that runs a program is not prepared or applied by this Workbench. Core cannot show or undo what a program did, so no removal is stated for it.'),
+    hint('This Workbench does not prepare or apply a change that runs a program. Core\'s record does not say whether an installed change also ran a program. Only its recorded file effects are listed.'),
     button, status, output);
   return panel;
 }

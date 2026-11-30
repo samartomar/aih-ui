@@ -1,7 +1,7 @@
 // An administrator's review of what is installed in this host's configured project folder: who owns each effect and what
 // removing it would restore or remove. It is a review only. The page names no folder and no change, the review is prepared in
 // a service process that ends with its answer (tools/service/removal-review.mjs), and no id, digest or handle leaves it.
-// Core names places and kinds. No file content is shown, and neither is another folder or the account's own setup.
+// Core names places and kinds, and does not record whether a change also ran a program. No file content is shown, and neither is another folder or the account's own setup.
 import { stat } from 'node:fs/promises';
 import { isAbsolute, relative } from 'node:path';
 import { checkProjectFolder } from '../consumer/project-folder.mjs';
@@ -62,8 +62,8 @@ export function createRemovalReview({ consumer, project, managed, administrator 
   const lock = projectLock(project);
   let busy = false;
 
-  /** `http` is the response status of a refusal. */
-  return async function run(input) {
+  /** `http` is the response status of a refusal. When the request ends early, `signal` stops the review and its process. */
+  return async function run(input, signal) {
     if (managed !== true || typeof administrator !== 'function' || await Promise.resolve().then(administrator).catch(() => false) !== true) {
       return { http: 403, status: 'refused', code: 'ADMINISTRATOR_HOST', reason: 'This review belongs to an organization administrator on a host with an organization destination.' };
     }
@@ -78,7 +78,7 @@ export function createRemovalReview({ consumer, project, managed, administrator 
       const bound = await checkProjectFolder(project, { coreState: { resolveStateLocation: core.resolveStateLocation, stateLocation: contracts.stateLocation } });
       if (bound.status !== 'ok') return unavailable(bound.reason);
       const before = await stat(bound.project, { bigint: true });
-      const answer = await callServiceAsync(consumer, { op: 'removalReview', project: bound.project });
+      const answer = await callServiceAsync(consumer, { op: 'removalReview', project: bound.project }, { signal });
       const after = await stat(bound.project, { bigint: true });
       if (before.dev !== after.dev || before.ino !== after.ino) return unavailable('The project folder was replaced during the review.');
       return answer.ok === true ? shownRemovals(bound.project, answer) : unavailable('Core could not review this folder.');

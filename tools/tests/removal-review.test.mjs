@@ -9,12 +9,13 @@ import { test } from 'node:test';
 import { accessOf, permitted } from '../server/api-access.mjs';
 import { createInstalledRoutes, INSTALLED_ROUTE, REMOVAL_ROUTE } from '../server/installed-routes.mjs';
 import { shownRemovals } from '../server/removal-review.mjs';
+import { callServiceAsync } from '../server/service-client.mjs';
 import { effectLines } from '../../src/approved/removal-review.js';
 
 const session = '00000000-0000-4000-8000-000000000000';
 
 // A stand-in Core with two authored changes and one Catalog install. Every call is logged, because the review has its own process.
-async function host(t, { managed = true, administrator = async () => true, configured = true, moving = false } = {}) {
+async function host(t, { managed = true, administrator = async () => true, configured = true, moving = false, slow = false } = {}) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'aih-removal-review-')));
   t.after(() => rm(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
   const consumer = join(base, 'consumer'), project = join(base, 'project'), log = join(base, 'calls.log');
@@ -48,6 +49,7 @@ export async function list(request) { log('list', request); reads += 1;
     { managementId: 'local.b', change: { identity: 'sha256:b' }, installState: 'complete', members: [{ kind: 'file', path: at(request, 'b.md'), state: 'matching' }] },
     { managementId: 'framework.skill.c', items: [], installState: ${moving} && reads > 1 ? 'interrupted' : 'complete', members: [{ kind: 'file', path: at(request, 'c.md'), state: 'matching' }] }] }; }
 export async function prepareRemoval(request) { log('prepareRemoval', request);
+  if (${slow}) await new Promise(done => setTimeout(done, 60000));
   const id = request.removals[0].managementId;
   if (id === 'local.b') return { status: 'ok', entries: [{ managementId: id, disposition: 'retained', members: [] }] };
   return { status: 'ok', handle: { token: 'the handle' }, entries: [{ managementId: id, disposition: 'prepared', status: 'ready', members: [
@@ -69,8 +71,9 @@ export async function apply() { log('apply'); throw Error('not expected'); }
     const response = await fetch(origin + path, { method, headers: { origin, 'content-type': 'application/json', 'x-aih-client': session, ...headers }, body: method === 'POST' ? JSON.stringify(body) : undefined });
     return { status: response.status, body: await response.json() };
   };
+  const abandon = () => { const gone = new AbortController(); return { gone, done: fetch(origin + REMOVAL_ROUTE, { method: 'POST', body: '{}', signal: gone.signal, headers: { origin, 'content-type': 'application/json' } }).catch(error => error.name) }; };
   const calls = async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line));
-  return { call, calls, project };
+  return { call, calls, project, consumer, abandon };
 }
 
 test('only an administrator session may call the removal review', () => {
@@ -130,6 +133,45 @@ test('a folder that changes while it is reviewed is not stated', async t => {
   const { call } = await host(t, { moving: true });
   const { body } = await call({});
   assert.deepEqual(body, { status: 'unavailable', reason: 'The folder changed during the review. Review it again.' });
+});
+
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function until(what, message) {
+  for (let i = 0; i < 100; i++) { if (await what()) return; await new Promise(done => setTimeout(done, 50)); }
+  assert.fail(message);
+}
+
+test('a closed request ends its process and frees the review', async t => {
+  const { abandon, calls, call } = await host(t, { slow: true });
+  const first = abandon();
+  await until(async () => (await calls()).length === 2, 'The review process reached Core.');
+  const [[pid]] = await calls();
+  assert.equal((await call({})).body.reason, 'A different project operation is in progress.');
+  first.gone.abort();
+  assert.equal(await first.done, 'AbortError');
+  await until(() => !alive(pid), 'The process ended with its request.');
+  // The next request starts a new process: the review was freed.
+  const second = abandon();
+  await until(async () => (await calls()).length === 4, 'A second review started.');
+  const other = (await calls()).at(-1)[0];
+  assert.notEqual(other, pid);
+  second.gone.abort();
+  await second.done;
+  await until(() => !alive(other), 'The second process ended too.');
+});
+
+test('a request that is closed before its process starts leaves nothing behind', async t => {
+  const { consumer, calls } = await host(t);
+  assert.equal((await callServiceAsync(consumer, { op: 'removalReview', project: consumer }, { signal: AbortSignal.abort() })).ok, false);
+  assert.deepEqual(await calls(), []);
+});
+
+test('no digest and no handle leaves the process that prepared the review', async t => {
+  const { consumer, project } = await host(t);
+  const answer = await callServiceAsync(consumer, { op: 'removalReview', project });
+  assert.equal(answer.reviewed.length, 2);
+  assert.deepEqual(Object.keys(answer.reviewed[0].removal.review), ['request', 'scope', 'steps']);
+  assert.doesNotMatch(JSON.stringify(answer), /reviewDigest|dddd|handle/);
 });
 
 test('what Core cannot read, and what reaches beyond files, is said', () => {

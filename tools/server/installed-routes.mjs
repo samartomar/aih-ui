@@ -41,7 +41,9 @@ export function createInstalledRoutes({ consumer, project, managed, administrato
     const session = request.headers['x-aih-client'];
     try {
       if (pathname === REMOVAL_ROUTE) {
-        const { http = 200, ...answer } = await reviewRemovals(input);
+        const closed = new AbortController();
+        response.once('close', () => closed.abort());
+        const { http = 200, ...answer } = await reviewRemovals(input, closed.signal);
         return refuse(response, http, answer), true;
       }
       if (input?.area === 'changes') {
