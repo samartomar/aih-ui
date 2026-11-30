@@ -237,7 +237,8 @@ const reviewNotice = 'Review only. The Workbench does not offer Apply for machin
 function reviewPanel(container, result) {
   container.replaceChildren();
   const problems = [...(result.problems ?? []), ...(result.review?.environment?.unavailable ?? [])];
-  container.append(facts([['Core preparation', result.status], ['Reason', result.reason ?? result.code]]));
+  // The status line above already names Core's answer and its reason.
+  container.append(facts([['Core preparation', result.status]]));
   if (result.review) container.append(reviewFacts(result.review), ...trustLines(result.review), effectLines(result.review), programSteps(result.review));
   if (result.entries?.length) container.append(group('Entries in this review', result.entries.map(entry => [entry.managementId, entry.disposition, entry.status, entry.reason].filter(Boolean).join(' · ')), ''));
   container.append(hint(result.applyRefused?.reason ?? reviewNotice));

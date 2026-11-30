@@ -140,6 +140,7 @@ test('a certificate the host rejects is marked and focused', async t => {
   await press('Preview repair');
   const certificate = labelled(view, 'Public CA certificate');
   assert.equal(certificate.attributes['aria-invalid'], 'true');
+  assert.equal(view.textContent.split('Choose a PEM file.').length, 2, 'the reason is stated once');
   assert.equal(document.activeElement, certificate);
 });
 
