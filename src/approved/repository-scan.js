@@ -35,6 +35,7 @@ export function repositoryScan(host, api) {
   const output = section();
   const status = hint('');
   status.setAttribute('role', 'status');
+  status.dataset.scanStatus = 'true';
   const source = node('select');
   for (const [id, label] of [['folder', 'Local repository folder'], ['git', 'Public Git repository or item'],
     ['npm', 'Public npm MCP package'], ['npm-file', 'Local npm tarball'], ['remote', 'Remote MCP configuration'],
