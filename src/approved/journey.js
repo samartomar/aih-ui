@@ -14,6 +14,8 @@ import { workspaceSetup } from './workspace-setup.js';
 import { setupMessage, setupRequest } from './setup-host.js';
 import { recipeDocuments } from './tool-documents.js';
 import { checkedOrdinaryValues, setupInputsPanel } from './setup-inputs.js';
+import { planPreview } from './plan-preview.js';
+import { surfaceHandoff } from './surface-handoff.js';
 import { renderScan } from './scan.js';
 import { personalPreparation } from './personal.js';
 import { enterprisePreparation } from './enterprise.js';
@@ -308,12 +310,6 @@ function plan(host, api) {
   }
   const output = node('div', null, 'ix-stack');
   if (data.hostMode === 'read-only') details.append(setupInputsPanel(api, selected, eligibleClients));
-  if (draft.scope === 'user') {
-    host.append(details, section('User placement preview',
-      hint('Open an item in Catalog to compare the published user and project placements. This host prepares project-folder installation reviews.'),
-      link('Back to Catalog', api.route('content'))));
-    return;
-  }
   if (role === 'enterprise' && data.hostMode === 'read-only') {
     host.append(details);
     enterprisePreparation(host, api, selected, eligibleClients);
@@ -411,14 +407,17 @@ export function renderJourney(host, step, api) {
     renderScan(host, api);
   } else if (step === 'review') {
     reviewTeamSelection(host, api);
+    if (data.hostMode === 'read-only') host.append(surfaceHandoff(api, files(api)));
     host.append(workspaceSetup(api));
   } else if (step === 'preview') {
     plan(host, api);
+    if (data.hostMode === 'read-only') host.append(surfaceHandoff(api, files(api)));
     host.append(workspaceSetup(api));
   } else if (step === 'files' || step === 'publish') {
     if (step === 'publish') {
       reviewTeamSelection(host, api, true);
-
+      if (data.hostMode === 'read-only') host.append(planPreview(api, data.items.filter(item => draft.items.includes(item.id)),
+        data.clients.filter(client => draft.clients.includes(client.id))).node);
     }
     host.append(section(step === 'publish' ? 'Keep the draft' : 'Saved setup files', files(api)), workspaceSetup(api));
   }
