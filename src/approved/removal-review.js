@@ -5,7 +5,7 @@ const kinds = { file: 'File', 'config-entry': 'Setting', 'config-member': 'Setti
 const states = { matching: 'as installed', 'changed-by-you': 'changed since it was installed', missing: 'missing', unchecked: 'not checked', 'displaced-by': 'replaced by another install' };
 const actions = { remove: 'removal takes it out', restore: 'removal gives back the value that was there before', unregister: 'removal only drops the record',
   'keep-shared': 'kept, another install holds it', 'keep-changed': 'kept, it was changed since', 'keep-required': 'kept, another change requires it' };
-const files = { 'remove-file': 'the file is deleted', 'already-satisfied': 'the file is already as it should be', unchanged: 'the file stays as it is', conflict: 'the file is in conflict' };
+const files = { 'remove-file': 'the file is deleted', 'already-satisfied': 'removal changes nothing in the file', unchanged: 'the file stays as it is', conflict: 'the file is in conflict' };
 
 function fileEffect({ kind, file }) {
   if (file === 'replace-file') return kind === 'file' ? 'the file stays with its earlier content' : 'the rest of the file stays';
