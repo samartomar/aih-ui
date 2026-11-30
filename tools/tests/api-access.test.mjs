@@ -35,7 +35,7 @@ test('every endpoint matched by a regular expression has a declared access', () 
   assert.equal(found.length, 1, 'Enumerate the paths of a new endpoint pattern here: ' + found.join(' '));
   const [, kinds, suffixes] = /approved-\(([a-z|]+)\)\(\?:-\(([a-z|-]+)\)\)\?/.exec(found[0]);
   const paths = kinds.split('|').flatMap(kind => ['', ...suffixes.split('|').map(suffix => '-' + suffix)].map(suffix => '/api/approved-' + kind + suffix));
-  assert.equal(paths.length, 12);
+  assert.equal(paths.length, 16);
   assert.deepEqual(paths.filter(path => !endpointAccess.has(path)), []);
 });
 

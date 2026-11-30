@@ -15,9 +15,10 @@ export const endpointAccess = new Map(Object.entries({
   ...Object.fromEntries(['inspect', 'compare', 'explain', 'package-check'].map(name => [GITHUB + name, 'member'])),
   ...Object.fromEntries(['preview', 'propose', 'status', 'recovery', 'draft', 'package'].map(name => [GITHUB + name, 'admin'])),
   // A member's own project, under the published policy that Core enforces at Prepare and Apply.
-  ...Object.fromEntries(['', '-prepare', '-apply', '-cancel', '-inventory', '-observe-native', '-impact'].map(name => ['/api/approved-enterprise' + name, 'member'])),
-  ...Object.fromEntries(['', '-prepare', '-apply', '-cancel', '-inventory', '-observe-native'].map(name => ['/api/approved-personal' + name, 'member'])),
+  ...Object.fromEntries(['', '-prepare', '-plan', '-render-check', '-apply', '-cancel', '-inventory', '-observe-native', '-impact'].map(name => ['/api/approved-enterprise' + name, 'member'])),
+  ...Object.fromEntries(['', '-prepare', '-plan', '-render-check', '-apply', '-cancel', '-inventory', '-observe-native'].map(name => ['/api/approved-personal' + name, 'member'])),
   '/api/approved-installed': 'member',
+  '/api/machine-trust': 'member', // Reviews only on a managed host; its own rules refuse every Apply there.
   '/api/approved-setup': 'member',
   '/api/approved-profiles': 'read',
   '/api/approved-assessments': 'read',
