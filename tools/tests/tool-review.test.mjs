@@ -44,12 +44,14 @@ test('a wheel closure says which wheels may be built here, and from what', () =>
   const built = { ...wheel, name: 'native', version: '2.0', build: { isolated: true, source: { file: 'native-2.0.tar.gz', sha256: 'b'.repeat(64), url: 'https://example.com/n.tar.gz' },
     dependencies: [{ name: 'setuptools', version: '84', file: 's.whl', sha256: 'c'.repeat(64) }], tools: [{ name: 'gcc', version: 'gcc 13', sha256: 'd'.repeat(64) }] } };
   assert.equal(closureSummary([wheel]), '1 qualified wheel · no source build is recorded');
-  assert.equal(closureSummary([wheel, built]), '2 qualified wheels · 1 may be built on this computer from pinned source when the qualified bytes cannot be used');
+  assert.equal(closureSummary([wheel, built]), '2 qualified wheels · Core may build 1 from pinned source when the qualified bytes are not obtainable or not installable');
   assert.equal(closureSummary(null), 'None recorded');
   assert.deepEqual(allowedBuilds([wheel]), []);
   assert.deepEqual(allowedBuilds([wheel, built]), ['native 2.0 · source native-2.0.tar.gz · ' + 'b'.repeat(64) + ' · built with setuptools 84 · ' + 'c'.repeat(64) +
-    ' · host programs gcc · gcc 13 · ' + 'd'.repeat(64) + ' · a built wheel is never byte-qualified']);
-  assert.match(allowedBuilds([{ ...built, build: { source: built.build.source } }])[0], /built with no other wheel · host programs none/);
+    ' · host programs observed at qualification: gcc · gcc 13 · ' + 'd'.repeat(64) + ' · a built wheel is never byte-qualified']);
+  assert.match(allowedBuilds([{ ...built, build: { source: { url: 'https://example.com/n.tar.gz', sha256: digest } } }])[0],
+    /source https:\/\/example\.com\/n\.tar\.gz · a{64} · built with not recorded · host programs observed at qualification: not recorded/);
+  assert.match(allowedBuilds([{ ...built, build: { dependencies: [], tools: [] } }])[0], /source not recorded · built with no other wheel · .*: none ·/);
 });
 
 test('several CLI targets split into shared steps and each target’s own', () => {

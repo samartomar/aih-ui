@@ -65,21 +65,24 @@ export function priorCapture(step) {
   return { available: true, reason: 'The readback runs first and its output is kept as the prior value; removal runs the restore with that value.' };
 }
 
-// A closure wheel may carry a recorded build. Core builds it here only when its qualified bytes cannot be used.
+// A closure wheel may carry a recorded build. Core builds it only when its qualified bytes are not obtainable or not
+// installable; bytes that differ from the qualified ones are refused, never replaced by a build.
 export function closureSummary(closure) {
   if (!Array.isArray(closure)) return 'None recorded';
   const builds = closure.filter(wheel => wheel.build).length;
   return closure.length + ' qualified wheel' + (closure.length === 1 ? '' : 's') + (builds
-    ? ' · ' + builds + ' may be built on this computer from pinned source when the qualified bytes cannot be used'
+    ? ' · Core may build ' + builds + ' from pinned source when the qualified bytes are not obtainable or not installable'
     : ' · no source build is recorded');
 }
 
 export function allowedBuilds(closure) {
-  const pinned = file => file ? file.file + ' · ' + file.sha256 : 'not recorded';
+  const pinned = file => file ? [file.file ?? file.url, file.sha256].filter(Boolean).join(' · ') || 'not recorded' : 'not recorded';
+  const each = (rows, none, describe) => !Array.isArray(rows) ? 'not recorded' : rows.map(describe).join(', ') || none;
+  const line = values => values.filter(Boolean).join(' · ');
   return (Array.isArray(closure) ? closure : []).filter(wheel => wheel.build).map(({ name, version, build }) => [
     name + ' ' + version, 'source ' + pinned(build.source),
-    'built with ' + ((build.dependencies ?? []).map(wheel => wheel.name + ' ' + wheel.version + ' · ' + wheel.sha256).join(', ') || 'no other wheel'),
-    'host programs ' + ((build.tools ?? []).map(tool => tool.name + ' · ' + tool.version + ' · ' + tool.sha256).join(', ') || 'none'),
+    'built with ' + each(build.dependencies, 'no other wheel', wheel => line([wheel.name + ' ' + wheel.version, wheel.sha256])),
+    'host programs observed at qualification: ' + each(build.tools, 'none', tool => line([tool.name, tool.version, tool.sha256])),
     'a built wheel is never byte-qualified',
   ].join(' · '));
 }
@@ -127,7 +130,7 @@ function toolCard(tool) {
   if (tool.interpreter) {
     const fallback = tool.interpreter.fallback;
     card.append(facts([
-      ['Python interpreter', 'Uses an installed interpreter in ' + tool.interpreter.range + ' when Core finds one (' + (tool.interpreter.prefer ?? 'installed') + ' preferred)'],
+      ['Python interpreter', 'Tries an installed interpreter in ' + tool.interpreter.range + ' first when Core finds one' + (fallback ? ', then the pinned fallback' : '')],
       ['Pinned fallback interpreter', fallback ? [fallback.file, 'CPython ' + fallback.version, megabytes(fallback.bytes)].filter(Boolean).join(' · ') : 'None recorded'],
       ['Fallback SHA-256', fallback?.sha256],
       ['Wheel closure', closureSummary(tool.closure)],
@@ -167,7 +170,7 @@ function checkRows(answer) {
   const rows = [];
   if (answer.status === 'unavailable') return [hint(answer.reason ?? 'This computer could not be checked.')];
   rows.push(facts([
-    ['Core was asked on this computer', answer.status === 'not-attempted' ? 'No. ' + answer.reason : 'Yes, read-only. The prepared review was discarded and nothing was acquired or run.'],
+    ['Core was asked on this computer', answer.status === 'not-attempted' ? 'No. ' + answer.reason : 'Yes, read-only. The prepared review was discarded and no tool was acquired or run.'],
     ['Core answer', answer.core ? [answer.core.status, answer.core.code].filter(Boolean).join(' · ') : null],
     ['Core reason', answer.core?.reason],
     ['Acquired in this account', answer.installed?.status === 'ready'
