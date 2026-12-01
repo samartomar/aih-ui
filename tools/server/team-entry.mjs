@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { chmod, lstat, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { permitted } from './api-access.mjs';
 import { jsonBody, sameOrigin, sendJson } from './catalog-sets.mjs';
 
@@ -27,23 +28,47 @@ const invitationIs = record => text(record?.organization, 100) && roleIs(record.
   typeof record.destination === 'string' && text(record.createdBy?.login, 100) && (record.login === undefined || loginIs(record.login));
 
 /**
+ * The private folder of one host's launch code: in the home of the account that runs it, apart from the checkout, whose files
+ * other accounts may read. Every name on the way is a real folder. It throws where the home or the folder cannot be one.
+ */
+export async function launchFolder(directory, home) {
+  if (typeof home !== 'string' || !isAbsolute(home)) throw Error('home');
+  const name = resolve(directory), key = process.platform === 'win32' ? name.toLowerCase() : name;
+  const base = resolve(home), folder = join(base, '.aih-ui', hashOf(key).toString('hex').slice(0, 32)), root = parse(folder).root;
+  const real = async path => {
+    let at = root;
+    for (const part of relative(root, path).split(sep)) {
+      at = join(at, part);
+      if (!(await lstat(at)).isDirectory()) throw Error('link');
+    }
+  };
+  await real(base);
+  for (const path of [join(base, '.aih-ui'), folder]) {
+    await mkdir(path, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
+    await real(path);
+    // Windows keeps the home's own permissions. Elsewhere only the account's own folder can be closed to others.
+    if (process.platform !== 'win32') await chmod(path, 0o700);
+  }
+  return folder;
+}
+
+/**
  * Entry to one configured organization. Every session is granted by the GitHub identity this host verifies: an
  * invitation names the organization and role a person was asked to use and never adds access. Session and invitation
  * secrets are random, reach the browser once, and only their SHA-256 is kept here.
  *
  * The host's GitHub account does not identify who is calling, so signing in, and every administrator session, also need
- * the one-use launch code in this host's state folder. The host never sends it: the operator types it. An invitation file
+ * the one-use launch code in a private folder of this account's home. The host never sends it: the operator types it. An invitation file
  * may be written by another account, so it names a role and never proves one.
  */
 export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations,
-  invitations = process.env.AIH_WORKBENCH_INVITATIONS, now = Date.now }) {
+  invitations = process.env.AIH_WORKBENCH_INVITATIONS, home = homedir, now = Date.now }) {
   const store = invitations || sharedInvitations || join(directory, 'invitations');
   if (!isAbsolute(store)) throw Error('AIH_WORKBENCH_INVITATIONS must be an absolute directory.');
   const statePath = join(directory, 'state.json');
   const sessions = new Map();
   const destination = enterpriseGithub?.destination;
   const destinationKey = destination && JSON.stringify([destination.repository.toLowerCase(), destination.baseBranch, destination.policyPath]);
-  const launchPath = join(directory, 'launch-code.txt');
   const limited = new Map();
   let state, launch, launching = Promise.resolve();
 
@@ -66,17 +91,17 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
 
   // A new launch code replaces the earlier one at every start and after every use.
   async function writeLaunchCode() {
-    const code = randomBytes(32).toString('base64url');
-    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const code = randomBytes(32).toString('base64url'), launchPath = join(await launchFolder(directory, home()), 'launch-code.txt');
     const next = launchPath + '.' + randomUUID();
     await writeFile(next, code + '\n', { flag: 'wx', mode: 0o600 });
     await rename(next, launchPath);
     launch = hashOf(code);
+    return launchPath;
   }
   async function ready() {
     if (!destination) return null;
     // Without a code nobody can sign in. The host still starts.
-    return writeLaunchCode().then(() => launchPath, () => null);
+    return writeLaunchCode().catch(() => null);
   }
   // Uses are taken in turn, so one code opens one session.
   function useLaunchCode(given, task) {

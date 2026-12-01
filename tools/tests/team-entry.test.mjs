@@ -1,25 +1,26 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { endpointAccess } from '../server/api-access.mjs';
-import { createTeamEntry } from '../server/team-entry.mjs';
+import { createTeamEntry, launchFolder } from '../server/team-entry.mjs';
 
 const destination = { repository: 'test-org/policies', baseBranch: 'main', policyPath: '.aih/organization.json', profilesDirectory: 'team' };
 
 async function host(t, { push = true, login = 'owner', target = destination, root } = {}) {
   const account = { push, login, id: login.length, readable: true };
-  const directory = await mkdtemp(join(root, 'entry-'));
+  const directory = await mkdtemp(join(root, 'entry-')), home = join(root, 'home');
+  await mkdir(home, { recursive: true });
   let time = 1_800_000_000_000;
-  const entry = createTeamEntry({ directory, sharedInvitations: join(root, 'shared'), now: () => time, enterpriseGithub: { destination: target, access: async () => {
+  const entry = createTeamEntry({ directory, home: () => home, sharedInvitations: join(root, 'shared'), now: () => time, enterpriseGithub: { destination: target, access: async () => {
     if (!account.readable) throw Error('no access');
     return { identity: { login: account.login, id: account.id }, canPropose: account.push };
   } } });
   await entry.ready?.();
-  const launchFile = join(directory, 'launch-code.txt');
+  const launchFile = join(await launchFolder(directory, home), 'launch-code.txt');
   const server = createServer(async (request, response) => {
     const { pathname } = new URL(request.url, 'http://x');
     if (!await entry.handle(request, response, pathname)) response.end('{"status":"team data"}');
@@ -33,11 +34,11 @@ async function host(t, { push = true, login = 'owner', target = destination, roo
   };
   const launchCode = () => readFile(launchFile, 'utf8').then(text => text.trim(), () => undefined);
   const signIn = async (role, headers) => call('/api/team-entry/sign-in', { role, launchCode: await launchCode() }, headers);
-  return { account, call, launchCode, signIn, directory, entry: (name, body, headers) => call('/api/team-entry/' + name, body, headers), data: headers => call('/api/enterprise/github/policy', undefined, headers), later: ms => { time += ms; } };
+  return { account, call, launchCode, signIn, directory, home, launchFile, entry: (name, body, headers) => call('/api/team-entry/' + name, body, headers), data: headers => call('/api/enterprise/github/policy', undefined, headers), later: ms => { time += ms; } };
 }
 
 async function root(t) {
-  const path = await mkdtemp(join(tmpdir(), 'aih-team-entry-'));
+  const path = await realpath(await mkdtemp(join(tmpdir(), 'aih-team-entry-')));
   t.after(() => rm(path, { recursive: true, force: true }));
   return path;
 }
@@ -165,6 +166,54 @@ test('an enterprise invitation or session cannot become an administrator', async
   assert.equal((await admin.call('/api/enterprise/github/preview', {}, session)).status, 403);
   assert.equal((await admin.entry('invite', { ...invitation, role: 'admin' }, session)).status, 403);
 });
+
+test('the launch code lives in the account home, apart from the other state, and is never reached through a link', async t => {
+  const shared = await root(t), one = await host(t, { root: shared }), two = await host(t, { root: shared });
+  assert.ok(one.launchFile.startsWith(join(shared, 'home', '.aih-ui')) && one.launchFile !== two.launchFile, 'one folder for each host');
+  assert.match(await one.launchCode(), /^[A-Za-z0-9_-]{43}$/);
+  const cookie = cookieOf(await one.signIn('admin'));
+  assert.equal((await one.entry('state', undefined, cookie)).body.status, 'signed-in');
+  assert.deepEqual(await readdir(one.directory), ['state.json'], 'nothing of the code beside the other state');
+  assert.deepEqual(await readdir(join(one.launchFile, '..')), ['launch-code.txt'], 'no other file stays');
+  if (process.platform !== 'win32') for (const [path, mode] of [[one.launchFile, 0o600], [join(one.launchFile, '..'), 0o700], [join(shared, 'home', '.aih-ui'), 0o700]]) assert.equal((await stat(path)).mode & 0o777, mode);
+  const github = { destination, access: async () => ({ identity: { login: 'owner', id: 5 }, canPropose: true }) };
+  const start = (directory, home) => createTeamEntry({ directory, home, sharedInvitations: join(shared, 'shared'), enterpriseGithub: github });
+  const outside = join(shared, 'outside'), home = name => join(shared, name), link = (target, path) => symlink(target, path, 'junction');
+  await mkdir(outside);
+  const cases = {
+    'a linked home': async path => link(outside, path),
+    'a link above the home': async path => { await link(outside, path); await mkdir(join(outside, 'inner'), { recursive: true }); return join(path, 'inner'); },
+    'a linked settings folder': async path => { await mkdir(path); await link(outside, join(path, '.aih-ui')); },
+    'a linked host folder': async (path, directory) => { await mkdir(path); await rm(await launchFolder(directory, path), { recursive: true }); await link(outside, join(path, '.aih-ui', (await launchFolderName(directory)))); },
+    'a file in its place': async path => { await mkdir(path); await writeFile(join(path, '.aih-ui'), 'x'); },
+    'no home': async () => {}, 'a file for a home': async path => writeFile(path, 'x'),
+  };
+  const launchFolderName = async directory => { const probe = join(shared, 'probe-' + Math.random()); await mkdir(probe); return (await launchFolder(directory, probe)).split(/[\\/]/).at(-1); };
+  let count = 0;
+  for (const [label, prepare] of Object.entries(cases)) {
+    const directory = join(shared, 'state-' + ++count), path = home('home-' + count), used = await prepare(path, directory) ?? path;
+    const entry = start(directory, () => used);
+    assert.equal(await entry.ready(), null, label + ': the host starts and names no file');
+    assert.deepEqual((await readdir(outside, { recursive: true })).filter(name => /launch|aih/.test(name)), [], label);
+    for (const role of ['admin', 'enterprise']) assert.equal(await signs(entry, role, 'A'.repeat(43)), 403, label);
+  }
+  for (const bad of [() => undefined, () => '', () => 'relative', () => { throw Error('no home'); }]) assert.equal(await start(join(shared, 'state-bad'), bad).ready(), null);
+  // A folder replaced by a link after the start: the next code is not written there, and nobody can sign in.
+  const later = await host(t, { root: shared }), code = await later.launchCode(), folder = join(later.launchFile, '..');
+  await rename(folder, folder + '-before'); await link(outside, folder);
+  await later.entry('sign-in', { role: 'admin', launchCode: code });
+  assert.deepEqual(await readdir(outside, { recursive: true }).then(names => names.filter(name => /launch/.test(name))), []);
+  assert.equal((await later.entry('sign-in', { role: 'admin', launchCode: code })).status, 403, 'the used code is dead');
+});
+
+async function signs(entry, role, launchCode) {
+  const server = createServer((request, response) => entry.handle(request, response, '/api/team-entry/sign-in'));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const { status } = await fetch(origin, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ role, launchCode }) });
+  server.closeAllConnections(); server.close();
+  return status;
+}
 
 test('the administrator role needs the launch code on every host, whatever the invitation file says', async t => {
   const shared = await root(t), admin = await host(t, { root: shared }), store = join(shared, 'shared');
