@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { verificationRows } from '../../src/approved/scan-trust.js';
+import { signerName, verificationRows } from '../../src/approved/scan-trust.js';
 import { installConsumer } from '../packages.mjs';
 import { readTrustRoot, verifyWithRoot } from '../service/trust-root.mjs';
 
@@ -105,6 +105,12 @@ test('the operator’s root is the only root, is named by its digest and never b
   assert.equal(rows['Trust root SHA-256'], sha256('shipped'));
   assert.match(rows['Configured signer trust'], /under the configured trust root$/);
 
+  assert.equal(rows['Signer identity'], 'i · s (under the configured trust root)');
+  assert.equal(Object.fromEntries(verificationRows(await host.read()))['Signer identity'], 'i · s');
+  assert.equal(signerName('aihq-scan-production', evidence.verification.trust.root), 'aihq-scan-production (under the configured trust root)');
+  assert.equal(signerName('aihq-scan-production', undefined), 'aihq-scan-production');
+  assert.equal(signerName(undefined, evidence.verification.trust.root), undefined);
+
   const association = { files: evidence.assessment.summary.files.map(({ path, mode, sha256: digest }) => ({ path, mode, sha256: digest })), outDirs: [], reference: scanKey };
   assert.equal((await host.read({}, { association })).reference.authenticated, true);
   const { reference } = await host.read({ [SETTING]: root }, { association });
@@ -138,7 +144,9 @@ test('a setting that cannot be used checks nothing, and a request cannot set it'
     const rows = Object.fromEntries(verificationRows(evidence));
     assert.match(rows['Signature validity'], /^Not checked/);
     assert.match(rows['Trust root'], /not used instead, so nothing is trusted/);
-    assert.equal((await host.read({ [SETTING]: value }, { action: { kind: 'match', sha256: evidence.sha256, files: [] } })).signer, null);
+    const match = await host.read({ [SETTING]: value }, { action: { kind: 'match', sha256: evidence.sha256, files: [] } });
+    assert.equal(match.signer, null);
+    assert.deepEqual(match.trustRoot, evidence.verification.trust.root);
   }
   assert.match((await host.read({ [SETTING]: malformed })).verification.trust.root.problem, /Scan refused .*invalid · trusted-root/);
   const asked = await host.read({}, { trustRoot: malformed, trustedRoot: malformed, options: { trustedRoot: null } });
@@ -157,6 +165,22 @@ test('a Scan that ignores the option trusts nobody, and the withdrawals are chec
   const options = { withdrawn: [Buffer.from('w')], withdrawnBundle: [Buffer.from('b')] };
   await verifyWithRoot(scan, root, { bytes: summary, signature: bundle, signers: [], options });
   assert.deepEqual(calls.at(-1)[3], { ...options, trustedRoot: Buffer.from('r') });
+});
+
+test('a withdrawal that cannot be read takes the trust away and is named as the reason', async t => {
+  const host = await consumer(t, stubScan);
+  const folder = join(host.root, 'withdrawals', scanKey.replace(':', '-'), 'one');
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, 'withdrawn.json'), '{}');
+  const setting = { AIH_APPROVED_SCAN_WITHDRAWALS: join(host.root, 'withdrawals') };
+  for (const settings of [setting, { ...setting, [SETTING]: await host.file('root.json', 'shipped') }]) {
+    const evidence = await host.read(settings);
+    assert.deepEqual([evidence.verification.withdrawalUnreadable, evidence.verification.signer.trusted, evidence.authentication], [true, false, 'not-verified']);
+    assert.equal(Object.fromEntries(verificationRows(evidence))['Configured signer trust'], 'Not trusted · a configured withdrawal could not be read');
+    assert.equal((await host.read(settings, { action: { kind: 'match', sha256: evidence.sha256, files: [] } })).signer, null);
+  }
+  await writeFile(join(folder, 'withdrawn.sigstore'), '{}');
+  assert.equal('withdrawalUnreadable' in (await host.read(setting)).verification, false);
 });
 
 // The real package, when its archive is supplied the way it is to the preview.

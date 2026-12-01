@@ -53,6 +53,9 @@ export const trustRootRows = root => !root ? [] : [
   ['Trust root SHA-256', root.sha256 ?? null],
 ];
 
+/** A name that a signature carries, marked when only the operator's trust root vouches for it: anyone who holds that root can carry any name. */
+export const signerName = (name, root) => name && root ? name + ' (under the configured trust root)' : name;
+
 /** Rows that keep validity, identity, configured trust and signing times apart. */
 export function verificationRows(evidence) {
   const verification = evidence.verification;
@@ -69,8 +72,9 @@ export function verificationRows(evidence) {
   ];
   if (valid && signer) {
     const identity = [signer.issuer, signer.subject].filter(Boolean).join(' · ');
-    rows.push(['Signer identity', identity || 'The certificate carries no issuer or subject.']);
+    rows.push(['Signer identity', signerName(identity, root) || 'The certificate carries no issuer or subject.']);
     rows.push(['Configured signer trust', verification.withdrawn ? 'Not trusted · the publisher withdrew this assessment'
+      : verification.withdrawalUnreadable ? 'Not trusted · a configured withdrawal could not be read'
       : signer.trusted === true ? 'Trusted · matches ' + configuredLabel(verification.trust) + (signer.identity ? ' as ' + signer.identity : '') + (root ? ', under the configured trust root' : '')
       : 'Not trusted · this signer is not in ' + configuredLabel(verification.trust) + '. The signature is still valid.']);
   }

@@ -265,7 +265,8 @@ async function verifySummary(selected) {
       ...(trust.root ? { root: trust.root } : {}) };
     return result.status === 'ok' ? { status: 'ok', verified: result.verified,
       signer: withdrawalProblem ? { ...result.signer, trusted: false } : result.signer, signedAt: result.signedAt,
-      withdrawn: result.withdrawn, withdrawals: result.withdrawals, reason: withdrawalProblem ?? trust.problem, bundleSha256, trust: trustNote }
+      withdrawn: result.withdrawn, withdrawals: result.withdrawals, reason: withdrawalProblem ?? trust.problem,
+      ...(withdrawalProblem ? { withdrawalUnreadable: true } : {}), bundleSha256, trust: trustNote }
       : { status: result.status, reason: result.reason, bundleSha256, trust: trustNote };
   } catch (error) {
     return error.code === 'ENOENT' ? { status: 'unavailable', reason: 'The Scan signature is missing.' }
@@ -289,7 +290,9 @@ async function evidenceAction(selected, action) {
   let assessment = selected.summary, rootNote;
   if (typeof scan.verifySummary === 'function') {
     const signed = await signedEvidence(selected).catch(() => null);
-    if (signed?.result?.status === 'ok' && !signed.withdrawalProblem) { assessment = signed.result; rootNote = signed.trust.root; }
+    // The note says which root was used, or why none could be, whether or not a signer was established.
+    rootNote = signed?.trust.root;
+    if (signed?.result?.status === 'ok' && !signed.withdrawalProblem) assessment = signed.result;
   }
   const matched = answer => rootNote ? { ...answer, trustRoot: rootNote } : answer;
   if (Array.isArray(action.files)) {
