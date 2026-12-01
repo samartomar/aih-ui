@@ -65,6 +65,25 @@ export function priorCapture(step) {
   return { available: true, reason: 'The readback runs first and its output is kept as the prior value; removal runs the restore with that value.' };
 }
 
+// A closure wheel may carry a recorded build. Core builds it here only when its qualified bytes cannot be used.
+export function closureSummary(closure) {
+  if (!Array.isArray(closure)) return 'None recorded';
+  const builds = closure.filter(wheel => wheel.build).length;
+  return closure.length + ' qualified wheel' + (closure.length === 1 ? '' : 's') + (builds
+    ? ' · ' + builds + ' may be built on this computer from pinned source when the qualified bytes cannot be used'
+    : ' · no source build is recorded');
+}
+
+export function allowedBuilds(closure) {
+  const pinned = file => file ? file.file + ' · ' + file.sha256 : 'not recorded';
+  return (Array.isArray(closure) ? closure : []).filter(wheel => wheel.build).map(({ name, version, build }) => [
+    name + ' ' + version, 'source ' + pinned(build.source),
+    'built with ' + ((build.dependencies ?? []).map(wheel => wheel.name + ' ' + wheel.version + ' · ' + wheel.sha256).join(', ') || 'no other wheel'),
+    'host programs ' + ((build.tools ?? []).map(tool => tool.name + ' · ' + tool.version + ' · ' + tool.sha256).join(', ') || 'none'),
+    'a built wheel is never byte-qualified',
+  ].join(' · '));
+}
+
 function list(title, rows, open = false) {
   const details = node('details');
   details.open = open;
@@ -111,11 +130,13 @@ function toolCard(tool) {
       ['Python interpreter', 'Uses an installed interpreter in ' + tool.interpreter.range + ' when Core finds one (' + (tool.interpreter.prefer ?? 'installed') + ' preferred)'],
       ['Pinned fallback interpreter', fallback ? [fallback.file, 'CPython ' + fallback.version, megabytes(fallback.bytes)].filter(Boolean).join(' · ') : 'None recorded'],
       ['Fallback SHA-256', fallback?.sha256],
-      ['Wheel closure', tool.closure ? tool.closure.length + ' qualified wheels, installed without a source build' : 'None recorded'],
+      ['Wheel closure', closureSummary(tool.closure)],
       ['Expected version readback', tool.version ? 'Core reads ' + tool.version + ' back from the installed environment' : null],
     ]));
     if (tool.closure?.length) card.append(list('Wheel closure (' + tool.closure.length + ')',
       tool.closure.map(wheel => wheel.name + ' ' + wheel.version + ' · ' + wheel.sha256)));
+    const builds = allowedBuilds(tool.closure);
+    if (builds.length) card.append(list('Allowed source builds (' + builds.length + ')', builds));
   } else if (tool.artifact) {
     card.append(facts([['Expected version readback', tool.version ? 'Core reads ' + tool.version + ' from the acquired tool' : null]]));
   }
@@ -174,6 +195,7 @@ function checkRows(answer) {
       ['Installed interpreter', step.interpreter.installed ? step.interpreter.installed.path + ' · ' + step.interpreter.installed.version : 'None in range'],
       ['Pinned fallback', step.interpreter.fallback?.file],
     ]));
+    if (step.acquire && step.sentence) rows.push(facts([['What Core would do', step.sentence]]));
     if (step.acquire) rows.push(list('Downloads Core would make', step.acquire.downloads.map(download =>
       download.role + ' · ' + download.file + ' · ' + download.source.kind + (download.source.url ? ' · ' + download.source.url : ''))));
   }

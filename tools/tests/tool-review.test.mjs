@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { priorCapture, reviewModel, sharedAndSpecific } from '../../src/approved/tool-review.js';
+import { allowedBuilds, closureSummary, priorCapture, reviewModel, sharedAndSpecific } from '../../src/approved/tool-review.js';
 import { companionPlacement } from '../../src/approved/profile-preview.js';
 import { resolveProfileChoices } from '../../src/approved/profile-model.js';
 import { artifactCacheReadback, plannedDownloads } from '../server/tool-host-check.mjs';
@@ -37,6 +37,19 @@ test('prior value capture needs one whole-argument placeholder and a declared re
   assert.equal(priorCapture({ ...command, restore: undefined }).available, false);
   assert.equal(priorCapture({ ...command, restore: { argv: ['set', '<prior>', '<prior>'] } }).available, false);
   assert.equal(priorCapture({ ...command, readback: undefined }).available, false);
+});
+
+test('a wheel closure says which wheels may be built here, and from what', () => {
+  const wheel = { name: 'plain', version: '1.0', file: 'plain-1.0-py3-none-any.whl', sha256: digest };
+  const built = { ...wheel, name: 'native', version: '2.0', build: { isolated: true, source: { file: 'native-2.0.tar.gz', sha256: 'b'.repeat(64), url: 'https://example.com/n.tar.gz' },
+    dependencies: [{ name: 'setuptools', version: '84', file: 's.whl', sha256: 'c'.repeat(64) }], tools: [{ name: 'gcc', version: 'gcc 13', sha256: 'd'.repeat(64) }] } };
+  assert.equal(closureSummary([wheel]), '1 qualified wheel · no source build is recorded');
+  assert.equal(closureSummary([wheel, built]), '2 qualified wheels · 1 may be built on this computer from pinned source when the qualified bytes cannot be used');
+  assert.equal(closureSummary(null), 'None recorded');
+  assert.deepEqual(allowedBuilds([wheel]), []);
+  assert.deepEqual(allowedBuilds([wheel, built]), ['native 2.0 · source native-2.0.tar.gz · ' + 'b'.repeat(64) + ' · built with setuptools 84 · ' + 'c'.repeat(64) +
+    ' · host programs gcc · gcc 13 · ' + 'd'.repeat(64) + ' · a built wheel is never byte-qualified']);
+  assert.match(allowedBuilds([{ ...built, build: { source: built.build.source } }])[0], /built with no other wheel · host programs none/);
 });
 
 test('several CLI targets split into shared steps and each target’s own', () => {
