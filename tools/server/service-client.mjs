@@ -42,9 +42,11 @@ const readsCatalog = new Set(['approvedCatalog', 'approvedSetup', 'inputIdentiti
 /** The same request without blocking the server: for the start-up contract check, which the page shows as loading meanwhile. */
 // A check that never answers would leave the page loading for good; past this it is the failed state.
 export const ASYNC_SERVICE_TIMEOUT_MS = 120_000;
-export function callServiceAsync(consumerDir, request, { timeoutMs = ASYNC_SERVICE_TIMEOUT_MS, env = {} } = {}) {
+export function callServiceAsync(consumerDir, request, { timeoutMs = ASYNC_SERVICE_TIMEOUT_MS, env = {}, signal } = {}) {
   return new Promise((resolveAnswer) => {
-    const child = spawn(process.execPath, [SERVICE_ENTRY], { cwd: consumerDir, env: { ...process.env, ...env }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [SERVICE_ENTRY], { cwd: consumerDir, env: { ...process.env, ...env }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], signal });
+    // A process that is stopped before it read its request closes this pipe. Its answer says why.
+    child.stdin.on("error", () => {});
     const timer = setTimeout(() => { child.kill(); resolveAnswer({ ok: false, error: `core service did not answer within ${Math.round(timeoutMs / 1000)}s` }); }, timeoutMs);
     timer.unref?.();
     child.on("close", () => clearTimeout(timer));
