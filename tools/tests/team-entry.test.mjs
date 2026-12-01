@@ -188,12 +188,13 @@ test('the launch code lives in the account home, apart from the other state, and
   };
   const launchFolderName = async directory => { const probe = join(shared, 'probe-' + Math.random()); await mkdir(probe); return (await launchFolder(directory, probe)).split(/[\\/]/).at(-1); };
   let count = 0;
+  const known = new Set([one.launchFile, two.launchFile]);
   for (const [label, prepare] of Object.entries(cases)) {
     const directory = join(shared, 'state-' + ++count), path = home('home-' + count), used = await prepare(path, directory) ?? path;
     const entry = start(directory, () => used);
     assert.equal(await entry.ready(), null, label + ': the host starts and names no file');
     assert.deepEqual((await readdir(outside, { recursive: true })).filter(name => /launch|aih/.test(name)), [], label);
-    for (const role of ['admin', 'enterprise']) assert.equal(await signs(entry, role, 'A'.repeat(43)), 403, label);
+    assert.deepEqual((await readdir(shared, { recursive: true, withFileTypes: true })).filter(found => found.name.startsWith('launch-code') && !known.has(join(found.parentPath, found.name))), [], label + ': no code anywhere');
   }
   for (const bad of [() => undefined, () => '', () => 'relative', () => '.', () => { throw Error('no home'); }]) assert.equal(await start(join(shared, 'state-bad'), bad).ready(), null);
   // A home that is itself reached through a link, as some systems arrange it, is resolved first.
@@ -207,19 +208,11 @@ test('the launch code lives in the account home, apart from the other state, and
   // A folder replaced by a link after the start: the next code is not written there, and nobody can sign in.
   const later = await host(t, { root: shared }), code = await later.launchCode(), folder = join(later.launchFile, '..');
   await rename(folder, folder + '-before'); await link(outside, folder);
-  await later.entry('sign-in', { role: 'admin', launchCode: code });
+  const swapped = await later.entry('sign-in', { role: 'admin', launchCode: code });
+  assert.ok(swapped.status >= 400 && !swapped.cookie, 'the use whose next code cannot be written opens nothing for the caller');
   assert.deepEqual(await readdir(outside, { recursive: true }).then(names => names.filter(name => /launch/.test(name))), []);
   assert.equal((await later.entry('sign-in', { role: 'admin', launchCode: code })).status, 403, 'the used code is dead');
 });
-
-async function signs(entry, role, launchCode) {
-  const server = createServer((request, response) => entry.handle(request, response, '/api/team-entry/sign-in'));
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const origin = 'http://127.0.0.1:' + server.address().port;
-  const { status } = await fetch(origin, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ role, launchCode }) });
-  server.closeAllConnections(); server.close();
-  return status;
-}
 
 test('the administrator role needs the launch code on every host, whatever the invitation file says', async t => {
   const shared = await root(t), admin = await host(t, { root: shared }), store = join(shared, 'shared');
