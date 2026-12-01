@@ -33,6 +33,7 @@ const STRONGEST = ['remove-file', 'conflict', 'replace-file', 'create-file'];
  * happens to each file. An action joins an owned effect only where it can belong to no other.
  */
 export function shownRemovals(project, { inventory, reviewed, unreviewed, otherInstalls }) {
+  if (inventory?.status === 'timeout') return unavailable('The review took too long and was stopped. Nothing was changed.');
   if (inventory?.status === 'changed') return unavailable('The folder changed during the review. Review it again.');
   if (inventory?.status !== 'ok') return unavailable(text(inventory?.reason) ?? 'Core could not read what is installed in this folder.');
   const placed = member => ({ kind: text(member.kind, 40), path: inside(project, member.path), pointer: text(member.pointer) });

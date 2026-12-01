@@ -15,13 +15,18 @@ import { effectLines } from '../../src/approved/removal-review.js';
 const session = '00000000-0000-4000-8000-000000000000';
 
 // A stand-in Core with two authored changes and one Catalog install. Every call is logged, because the review has its own process.
-async function host(t, { managed = true, administrator = async () => true, configured = true, moving = false, slow = false } = {}) {
+async function host(t, { managed = true, administrator = async () => true, configured = true, moving = false, slow = false, limit, unreadable = false } = {}) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'aih-removal-review-')));
   t.after(() => rm(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
   const consumer = join(base, 'consumer'), project = join(base, 'project'), log = join(base, 'calls.log');
   await mkdir(consumer);
   await mkdir(project);
   await cp(fileURLToPath(new URL('../service', import.meta.url)), join(consumer, 'service'), { recursive: true });
+  if (limit) {
+    const file = join(consumer, 'service/machine-review.mjs'), source = await readFile(file, 'utf8');
+    assert.ok(source.includes('REVIEW_LIMIT_MS = 90_000'));
+    await writeFile(file, source.replace('REVIEW_LIMIT_MS = 90_000', 'REVIEW_LIMIT_MS = ' + limit));
+  }
   const publish = async (name, files) => {
     const root = join(consumer, 'node_modules/@aihq', name);
     await mkdir(root, { recursive: true });
@@ -41,6 +46,7 @@ const at = (request, ...parts) => join(request.target.project, ...parts);
 export const resolveStateLocation = () => ({ status: 'ok', root: ${JSON.stringify(join(base, 'state'))} });
 let reads = 0;
 export async function list(request) { log('list', request); reads += 1;
+  if (${unreadable} && reads > 1) return { status: 'refused', reason: 'Core refused the second reading.' };
   return { status: 'ok', observation: 'complete', entries: [
     { managementId: 'local.a', change: { identity: 'sha256:a' }, installState: 'complete', claims: [{ cli: 'x', project: 'C:/someone/else' }], members: [
       { kind: 'file', path: at(request, 'docs', 'a.md'), state: 'matching', secret: 'never shown' },
@@ -50,6 +56,8 @@ export async function list(request) { log('list', request); reads += 1;
     { managementId: 'framework.skill.c', items: [], installState: ${moving} && reads > 1 ? 'interrupted' : 'complete', members: [{ kind: 'file', path: at(request, 'c.md'), state: 'matching' }] }] }; }
 export async function prepareRemoval(request) { log('prepareRemoval', request);
   if (${slow}) await new Promise(done => setTimeout(done, 60000));
+  // Core's own checks keep the process busy, so a timer gets no turn while one change is reviewed.
+  for (const end = Date.now() + ${limit ? limit * 2 : 0}; Date.now() < end;);
   const id = request.removals[0].managementId;
   if (id === 'local.b') return { status: 'ok', entries: [{ managementId: id, disposition: 'retained', members: [] }] };
   return { status: 'ok', handle: { token: 'the handle' }, entries: [{ managementId: id, disposition: 'prepared', status: 'ready', members: [
@@ -133,6 +141,18 @@ test('a folder that changes while it is reviewed is not stated', async t => {
   const { call } = await host(t, { moving: true });
   const { body } = await call({});
   assert.deepEqual(body, { status: 'unavailable', reason: 'The folder changed during the review. Review it again.' });
+});
+
+test('a review past its time limit stops, and says so instead of naming a change of the folder', async t => {
+  const { call, calls } = await host(t, { limit: 150 });
+  const { body } = await call({});
+  assert.deepEqual(body, { status: 'unavailable', reason: 'The review took too long and was stopped. Nothing was changed.' });
+  assert.equal((await calls()).filter(([, name]) => name === 'prepareRemoval').length, 1);
+});
+
+test('a second reading that Core refuses is stated as that', async t => {
+  const { call } = await host(t, { unreadable: true });
+  assert.deepEqual((await call({})).body, { status: 'unavailable', reason: 'Core refused the second reading.' });
 });
 
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
