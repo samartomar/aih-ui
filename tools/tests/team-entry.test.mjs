@@ -195,7 +195,7 @@ test('the launch code lives in the account home, apart from the other state, and
     assert.deepEqual((await readdir(outside, { recursive: true })).filter(name => /launch|aih/.test(name)), [], label);
     for (const role of ['admin', 'enterprise']) assert.equal(await signs(entry, role, 'A'.repeat(43)), 403, label);
   }
-  for (const bad of [() => undefined, () => '', () => 'relative', () => { throw Error('no home'); }]) assert.equal(await start(join(shared, 'state-bad'), bad).ready(), null);
+  for (const bad of [() => undefined, () => '', () => 'relative', () => '.', () => { throw Error('no home'); }]) assert.equal(await start(join(shared, 'state-bad'), bad).ready(), null);
   // A home that is itself reached through a link, as some systems arrange it, is resolved first.
   const realHome = join(shared, 'real-home'), linkedHome = join(shared, 'linked-home'), linkedState = join(shared, 'state-linked');
   await mkdir(join(realHome, 'inner'), { recursive: true }); await link(realHome, linkedHome);
