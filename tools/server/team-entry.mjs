@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { chmod, lstat, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { permitted } from './api-access.mjs';
 import { jsonBody, sameOrigin, sendJson } from './catalog-sets.mjs';
 
@@ -29,23 +29,15 @@ const invitationIs = record => text(record?.organization, 100) && roleIs(record.
 
 /**
  * The private folder of one host's launch code: in the home of the account that runs it, apart from the checkout, whose files
- * other accounts may read. Every name on the way is a real folder. It throws where the home or the folder cannot be one.
+ * other accounts may read. The home itself may be reached through a link, as some systems arrange it. Nothing below it may.
  */
 export async function launchFolder(directory, home) {
   if (typeof home !== 'string' || !isAbsolute(home)) throw Error('home');
   const name = resolve(directory), key = process.platform === 'win32' ? name.toLowerCase() : name;
-  const base = resolve(home), folder = join(base, '.aih-ui', hashOf(key).toString('hex').slice(0, 32)), root = parse(folder).root;
-  const real = async path => {
-    let at = root;
-    for (const part of relative(root, path).split(sep)) {
-      at = join(at, part);
-      if (!(await lstat(at)).isDirectory()) throw Error('link');
-    }
-  };
-  await real(base);
+  const base = await realpath(home), folder = join(base, '.aih-ui', hashOf(key).toString('hex').slice(0, 32));
   for (const path of [join(base, '.aih-ui'), folder]) {
     await mkdir(path, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
-    await real(path);
+    if (!(await lstat(path)).isDirectory()) throw Error('link');
     // Windows keeps the home's own permissions. Elsewhere only the account's own folder can be closed to others.
     if (process.platform !== 'win32') await chmod(path, 0o700);
   }

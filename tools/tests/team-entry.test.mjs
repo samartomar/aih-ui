@@ -181,8 +181,6 @@ test('the launch code lives in the account home, apart from the other state, and
   const outside = join(shared, 'outside'), home = name => join(shared, name), link = (target, path) => symlink(target, path, 'junction');
   await mkdir(outside);
   const cases = {
-    'a linked home': async path => link(outside, path),
-    'a link above the home': async path => { await link(outside, path); await mkdir(join(outside, 'inner'), { recursive: true }); return join(path, 'inner'); },
     'a linked settings folder': async path => { await mkdir(path); await link(outside, join(path, '.aih-ui')); },
     'a linked host folder': async (path, directory) => { await mkdir(path); await rm(await launchFolder(directory, path), { recursive: true }); await link(outside, join(path, '.aih-ui', (await launchFolderName(directory)))); },
     'a file in its place': async path => { await mkdir(path); await writeFile(join(path, '.aih-ui'), 'x'); },
@@ -198,6 +196,14 @@ test('the launch code lives in the account home, apart from the other state, and
     for (const role of ['admin', 'enterprise']) assert.equal(await signs(entry, role, 'A'.repeat(43)), 403, label);
   }
   for (const bad of [() => undefined, () => '', () => 'relative', () => { throw Error('no home'); }]) assert.equal(await start(join(shared, 'state-bad'), bad).ready(), null);
+  // A home that is itself reached through a link, as some systems arrange it, is resolved first.
+  const realHome = join(shared, 'real-home'), linkedHome = join(shared, 'linked-home'), linkedState = join(shared, 'state-linked');
+  await mkdir(join(realHome, 'inner'), { recursive: true }); await link(realHome, linkedHome);
+  for (const [used, real] of [[linkedHome, realHome], [join(linkedHome, 'inner'), join(realHome, 'inner')]]) {
+    const file = await start(linkedState, () => used).ready();
+    assert.equal(file, join(await launchFolder(linkedState, real), 'launch-code.txt'));
+    assert.match((await readFile(file, 'utf8')).trim(), /^[A-Za-z0-9_-]{43}$/);
+  }
   // A folder replaced by a link after the start: the next code is not written there, and nobody can sign in.
   const later = await host(t, { root: shared }), code = await later.launchCode(), folder = join(later.launchFile, '..');
   await rename(folder, folder + '-before'); await link(outside, folder);
