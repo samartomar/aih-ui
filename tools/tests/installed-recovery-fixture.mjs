@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createApprovedPersonal } from '../server/approved-personal.mjs';
 import { createInstalledStore } from '../server/installed-maintenance.mjs';
@@ -27,7 +27,10 @@ export async function writeCatalog(consumer, directory, project) {
 export function openCatalog({ consumer, project, stateDirectory, directory }) {
   const store = createInstalledStore(stateDirectory);
   const recoveryRecords = createRecoveryRecords(store, project);
-  const catalog = () => createLocalCatalog(consumer, undefined, directory);
+  // Fixture snapshots substitute for the checked Catalog inputs the production host builds from its pin.
+  const catalog = async () => createLocalCatalog(consumer, undefined, directory, {}, {
+    status: 'verified', snapshot: JSON.parse(await readFile(join(directory, 'public', 'catalog.json'), 'utf8')),
+  });
   return { store, recoveryRecords, catalog, projectApi: createApprovedPersonal({ consumer, project, recoveryRecords, catalog, sourceConsumer: directory }) };
 }
 

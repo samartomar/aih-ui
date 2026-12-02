@@ -92,6 +92,29 @@ test('only a short list of distinct names is read as files to leave out', () => 
   for (const value of [null, 'a.md', {}, [1], ['a.md', 'a.md'], ['x'.repeat(81)], Array.from({ length: 17 }, (_, at) => at + '.md')]) assert.equal(readLeaveOut(value), null);
 });
 
+test('recovery Remove cannot use a single CLI permit when another rule requires the same supporting file', async t => {
+  const { state, api, project } = await fixture(t, { installed: [{ managementId: checklistId, installState: 'interrupted', clis: [],
+    change: { identity: 'sha256:' + checklist.name }, members: [{}] }] });
+  state.entries = [entryFor(checklist), entryFor({ ...checklist, clients: ['claude-code'], obligation: 'required' })];
+  const result = await api.prepare({ items: [], files: [], operation: 'remove', managementId: checklistId,
+    client: 'codex', binding: project, source, session }, {});
+  assert.equal(result.code, 'AUTHORITY_DENIED', JSON.stringify(result));
+  assert.equal(result.id, undefined);
+  assert.deepEqual(state.calls, []);
+
+  state.entries.pop();
+  state.files = state.files.filter(file => file.name !== checklist.name);
+  const unknown = await api.prepare({ items: [], files: [], operation: 'remove', managementId: checklistId,
+    client: 'codex', binding: project, source, session }, {});
+  assert.equal(unknown.code, 'AUTHORITY_DENIED');
+  assert.deepEqual(state.calls, []);
+
+  state.files.push(checklist);
+  await api.prepare({ items: [], files: [], operation: 'remove', managementId: checklistId,
+    client: 'codex', binding: project, source, session }, {});
+  assert.deepEqual(state.removalRequest.request.removals, [{ managementId: checklistId }]);
+});
+
 test('the set and its group come from the policy for this client', async t => {
   const { state, prepare } = await fixture(t);
   const result = await prepare([]);

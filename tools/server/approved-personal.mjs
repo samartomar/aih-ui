@@ -12,7 +12,8 @@ import { applyRefusal, preparedLimit } from './apply-guard.mjs';
 import { projectLock, replacedInputs } from './project-lock.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 import { affectedScope, catalogControls, heldControls, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
-import { interruptedClaim, noInterruption, originalUnavailable, projectRecoveryMatches, projectRecoverySelection } from './recovery-records.mjs';
+import { catalogClaimMatches, catalogRemainder, interruptedClaim, noInterruption, originalUnavailable, projectRecoveryMatches,
+  projectRecoverySelection, reviewedRemainder, separatedSelection } from './recovery-records.mjs';
 
 const unavailable = reason => ({ status: 'unavailable', reason });
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
@@ -78,8 +79,9 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
         if (!source) return unavailable('Start the host with prepared Catalog inputs.');
         if (options.instructions) delete controls.catalog;
         staging = await mkdtemp(join(tmpdir(), 'aih-workbench-personal-'));
-        built = await buildProjectRequest(operationModules(loadPublic, consumer, reader), { source, items, client, project: bound.project, scope, options,
+        const build = (items, options) => buildProjectRequest(operationModules(loadPublic, consumer, reader), { source, items, client, project: bound.project, scope, options,
           prepared: sourceConsumer, staging, common, inputs, resolutions, managementId: operation === 'update' ? managementId : undefined });
+        built = await build(items, options);
         request = built.request;
         selection = projectRecoverySelection({ request, operation, client, items, options, privateInputs, resolutions });
         if (interrupted && !projectRecoveryMatches(interrupted.record, selection, recovery.entry, bound.project, directory)) return originalUnavailable();
@@ -87,6 +89,18 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
           if (!core.prepareUpdate) return unavailable('Core does not publish update preparation.');
           result = await core.prepareUpdate({ target: { project: bound.project }, scope: common.scope, updates: [{ managementIds: [managementId], request }] }, controls);
         } else result = await core.prepare(request, controls);
+        if (interrupted) {
+          const { record } = interrupted;
+          if (!await catalogClaimMatches(core, request, controls, result.review, recovery.entry)) return originalUnavailable();
+          if (record.removed?.length) {
+            const remainder = catalogRemainder(record, result.review, items, options, request);
+            if (!remainder) return separatedSelection(record.removed, result.review);
+            built = await build(remainder.items, remainder.options);
+            request = built.request;
+            result = await core.prepare(request, controls);
+            if (!reviewedRemainder(record, result.review, managementId)) return separatedSelection(record.removed, result.review);
+          }
+        }
       }
       const prepared = preparedReview(result);
       const limit = preparedLimit(prepared, result.review, bound.project, built?.reviewOnly);
@@ -98,7 +112,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       if (began !== generation) return replacedInputs();
       review = { session, review: result.review, id: randomUUID(), project: bound.project, directory, handle: result.handle,
         digest: result.review.reviewDigest, request, controls: heldControls(controls), recheck: built?.recheck, scope, partial: prepared.status === 'partial',
-        selection, recoveryRecord: interrupted?.record };
+        selection, recoveryRecord: interrupted?.record, removedId: recovery && operation === 'remove' ? managementId : undefined };
       return { ...prepared, id: review.id, project: bound.project, operation, scope, ...reviewDetails(built),
         affected: await affectedScope(core, { scope, project: bound.project, review: result.review }) };
     } catch (error) {
@@ -142,7 +156,9 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
     try {
       const [{ api: core }, { api: contracts }] = await load();
       const bound = await check(core, contracts);
-      return bound.status === 'ok' ? await projectInventory(core, bound.project, scope) : unavailable(bound.reason);
+      if (bound.status !== 'ok') return unavailable(bound.reason);
+      const inventory = await projectInventory(core, bound.project, scope);
+      return recoveryRecords ? await recoveryRecords.describe(inventory, 'vibe') : inventory;
     } catch { return unavailable('Core project ownership could not be read.'); }
   }
 
@@ -188,7 +204,9 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       const result = await core.apply(selected.handle, { approved: true, origin: 'interactive', reviewDigest,
         ...(selected.partial && { allowPartial: true }) }, { ...selected.controls, ...(privateInputs && { privateInputs }) });
       const outcome = reviewOutcome(result);
-      if (result.completion === 'complete' || result.completion === 'rejected' && !selected.recoveryRecord) await recoveryRecords?.end(record).catch(() => {});
+      if (result.completion === 'complete' && selected.removedId) await recoveryRecords?.removed(record, selected.removedId).catch(() => {});
+      else if (result.completion === 'complete' || result.completion === 'rejected' && !selected.recoveryRecord) await recoveryRecords?.end(record).catch(() => {});
+      else if (result.completion === 'incomplete' && !selected.removedId) await recoveryRecords?.noteRun(record, result.runId).catch(() => {});
       if (result.completion !== 'complete' || !selected.request) return outcome;
       outcome.scope = selected.scope;
       let verification;

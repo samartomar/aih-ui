@@ -11,7 +11,7 @@ import { applyRefusal, changeProgram, preparedLimit } from './apply-guard.mjs';
 import { projectLock, replacedInputs } from './project-lock.mjs';
 import { requestScope, reviewOnly } from './project-request.mjs';
 import { preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
-import { folderIdentity, noInterruption, originalUnavailable } from './recovery-records.mjs';
+import { folderIdentity, noInterruption, originalUnavailable, separatedSelection } from './recovery-records.mjs';
 
 export const MANIFEST = 'aih-changes.json';
 const MANIFEST_FORMAT = 'aih-workbench-changes/1';
@@ -191,7 +191,7 @@ export function createInstalledChanges({ consumer, project, onApplied, recoveryR
         if (operation === 'remove') {
           const controls = { logging: 'off' };
           const result = await core.prepareRemoval({ target: { project: bound.project }, scope: 'project', removals: [{ managementId }] }, controls);
-          return holdReview(result, { session, bound, directory, controls, operation, began, recoveryRecord: record });
+          return holdReview(result, { session, bound, directory, controls, operation, began, recoveryRecord: record, removedId: managementId });
         }
         if (record.folder !== folderIdentity(bound.project, directory) || record.selection.identities[managementId] !== entry.change.identity ||
             installed.some(row => record.ids.includes(row.managementId) && row.change?.identity !== record.selection.identities[row.managementId])) return originalUnavailable();
@@ -207,6 +207,9 @@ export function createInstalledChanges({ consumer, project, onApplied, recoveryR
       if (!Array.isArray(chosen) || chosen.some(id => !ids.includes(id)) || new Set(chosen).size !== chosen.length) return unavailable('Choose changes this source declares.');
       let controls = { logging: 'off', materialRoots: {} };
       const documents = read._documents;
+      const removed = interrupted?.record?.removed ?? [];
+      const dependencies = [...new Set(chosen.flatMap(id => documents.get(id).requires).filter(id => removed.includes(id)))];
+      if (dependencies.length) return separatedSelection(dependencies);
       for (const id of chosen) {
         const row = documents.get(id);
         if (row.sensitive) return unavailable(id + ' declares a sensitive input. This host does not accept secret values.');
@@ -267,7 +270,7 @@ export function createInstalledChanges({ consumer, project, onApplied, recoveryR
   }
 
   function holdReview(result, { prepared, session, bound, directory, controls, operation, began,
-    request, source, selection, recoveryRecord, canRecord }) {
+    request, source, selection, recoveryRecord, canRecord, removedId }) {
     if (!prepared) {
       prepared = preparedReview(result);
       const limit = preparedLimit(prepared, result.review, bound.project);
@@ -276,13 +279,14 @@ export function createInstalledChanges({ consumer, project, onApplied, recoveryR
     }
     if (began !== generation) return replacedInputs();
     review = { session, review: result.review, id: randomUUID(), project: bound.project, directory, handle: result.handle,
-      controls, request, operation, source, selection, recoveryRecord, canRecord, digest: result.review.reviewDigest, partial: prepared.status === 'partial' };
+      controls, request, operation, source, selection, recoveryRecord, canRecord, removedId, digest: result.review.reviewDigest, partial: prepared.status === 'partial' };
     return { ...prepared, id: review.id, project: bound.project, operation };
   }
 
   function recover({ binding, session, managementId, operation, record }) {
     const selected = record?.selection;
-    return prepare({ binding, session, ...(operation === 'finish' ? { path: selected.path, expectedDigest: selected.digest, include: selected.include }
+    return prepare({ binding, session, ...(operation === 'finish' ? { path: selected.path, expectedDigest: selected.digest,
+      include: selected.include.filter(id => !record.removed?.includes(id)) }
       : { operation: 'remove' }) }, { managementId, record });
   }
 
@@ -317,7 +321,8 @@ export function createInstalledChanges({ consumer, project, onApplied, recoveryR
       const outcome = reviewOutcome(result);
       if (result.completion === 'rejected' && !selected.recoveryRecord) await recoveryRecords?.end(record).catch(() => {});
       if (result.completion === 'complete') {
-        await recoveryRecords?.end(record).catch(() => {});
+        if (selected.removedId) await recoveryRecords?.removed(record, selected.removedId).catch(() => {});
+        else await recoveryRecords?.end(record).catch(() => {});
         if (selected.operation !== 'remove') await Promise.resolve(onApplied?.({ managementIds: selected.selection.include,
           path: selected.selection.path, identities: selected.selection.identities })).catch(() => {});
       }

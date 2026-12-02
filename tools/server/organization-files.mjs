@@ -26,6 +26,18 @@ const clientsOf = (name, policyFiles) => [...new Set(policyFiles.filter(file => 
 // A CLI id may hold every character a group id may, so no separator is safe: the id is a digest of the list itself.
 export const groupIdOf = clients => ORGANIZATION_GROUP + '-' + createHash('sha256').update(JSON.stringify(clients)).digest('hex').slice(0, 24);
 
+export async function organizationRemovalSelector(contracts, document, policyFiles, client, entry) {
+  if (!entry.managementId.startsWith(PREFIX)) return undefined;
+  const rows = (policyFiles ?? []).filter(file => typeof file.name === 'string' && fileManagementId(file.name) === entry.managementId);
+  const file = rows.find(row => row.clients?.includes(client));
+  const denied = () => refuse('The organization policy does not let members remove this supporting file for every CLI.', { code: 'AUTHORITY_DENIED' });
+  if (!file || !rows.every(row => row.allowRemoval === true) ||
+      !await removalPermitted(contracts, document, file.name, { changeFor: organizationFileChange, personal: personalFileChange })) throw denied();
+  const identity = await contracts.deriveChangeIdentity({ change: organizationFileChange(file.name) });
+  if (identity?.status !== 'ok' || entry.change?.identity !== identity.changeIdentity) throw denied();
+  return { managementId: entry.managementId };
+}
+
 /**
  * The sets this request states. `policyFiles` is every file row of the policy, `files` the rows of this client. A file is
  * one file in the project whichever CLI asks, so leaving it out needs the permission of every rule about its name.

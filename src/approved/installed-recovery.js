@@ -26,22 +26,28 @@ export function installedRecovery(api, { project, changed }) {
     if (scope !== 'project') return hint('Review this account-wide install through the tool that prepared it.');
     const claimed = [...new Set((entry.claims ?? []).filter(claim => claim.project === verifiedProject && claim.cli).map(claim => claim.cli))];
     const authored = Boolean(entry.authored ?? entry.change) && !claimed.length;
+    const organizationFile = api.role === 'enterprise' && entry.managementId.startsWith('organization-file-');
     const allowed = api.published?.selection?.clients ?? [];
     const clients = authored && api.role === 'enterprise' ? allowed : claimed;
     const picker = clients.length > 1 ? node('select') : null;
     if (picker) for (const client of clients) picker.append(new Option(client, client));
     const removing = () => picker?.value ?? clients[0];
     const row = node('div', null, 'ix-buttons');
-    if (picker) row.append(field('CLI for removal', picker));
+    if (picker) row.append(field(organizationFile ? 'CLI for policy review' : 'CLI for removal', picker));
+    if (organizationFile) row.append(hint('Removing an organization file affects every CLI that uses it. Core reviews the removal under the current policy.'));
     const prepare = async (operation, client) => {
       await change.prepare({ operation, managementId: entry.managementId, ...(client && { client }) });
       if (!api.signal.aborted && output.children.length) output.focus();
     };
-    const finish = action('Finish', () => prepare('finish'));
-    finish.setAttribute('aria-label', 'Finish ' + entry.managementId);
-    finish.disabled = change.working;
-    buttons.push(finish);
-    row.append(finish);
+    if (entry.recovery?.canFinish === true) {
+      const finish = action('Finish', () => prepare('finish'));
+      finish.setAttribute('aria-label', 'Finish ' + entry.managementId);
+      finish.disabled = change.working;
+      buttons.push(finish);
+      row.append(finish);
+    } else {
+      row.append(hint(entry.recovery?.reason || 'To finish, reopen the original source and review the selection again.'));
+    }
     if (clients.length || authored && api.role === 'individual') {
       const remove = action('Remove', () => prepare('remove', removing()));
       remove.setAttribute('aria-label', 'Remove ' + entry.managementId);

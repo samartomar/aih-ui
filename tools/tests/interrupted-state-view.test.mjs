@@ -7,7 +7,7 @@ import { button, labelled, page, settle } from './page-stub.mjs';
 
 const project = '/fixture-project';
 const installed = [
-  { managementId: 'interrupted-notes', installState: 'interrupted', members: {}, authored: true },
+  { managementId: 'interrupted-notes', installState: 'interrupted', members: {}, authored: true, recovery: { canFinish: true } },
   { managementId: 'new-core-state', installState: 'future-core-value', members: {} },
 ].map(entry => ({ ...entry, update: { kind: 'unknown', state: 'unknown' }, claims: [] }));
 
@@ -23,6 +23,27 @@ function fixture(t, reply) {
   };
   return { signal, requests };
 }
+
+test('Installed changes explain how to finish an unrecorded selection and still offer reviewed removal', async t => {
+  const reason = 'Reopen the original source and enter the values it needs.';
+  const { signal, requests } = fixture(t, (_url, body) => {
+    if (!body) return { status: 'configured', project };
+    return { status: 'ready', observation: 'complete', durable: true, suggestions: [], decisions: [], trials: [],
+      installed: [
+        { ...installed[0], recovery: { canFinish: false, reason } },
+        { ...installed[0], managementId: 'older-install', recovery: undefined },
+      ] };
+  });
+  const view = maintenancePanel({ role: 'individual', signal, route: step => '#' + step });
+  await settle();
+  button(view, 'Check updates and suggestions').click();
+  await settle();
+  assert.equal(button(view, 'Finish'), undefined);
+  assert.ok(view.textContent.includes(reason));
+  assert.match(view.textContent, /To finish, reopen the original source/);
+  assert.equal(view.all().filter(element => element.tag === 'button' && element.own === 'Remove').length, 2);
+  assert.equal(requests.filter(({ body }) => body?.area === 'recovery').length, 0);
+});
 
 test('Installed changes distinguish an interrupted install and put Core review before Apply', async t => {
   const { signal, requests } = fixture(t, (_url, body) => {

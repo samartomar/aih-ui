@@ -111,6 +111,7 @@ if (!childRoot) {
     const { post } = await host(t, fixture);
     const overview = await post('maintenance', 'overview');
     assert.equal(overview.installed[0].installState, 'interrupted');
+    assert.deepEqual(overview.installed[0].recovery, { canFinish: true });
     const prepared = await post('recovery', 'prepare', { operation: 'finish', managementId, scope: 'project' });
     assert.equal(prepared.status, 'ready', JSON.stringify({ prepared, interrupted }));
     assert.notEqual(prepared.review.reviewDigest, initial.review.reviewDigest);
@@ -143,6 +144,9 @@ if (!childRoot) {
     assert.equal(interrupted.installState, 'interrupted');
     await rm(join(project, fixtureSource), { recursive: true });
     const { post } = await host(t, fixture);
+    const overview = await post('maintenance', 'overview');
+    assert.equal(overview.installed[0].recovery.canFinish, false);
+    assert.match(overview.installed[0].recovery.reason, /original source/);
     const unknown = await post('recovery', 'prepare', { operation: 'finish', managementId, scope: 'project' });
     assert.equal(unknown.code, 'ORIGINAL_SELECTION_UNAVAILABLE');
     assert.equal(unknown.id, undefined);
@@ -156,17 +160,57 @@ if (!childRoot) {
     assert.equal(await readFile(join(project, 'personal.md'), 'utf8'), 'mine\n');
   });
 
-  test('Finish recovers the original prepared Catalog selection when the applying process stops', { timeout: 60_000 }, async t => {
-    const fixture = await projectFor('catalog');
+  test('Remove one interrupted change, then Finish its independent survivor without reinstalling the first', async t => {
+    const fixture = await projectFor('survivor');
+    const { project } = fixture;
+    const survivor = 'second-notes-managed';
+    const other = { ...change, id: 'other-notes', operations: [
+      write('other-first', 'other first note\n', [], ['ready']),
+      write('other-second', 'other second note\n', ['other-first'], []),
+    ] };
+    await writeFile(join(project, fixtureSource, 'other.json'), JSON.stringify(other));
+    await writeFile(join(project, fixtureSource, 'aih-changes.json'), JSON.stringify({ format: 'aih-workbench-changes/1',
+      changes: [{ managementId, file: 'notes.json' }, { managementId: survivor, file: 'other.json' }] }));
+    const first = await host(t, fixture);
+    const read = await first.post('changes', 'read', { path: fixtureSource });
+    const original = await first.post('changes', 'prepare', { path: fixtureSource, expectedDigest: read.digest });
+    assert.equal(original.status, 'ready', JSON.stringify(original));
+    assert.equal((await first.post('changes', 'apply', approval(original))).status, 'incomplete');
+    const before = (await list(core, project)).entries;
+    assert.deepEqual(before.map(entry => [entry.managementId, entry.installState]), [[managementId, 'interrupted'], [survivor, 'interrupted']]);
+
+    const remove = await first.post('recovery', 'prepare', { operation: 'remove', managementId, scope: 'project' });
+    assert.equal(remove.status, 'ready', JSON.stringify(remove));
+    assert.equal((await first.post('recovery', 'apply', approval(remove))).status, 'applied');
+    await assert.rejects(readFile(join(project, 'first.md')), { code: 'ENOENT' });
+    first.close();
+    await writeFile(join(project, 'ready.md'), ready);
+
+    const { post } = await host(t, fixture);
+    const finish = await post('recovery', 'prepare', { operation: 'finish', managementId: survivor, scope: 'project' });
+    assert.equal(finish.status, 'ready', JSON.stringify(finish));
+    assert.deepEqual([...new Set(finish.review.steps.map(step => step.managementId))], [survivor]);
+    assert.equal((await post('recovery', 'apply', approval(finish))).status, 'applied');
+    assert.deepEqual((await list(core, project)).entries.map(entry => [entry.managementId, entry.installState]), [[survivor, 'complete']]);
+    await assert.rejects(readFile(join(project, 'first.md')), { code: 'ENOENT' });
+    await assert.rejects(readFile(join(project, 'second.md')), { code: 'ENOENT' });
+    assert.equal(await readFile(join(project, 'other-second.md'), 'utf8'), 'other second note\n');
+  });
+
+  async function catalogInput(fixture, label, text) {
     const { project } = fixture;
     const skill = join(project, 'fixture', 'skills', 'recovery-notes');
     await mkdir(skill, { recursive: true });
-    await writeFile(join(skill, 'SKILL.md'), '---\nname: recovery-notes\ndescription: Notes used only as fixture data.\n---\n\nFixture.\n');
-    await Promise.all(Array.from({ length: 31 }, (_, index) => writeFile(join(skill, `note-${index}.md`), `Note ${index}\n`)));
-    const directory = join(childRoot, 'catalog-input');
+    await writeFile(join(skill, 'SKILL.md'), `---\nname: recovery-notes\ndescription: Notes used only as fixture data.\n---\n\n${text}\n`);
+    await Promise.all(Array.from({ length: 31 }, (_, index) => writeFile(join(skill, `note-${index}.md`), `${text} ${index}\n`)));
+    const directory = join(childRoot, label);
     const items = await writeCatalog(consumer, directory, project);
     assert.equal(items.length, 1);
-    const inputs = { ...fixture, directory, items };
+    return { ...fixture, directory, items };
+  }
+
+  async function interruptCatalog(t, inputs) {
+    const { project } = inputs;
     const file = fileURLToPath(new URL('./installed-recovery-fixture.mjs', import.meta.url));
     const child = fork(file, ['--apply-catalog', JSON.stringify(inputs)], { cwd: childRoot, windowsHide: true });
     const exited = once(child, 'exit');
@@ -183,13 +227,45 @@ if (!childRoot) {
     const { entries } = await list(core, project);
     const interrupted = entries.find(entry => entry.installState === 'interrupted');
     assert.ok(interrupted, JSON.stringify(entries));
-    const restarted = await host(t, { ...fixture, ...openCatalog(inputs), catalogItem: id => items.find(item => item.id === id) });
+    return { interrupted, steps: started.steps };
+  }
+
+  test('Finish recovers the original prepared Catalog selection when the applying process stops', { timeout: 60_000 }, async t => {
+    const fixture = await projectFor('catalog');
+    const { project } = fixture;
+    const inputs = await catalogInput(fixture, 'catalog-input', 'Original fixture.');
+    const { interrupted, steps } = await interruptCatalog(t, inputs);
+    const reopened = openCatalog(inputs);
+    const inventory = await reopened.projectApi.inventory('project');
+    assert.deepEqual(inventory.entries[0].recovery, { canFinish: true });
+    const restarted = await host(t, { ...fixture, ...reopened, catalogItem: id => inputs.items.find(item => item.id === id) });
     const prepared = await restarted.post('recovery', 'prepare', { operation: 'finish', managementId: interrupted.managementId, scope: 'project' });
-    assert.equal(prepared.status, 'ready', JSON.stringify(prepared));
+    assert.equal(prepared.status, 'ready', JSON.stringify({ prepared, interrupted, step: steps[0] }));
     assert.equal((await list(core, project)).entries[0].installState, 'interrupted');
     const applied = await restarted.post('recovery', 'apply', approval(prepared));
     assert.equal(applied.status, 'applied', JSON.stringify(applied));
     assert.equal((await list(core, project)).entries[0].installState, 'complete');
-    for (const step of started.steps) await readFile(join(project, step.path));
+    for (const step of steps) await readFile(join(project, step.path));
+  });
+
+  test('Finish refuses an out-of-band Catalog install with the same management id and data pin but different materials', { timeout: 60_000 }, async t => {
+    const fixture = await projectFor('catalog-mismatch');
+    const { project } = fixture;
+    const inputs = await catalogInput(fixture, 'catalog-original', 'Original fixture.');
+    const { interrupted: original } = await interruptCatalog(t, inputs);
+    const { managementId } = original;
+    const remove = await core.prepareRemoval({ target: { project }, scope: 'project', removals: [{ managementId, clis: ['codex'] }] });
+    assert.ok(remove.handle, JSON.stringify(remove));
+    const detachedRemoval = await core.apply(remove.handle, { approved: true, origin: 'interactive', reviewDigest: remove.review.reviewDigest });
+    assert.equal(detachedRemoval.completion, 'complete');
+    const other = await catalogInput({ ...fixture, stateDirectory: join(childRoot, 'different-host') }, 'catalog-other', 'Different fixture.');
+    const { interrupted: replacement, steps } = await interruptCatalog(t, other);
+    assert.equal(replacement.data?.commit, 'a'.repeat(40));
+    for (const key of ['managementId', 'items', 'data', 'origin', 'claims']) assert.deepEqual(replacement[key], original[key], key);
+    const restarted = await host(t, { ...fixture, ...openCatalog(inputs), catalogItem: id => inputs.items.find(item => item.id === id) });
+    const prepared = await restarted.post('recovery', 'prepare', { operation: 'finish', managementId, scope: 'project' });
+    assert.equal(prepared.code, 'ORIGINAL_SELECTION_UNAVAILABLE');
+    assert.equal(prepared.id, undefined);
+    assert.match(await readFile(join(project, steps[0].path), 'utf8'), /Different fixture/);
   });
 }

@@ -17,7 +17,7 @@ export function createInstalledRoutes({ consumer, project, managed, administrato
   let maintenance, activeRecovery;
   const changes = createInstalledChanges({ consumer, project, recoveryRecords, onApplied: input => maintenance?.remember(input) });
   const reviewRemovals = createRemovalReview({ consumer, project, managed, administrator });
-  maintenance = createInstalledMaintenance({ consumer, project, catalog, store, changes });
+  maintenance = createInstalledMaintenance({ consumer, project, catalog, store, changes, recoveryRecords, managed });
 
   async function prepareRecovery(input, session) {
     const { binding, managementId, operation, scope, client, source } = input;
@@ -28,7 +28,7 @@ export function createInstalledRoutes({ consumer, project, managed, administrato
     const record = await recoveryRecords.get(managementId).catch(() => undefined);
     const selection = record?.selection;
     const finish = operation === 'finish';
-    const authored = !managed && (finish ? selection?.kind === 'authored' : !client);
+    const authored = !managed && (selection?.kind === 'authored' || !finish && !client);
     const backend = authored ? changes : projectApi;
     if (activeRecovery) {
       const { backend, session, id, digest: reviewDigest } = activeRecovery;
@@ -51,7 +51,8 @@ export function createInstalledRoutes({ consumer, project, managed, administrato
       if (!backend || typeof client !== 'string' || !client) {
         return { status: 'unavailable', reason: 'Choose the CLI for this install before reviewing removal.' };
       }
-      const matching = selection?.kind === 'project' && selection.mode === (managed ? 'enterprise' : 'vibe') && selection.client === client;
+      const matching = selection?.kind === 'project' && selection.mode === (managed ? 'enterprise' : 'vibe') &&
+        (selection.organizationFiles || selection.client === client);
       prepared = await backend.prepare({ binding, scope, session, managementId, operation: 'remove', items: [], files: [], client, source },
         { record: matching ? record : undefined });
     }

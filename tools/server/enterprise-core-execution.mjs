@@ -11,12 +11,13 @@ import { publicMessage } from './public-message.mjs';
 import { currentClaim, preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
 import { buildProjectRequest, clientInstructions, operationModules, operationRefusal, planContents, previewProjectOperation,
   removalSelection, renderedClients, reviewDetails, sharedPluginRemoval, unpermittedItems } from './project-operations.mjs';
-import { fileManagementId, groupReviewProblem, leftOutRefusal, organizationRequest, organizationSet, statedGroups, unstatedSet } from './organization-files.mjs';
+import { fileManagementId, groupReviewProblem, leftOutRefusal, organizationRemovalSelector, organizationRequest, organizationSet, statedGroups, unstatedSet } from './organization-files.mjs';
 import { applyRefusal, ownContentDenials, preparedLimit } from './apply-guard.mjs';
 import { projectLock, replacedInputs } from './project-lock.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 import { affectedScope, catalogControls, heldControls, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
-import { interruptedClaim, noInterruption, originalUnavailable, projectRecoveryMatches, projectRecoverySelection } from './recovery-records.mjs';
+import { catalogClaimMatches, catalogRemainder, interruptedClaim, noInterruption, originalUnavailable, projectRecoveryMatches,
+  projectRecoverySelection, reviewedRemainder, separatedSelection } from './recovery-records.mjs';
 
 const unavailable = reason => ({status:'unavailable',reason});
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
@@ -104,7 +105,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
           return unavailable('This plugin has multiple claims. Removing the whole plugin must include all current owners.');
         }
       }
-      let request, result, built, set;
+      let request, result, built, set, buildCatalog;
       if (organizationFiles) {
         if (items.length || files.length) return unavailable('Review the organization files on their own.');
         files = managed.selection?.files?.filter(file => file.clients?.includes(target.id)) ?? [];
@@ -112,7 +113,8 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       }
       if (operation === 'remove') {
         if (!core.prepareRemoval) return unavailable('Core does not publish removal preparation.');
-        result = await core.prepareRemoval({ ...common, ...(recovery ? { removals: [recovery.selector] } : removalSelection(managementId, target.id, options, ownInstructions)) }, controls);
+        const selector = recovery && (await organizationRemovalSelector(contracts, JSON.parse(managed.text), managed.selection?.files, target.id, recovery.entry) ?? recovery.selector);
+        result = await core.prepareRemoval({ ...common, ...(selector ? { removals: [selector] } : removalSelection(managementId, target.id, options, ownInstructions)) }, controls);
       } else if (files.length) {
         if (items.length || files.length > (organizationFiles ? 16 : 8) || files.some(file => !validPersonalFile(file)) ||
           new Set(files.map(file => file.name.toLowerCase())).size !== files.length) {
@@ -132,8 +134,9 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         if (!options.instructions) controls.catalog = catalogControls(reader, version);
         const catalogSource = await catalog();
         if (!catalogSource) return unavailable('Start the host with prepared Catalog inputs.');
-        built = await buildProjectRequest(operationModules(loadPublic, consumer, reader), { source:catalogSource, items, client, project:bound.project, scope, options,
+        buildCatalog = (items, options) => buildProjectRequest(operationModules(loadPublic, consumer, reader), { source:catalogSource, items, client, project:bound.project, scope, options,
           prepared:sourceConsumer, staging, common, inputs, resolutions, managementId:operation === 'update' ? managementId : undefined });
+        built = await buildCatalog(items, options);
         request = built.request;
         const own = options.folder ? ownContentDenials(JSON.parse(managed.text), request) : [];
         if (own.length) return { status:'blocked', code:'AUTHORITY_DENIED',
@@ -158,11 +161,29 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       const selection = projectRecoverySelection({ request, operation, client, items, options, source: managed.source,
         organizationFiles, leaveOut, privateInputs, resolutions });
       if (interrupted && operation === 'install') {
-        if (!projectRecoveryMatches(interrupted.record, selection, recovery.entry, bound.project, directory)) return originalUnavailable();
+        const { record } = interrupted;
+        if (!projectRecoveryMatches(record, selection, recovery.entry, bound.project, directory)) return originalUnavailable();
         if (selection.organizationFiles) {
           const { change } = request.changes.find(entry => entry.managementId === managementId) ?? {};
           const identity = change && await contracts.deriveChangeIdentity({ change });
           if (identity?.status !== 'ok' || identity.changeIdentity !== recovery.entry.change.identity) return originalUnavailable();
+        } else if (!await catalogClaimMatches(core, request, controls, result.review, recovery.entry)) return originalUnavailable();
+        if (record.removed?.length) {
+          if (selection.organizationFiles) {
+            const remainingChanges = request.changes.filter(change => !record.removed.includes(change.managementId));
+            const remainingGroups = request.groups?.map(group => ({ ...group, members: group.members.filter(id => !record.removed.includes(id)) }));
+            request = { ...request, changes: remainingChanges, ...(remainingGroups && { groups: remainingGroups }) };
+            set = { ...set, kept: set.kept.filter(file => !record.removed.includes(fileManagementId(file.name))),
+              members: set.members.filter(member => !record.removed.includes(member.managementId)) };
+          } else {
+            const remainder = catalogRemainder(record, result.review, items, options, request);
+            if (!remainder) return separatedSelection(record.removed, result.review);
+            built = await buildCatalog(remainder.items, remainder.options);
+            request = built.request;
+          }
+          result = await core.prepare(request, controls);
+          if (!reviewedRemainder(record, result.review, managementId)) return separatedSelection(record.removed, result.review);
+          problem = set && result.review ? groupReviewProblem(result.review, set) : null;
         }
       }
       const prepared = preparedReview(result);
@@ -182,7 +203,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       if (began !== generation) return replacedInputs();
       review = {session,review:result.review,id:randomUUID(),project:bound.project,directory,handle:result.handle,
         digest:result.review.reviewDigest,source:managed.source,request,controls:heldControls(controls),staging,scope,recheck:built?.recheck,partial:prepared.status === 'partial',
-        selection,recoveryRecord:interrupted?.record};
+        selection,recoveryRecord:interrupted?.record,removedId:recovery && operation === 'remove' ? managementId : undefined};
       staging = undefined;
       return {...prepared,id:review.id,project:bound.project,source:review.source,sourceOrigin:'configured-github',operation,scope,...reviewDetails(built),
         affected:await affectedScope(core, {scope, project:bound.project, review:result.review}), ...groups};
@@ -244,7 +265,8 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       if (bound.status !== 'ok') return unavailable(bound.reason);
       const managed = await readPolicy();
       if (managed?.status !== 'ready') return unavailable('Read the managed organization policy before checking installed ownership.');
-      return { ...await projectInventory(core, bound.project, scope), source:managed.source };
+      const inventory = await projectInventory(core, bound.project, scope);
+      return { ...(recoveryRecords ? await recoveryRecords.describe(inventory, 'enterprise') : inventory), source:managed.source };
     } catch { return unavailable('Installed ownership or the managed policy could not be read.'); }
   }
 
@@ -301,7 +323,9 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       const result = await core.apply(selected.handle, {approved:true,origin:'interactive',reviewDigest,
         ...(selected.partial && {allowPartial:true})}, {...selected.controls, ...(privateInputs && {privateInputs})});
       const outcome = {...reviewOutcome(result), source:managed.source, sourceOrigin:'configured-github', scope:selected.scope};
-      if (result.completion === 'complete' || result.completion === 'rejected' && !selected.recoveryRecord) await recoveryRecords?.end(record).catch(() => {});
+      if (result.completion === 'complete' && selected.removedId) await recoveryRecords?.removed(record, selected.removedId).catch(() => {});
+      else if (result.completion === 'complete' || result.completion === 'rejected' && !selected.recoveryRecord) await recoveryRecords?.end(record).catch(() => {});
+      else if (result.completion === 'incomplete' && !selected.removedId) await recoveryRecords?.noteRun(record, result.runId).catch(() => {});
       if (result.completion !== 'complete' || !(selected.request?.plan || selected.request?.changes)) return outcome;
       const verification = await core.checkFiles(selected.request, {...(selected.controls.catalog && {catalog:selected.controls.catalog}),
         ...(privateInputs && {privateInputs})}).catch(() => null);
