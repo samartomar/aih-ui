@@ -14,8 +14,10 @@ import { callServiceAsync as callService, HOST_CATALOG } from './service-client.
 import { createToolHostCheck } from './tool-host-check.mjs';
 import { managedRefused } from './managed-host.mjs';
 import { createInstalledRoutes } from './installed-routes.mjs';
+import { createInstalledStore } from './installed-maintenance.mjs';
+import { createRecoveryRecords } from './recovery-records.mjs';
 
-export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT, inputs, stateDirectory } = {}) {
+export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT, inputs, stateDirectory, role } = {}) {
   const toolConsumer = inputs?.directory ?? process.env.AIH_APPROVED_CATALOG_INPUTS ?? process.env.AIH_APPROVED_TOOL_CONSUMER ?? consumerDir;
   const versions = Object.fromEntries((summary?.packages ?? []).map(pkg => [pkg.name, pkg.version]));
   // One verified snapshot serves the planner, every service call and policy matching.
@@ -44,10 +46,12 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
     throw Object.assign(Error(reason), { policyState: 'inputs-unavailable', enterpriseStatus: 422,
       refusal: { status: 'unavailable', code: 'CATALOG_NOT_VERIFIED', reason } });
   };
+  const store = createInstalledStore(stateDirectory);
+  const recoveryRecords = createRecoveryRecords(store, project);
   const personal = createApprovedPersonal({ consumer: consumerDir, catalog: catalogPlanner,
-    sourceConsumer: toolConsumer, project });
+    sourceConsumer: toolConsumer, project, recoveryRecords });
   const enterprise = createEnterpriseExecution({ consumer:consumerDir, catalog:verifiedPlanner,
-    sourceConsumer:toolConsumer, project,
+    sourceConsumer:toolConsumer, project, recoveryRecords,
     readPolicy:enterpriseGithub && (() => enterpriseGithub.readPolicy()) });
   const batch = createProjectBatch({ project, managed: managedProject, item: id => items.get(id), createApi: folder => managedProject
     ? createEnterpriseExecution({ consumer: consumerDir, catalog: verifiedPlanner, sourceConsumer: toolConsumer, project: folder,
@@ -73,7 +77,8 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   const activate = () => enterpriseGithub?.setPolicyHandlers({ ...policyHandlers, evidenceFor,
     reviewPolicy: async (selection, compare) => policyHandlers.reviewPolicy(selection, compare && { ...compare, installed: await enterprise.installed() }),
     recordFacts, installed: () => enterprise.installed() });
-  const installedRoutes = createInstalledRoutes({ consumer: consumerDir, project, managed: managedProject, catalog: catalogPlanner, stateDirectory,
+  const installedRoutes = createInstalledRoutes({ consumer: consumerDir, project, managed: managedProject, catalog: catalogPlanner, store, recoveryRecords, role,
+    projectApi: managedProject ? enterprise : personal, catalogItem: id => items.get(id),
     // A session's role is checked before any endpoint. The configured account needs publishing access as well.
     administrator: async () => (await enterpriseGithub.access()).canPropose === true });
   const invalidate = () => { personal.close(); installedRoutes.close(); void enterprise.close(); void batch.close(); };

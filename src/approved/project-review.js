@@ -2,6 +2,7 @@ import { action, checkbox, facts, field, hint, node, section } from './dom.js';
 import { originRow, recipePreparation } from './recipe-setup.js';
 import { planPreview, simulatedExample } from './plan-preview.js';
 import { diagnostics, note, reviewedChange } from './reviewed-change.js';
+import { installedRecovery, installStateLabel, interruptedExplanation } from './installed-recovery.js';
 
 const list = rows => {
   const view = node('ul');
@@ -21,6 +22,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   const nativeOutput = node('div', null, 'ix-stack');
   const eligibility = hint('');
   let project, confirmed = false, recipe;
+  const recovery = installedRecovery(api, { project: () => project, changed: () => { void readInstalled(); } });
   const eligible = api.published?.selection;
   const files = enterprise && eligible.allowPersonal ? api.draft.files : [];
   const scope = api.draft.scope ?? 'project';
@@ -62,7 +64,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   const scopePicker = node('select');
   scopePicker.append(new Option('Project', 'project'), new Option('User', 'user'));
   scopePicker.value = scope;
-  scopePicker.addEventListener('change', () => { installedOutput.replaceChildren(); });
+  scopePicker.addEventListener('change', () => { installedOutput.replaceChildren(); recovery.reset(); });
 
   function update() {
     const { working } = change;
@@ -89,6 +91,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   function reset() {
     installedOutput.replaceChildren();
     nativeOutput.replaceChildren();
+    recovery.reset();
     change.reset();
   }
   selectedClient.addEventListener('change', reset);
@@ -111,6 +114,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     const selectedScope = scopePicker.value;
     const client = selectedClient.value;
     check.disabled = true;
+    recovery.clearActions();
     installedOutput.replaceChildren();
     try {
       const response = await fetch(endpoint + '-inventory?' + new URLSearchParams({ scope: selectedScope }), { signal: api.signal, cache: 'no-store' });
@@ -121,7 +125,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
       installedOutput.append(hint('Core file states and ownership are shown below. Native client loading and the first task have no observation in this check.'));
       for (const entry of inventory.entries) {
         const details = node('details');
-        details.append(node('summary', entry.managementId + ' · ' + (entry.installState ?? 'Unknown install state')),
+        details.append(node('summary', entry.managementId + ' · ' + installStateLabel(entry.installState)),
           facts([['Catalog data commit', entry.data?.commit], ['Last run', entry.lastRun?.runId],
             ['Client claims', entry.clis?.join(', ')], ['Claiming projects', entry.claims?.map(claim => [claim.cli, claim.project].filter(Boolean).join(' · ')).join(', ')],
             ['Run outcome', entry.lastRun?.outcome], originRow(entry)]),
@@ -129,7 +133,10 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
         const plugin = entry.localPlugin ?? entry.plugins?.[0];
         if (plugin) details.append(hint('Plugin members: ' + (plugin.contains?.join(', ') ?? plugin.files?.join(', '))));
         if (entry.switchOff) details.append(hint(entry.switchOff.name + ' is switched off. Removing this entry turns it back on.'));
-        if (scope === selectedScope && (entry.switchOff?.cli === client || entry.managementId.startsWith('project-instructions-') ||
+        if (entry.installState === 'interrupted') {
+          details.open = true;
+          details.append(interruptedExplanation(), recovery.actions(entry, selectedScope, inventory.project));
+        } else if (scope === selectedScope && (entry.switchOff?.cli === client || entry.managementId.startsWith('project-instructions-') ||
           entry.claims?.some(owner => owner.cli === client && owner.project === inventory.project))) {
           for (const item of plugin?.contains ?? []) details.append(action('Review removing ' + item,
             () => prepare({ operation: 'remove', managementId: entry.managementId, item })));
@@ -183,7 +190,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     ...(leaveOutSection ? [leaveOutSection] : []),
     controls, recipe.node, status, output),
   simulatedExample(),
-  section('Installed files and ownership', field('Check scope', scopePicker), check, installedOutput),
+  section('Installed files and ownership', field('Check scope', scopePicker), check, installedOutput, recovery.controls),
   section('Native client loading', checkNative, nativeOutput));
   update();
   fetch(endpoint, { signal: api.signal }).then(response => response.json()).then(result => {

@@ -33,7 +33,7 @@ export function createInstalledStore(directory) {
     if (value?.format !== FORMAT || value.projects === null || typeof value.projects !== 'object' || Array.isArray(value.projects)) throw unreadable();
     return value;
   }
-  const empty = () => ({ sources: {}, decisions: [], trials: [] });
+  const empty = () => ({ sources: {}, decisions: [], trials: [], recoveries: {} });
   return {
     persistent: Boolean(file),
     async project(project) { return { ...empty(), ...(await read()).projects[sha(project)] }; },
@@ -130,7 +130,7 @@ export function createInstalledMaintenance({ consumer, project, catalog, store, 
         const found = suggestionsFor(entry, update);
         const decision = state.decisions.find(record => record.kind === 'update' && record.managementId === entry.managementId &&
           record.installedVersion === update.installedVersion && record.offeredVersion === update.offeredVersion) ?? null;
-        installed.push({ managementId: entry.managementId, installState: entry.installState, lastRun: entry.lastRun ?? null, update, decision,
+        installed.push({ managementId: entry.managementId, installState: entry.installState, ...(entry.change && { authored: true }), lastRun: entry.lastRun ?? null, update, decision,
           members: counts(entry.members), claims: entry.claims ?? [] });
         for (const suggestion of found) suggestions.push({ ...suggestion,
           decision: state.decisions.find(record => record.kind === 'suggestion' && record.suggestionId === suggestion.id) ?? null,

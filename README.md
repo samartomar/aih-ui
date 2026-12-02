@@ -229,6 +229,8 @@ Run `node node_modules/aih-ui/tools/scan-evidence-proof.mjs <new-output-director
 
 ## Testing against unpublished packages
 
+To test interrupted installs on the three-role Workbench, set `CORE_TGZ` and `CATALOG_TGZ` to reviewed archives that publish Core plan, change and inventory contracts and the Catalog content-document reader. Run `npm run check:installed-recovery`. The test uses a disposable project and home folder.
+
 Cards and Details consume compiled `metadata.sourceFacts` from Catalog's public
 reader. Source identity, purpose, profile diagnostics, exact revision/digest and
 native declarations stay separate from installation inputs, target capabilities

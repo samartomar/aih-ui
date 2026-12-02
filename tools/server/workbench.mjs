@@ -39,7 +39,8 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
     authority: { managed: enterpriseGithub.hasDestination === true, policyPins: () => enterpriseGithub.publishedPins(),
       // Without a session the configured GitHub account decides, as it does for every other operation.
       role: async request => teamEntry.roleOf(request) ?? ((await enterpriseGithub.access().catch(() => null))?.canPropose ? 'admin' : 'enterprise') },
-    build: async inputs => await createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project, inputs, stateDirectory: dirname(settingsPath ?? SETTINGS_PATH) }) ??
+    build: async inputs => await createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project, inputs, stateDirectory: dirname(settingsPath ?? SETTINGS_PATH),
+      role: request => teamEntry?.roleOf(request) }) ??
     await createAuthoringAdapter(consumerDir, { coreState, frameworkFixtureInventories, frictionEvidence: await journalFrictionEvidence(consumerDir, () => readiness.records()) }) });
   teamEntry = createTeamEntry({ enterpriseGithub, directory: (settingsPath ?? SETTINGS_PATH).replace(/\.json$/, '') + '-team-entry',
     sharedInvitations: join(dirname(settingsPath ?? SETTINGS_PATH), 'team-invitations') });

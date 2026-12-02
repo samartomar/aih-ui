@@ -16,6 +16,7 @@ import { applyRefusal, ownContentDenials, preparedLimit } from './apply-guard.mj
 import { projectLock, replacedInputs } from './project-lock.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 import { affectedScope, catalogControls, heldControls, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
+import { interruptedClaim, noInterruption, originalUnavailable, projectRecoveryMatches, projectRecoverySelection } from './recovery-records.mjs';
 
 const unavailable = reason => ({status:'unavailable',reason});
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
@@ -23,7 +24,7 @@ const safePath = path => typeof path === 'string' && isAbsolute(path) &&
 const sourceIdentity = source => JSON.stringify([source.repository, source.baseBranch, source.path, source.commitSha, source.blobSha]);
 const stale = reason => ({status:'rejected', reason, diagnostics:[{code:'REVIEW_STALE', changed:'policy'}]});
 
-export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, project, readPolicy, repository = projectRepository() }) {
+export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, project, readPolicy, repository = projectRepository(), recoveryRecords }) {
   let modules, review, generation = 0;
   const lock = projectLock(project);
   const load = () => modules ??= Promise.all([
@@ -55,7 +56,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
   }
 
   async function prepare({ items, files, organizationFiles, leaveOut = [], client, binding, source, session, scope = 'project',
-    operation = 'install', managementId, inputs, privateInputs, resolutions, options = {} }) {
+    operation = 'install', managementId, inputs, privateInputs, resolutions, options = {} }, interrupted) {
     if (status().status !== 'configured' || binding !== project) return unavailable('Confirm the project folder configured on this Enterprise host.');
     if (scope !== requestScope(scope)) return unavailable('Choose a project or user scope.');
     if (scope === 'user' && (files.length || organizationFiles)) return unavailable('Supporting files are placed in a project.');
@@ -90,9 +91,11 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         logging:'off', organization:{provider:'local',path:policyPath}, ...(privateInputs && { privateInputs }),
       };
       const common = { mode:'enterprise', scope, target:{project:bound.project, client:target, ...(repository && {repository})} };
+      const recovery = interrupted && interruptedClaim(await projectInventory(core, bound.project, scope), managementId, target.id);
+      if (interrupted && !recovery) return noInterruption();
       if (operation !== 'install') {
         ownInstructions = await clientInstructions(catalog, target.id);
-        const claim = await currentClaim(core, bound.project, target.id, managementId, scope, ownInstructions);
+        const claim = recovery?.entry ?? await currentClaim(core, bound.project, target.id, managementId, scope, ownInstructions);
         if (!claim) return unavailable('This Core-managed item has no claim for the selected CLI in this project.');
         if (operation === 'update' && claim.claims?.some(owner => owner.cli !== target.id || owner.project !== bound.project)) {
           return unavailable('This installed item has multiple claims. An update must include all current owners.');
@@ -109,7 +112,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       }
       if (operation === 'remove') {
         if (!core.prepareRemoval) return unavailable('Core does not publish removal preparation.');
-        result = await core.prepareRemoval({ ...common, ...removalSelection(managementId, target.id, options, ownInstructions) }, controls);
+        result = await core.prepareRemoval({ ...common, ...(recovery ? { removals: [recovery.selector] } : removalSelection(managementId, target.id, options, ownInstructions)) }, controls);
       } else if (files.length) {
         if (items.length || files.length > (organizationFiles ? 16 : 8) || files.some(file => !validPersonalFile(file)) ||
           new Set(files.map(file => file.name.toLowerCase())).size !== files.length) {
@@ -152,6 +155,16 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         result = await core.prepare(request, controls);
         problem = result.review ? groupReviewProblem(result.review, set) : null;
       }
+      const selection = projectRecoverySelection({ request, operation, client, items, options, source: managed.source,
+        organizationFiles, leaveOut, privateInputs, resolutions });
+      if (interrupted && operation === 'install') {
+        if (!projectRecoveryMatches(interrupted.record, selection, recovery.entry, bound.project, directory)) return originalUnavailable();
+        if (selection.organizationFiles) {
+          const { change } = request.changes.find(entry => entry.managementId === managementId) ?? {};
+          const identity = change && await contracts.deriveChangeIdentity({ change });
+          if (identity?.status !== 'ok' || identity.changeIdentity !== recovery.entry.change.identity) return originalUnavailable();
+        }
+      }
       const prepared = preparedReview(result);
       const groups = set ? statedGroups(set) : {};
       if (problem && (['ready', 'partial'].includes(prepared.status) || problem.kind === 'other')) {
@@ -168,7 +181,8 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       }
       if (began !== generation) return replacedInputs();
       review = {session,review:result.review,id:randomUUID(),project:bound.project,directory,handle:result.handle,
-        digest:result.review.reviewDigest,source:managed.source,request,controls:heldControls(controls),staging,scope,recheck:built?.recheck,partial:prepared.status === 'partial'};
+        digest:result.review.reviewDigest,source:managed.source,request,controls:heldControls(controls),staging,scope,recheck:built?.recheck,partial:prepared.status === 'partial',
+        selection,recoveryRecord:interrupted?.record};
       staging = undefined;
       return {...prepared,id:review.id,project:bound.project,source:review.source,sourceOrigin:'configured-github',operation,scope,...reviewDetails(built),
         affected:await affectedScope(core, {scope, project:bound.project, review:result.review}), ...groups};
@@ -282,9 +296,12 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       }
       const limit = applyRefusal(selected.review, selected.project);
       if (limit) return limit;
+      const record = selected.recoveryRecord ?? (selected.selection && !Object.keys(privateInputs ?? {}).length && await recoveryRecords?.begin(core,
+        bound.project, directory, [...new Set(selected.review.steps.map(step => step.managementId).filter(Boolean))], selected.selection).catch(() => undefined));
       const result = await core.apply(selected.handle, {approved:true,origin:'interactive',reviewDigest,
         ...(selected.partial && {allowPartial:true})}, {...selected.controls, ...(privateInputs && {privateInputs})});
       const outcome = {...reviewOutcome(result), source:managed.source, sourceOrigin:'configured-github', scope:selected.scope};
+      if (result.completion === 'complete' || result.completion === 'rejected' && !selected.recoveryRecord) await recoveryRecords?.end(record).catch(() => {});
       if (result.completion !== 'complete' || !(selected.request?.plan || selected.request?.changes)) return outcome;
       const verification = await core.checkFiles(selected.request, {...(selected.controls.catalog && {catalog:selected.controls.catalog}),
         ...(privateInputs && {privateInputs})}).catch(() => null);

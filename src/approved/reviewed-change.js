@@ -16,16 +16,17 @@ export const diagnostics = result => (result.diagnostics ?? []).map(entry => hin
  * `request(options)` reads the page once, when Prepare starts. A review that answers an earlier page state is
  * cancelled instead of shown.
  */
-export function reviewedChange(api, { output, status, update, request, labels }) {
+export function reviewedChange(api, { output, status, update, request, labels, transport, onApplied, editable = true }) {
   const enterprise = api.role === 'enterprise';
   const endpoint = enterprise ? '/api/approved-enterprise' : '/api/approved-personal';
   const session = crypto.randomUUID();
   let working = false, active, intent = 0, entered = [];
 
   async function post(path, body, detached = false) {
-    const response = await fetch(endpoint + path, {
+    const address = transport?.(path, body) ?? { url: endpoint + path, body };
+    const response = await fetch(address.url, {
       method: 'POST', ...(detached ? { keepalive: true } : path !== '-prepare' && { signal: api.signal }),
-      headers: { 'content-type': 'application/json', 'x-aih-client': session }, body: JSON.stringify(body),
+      headers: { 'content-type': 'application/json', 'x-aih-client': session }, body: JSON.stringify(address.body),
     });
     return response.json();
   }
@@ -83,8 +84,8 @@ export function reviewedChange(api, { output, status, update, request, labels })
           () => prepare({ ...options, removalChoice: choice })));
       }
       output.append(...diagnostics(result));
-      if (result.status === 'blocked' && result.review?.conflicts?.length) showConflicts(result.review.conflicts, options);
-      if (result.missingInput?.item && result.missingInput.input) askFor(result.missingInput, options);
+      if (editable && result.status === 'blocked' && result.review?.conflicts?.length) showConflicts(result.review.conflicts, options);
+      if (editable && result.missingInput?.item && result.missingInput.input) askFor(result.missingInput, options);
       if (!result.id || !['ready', 'partial'].includes(result.status) || !result.review?.reviewDigest) {
         status.textContent = note(result);
         return;
@@ -103,7 +104,7 @@ export function reviewedChange(api, { output, status, update, request, labels })
       const review = result.review;
       const details = node('details');
       details.append(node('summary', 'Open the full Core review'), node('pre', JSON.stringify(review, null, 2)));
-      output.append(facts([['Project folder', result.project ?? body.binding], ['CLI target', client], ['Scope', scope],
+      output.append(facts([['Project folder', result.project ?? body.binding], ['CLI target', result.client ?? client], ['Scope', scope],
         ['GitHub commit', result.source?.commitSha],
         ...(enterprise ? sourceFacts('Policy source at Prepare', result.source) : []), ['Core review digest', review.reviewDigest],
         ['Catalog data commit', review.plan?.data?.commit], ...reviewFacts(result)]));
@@ -174,6 +175,7 @@ export function reviewedChange(api, { output, status, update, request, labels })
           list(outcome.steps.map(step => ['Step ' + step.step, step.application, step.verification?.status].filter(Boolean).join(' · '))));
         if (outcome.members?.length) output.append(list(outcome.members.map(member =>
           [member.path, member.outcome ?? member.application, member.check].filter(Boolean).join(' · '))));
+        if (outcome.status === 'applied') onApplied?.();
       } catch {
         if (!api.signal.aborted) status.textContent = 'The host did not answer, so the outcome is unknown. Check the installed files before preparing again.';
       } finally { hold(false); }

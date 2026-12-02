@@ -11,6 +11,7 @@ import { applyRefusal, changeProgram, preparedLimit } from './apply-guard.mjs';
 import { projectLock, replacedInputs } from './project-lock.mjs';
 import { requestScope, reviewOnly } from './project-request.mjs';
 import { preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
+import { folderIdentity, noInterruption, originalUnavailable } from './recovery-records.mjs';
 
 export const MANIFEST = 'aih-changes.json';
 const MANIFEST_FORMAT = 'aih-workbench-changes/1';
@@ -56,7 +57,7 @@ export function changeScope(requested, rows, review) {
   return account ? 'user' : 'project';
 }
 
-export function createInstalledChanges({ consumer, project, onApplied }) {
+export function createInstalledChanges({ consumer, project, onApplied, recoveryRecords }) {
   let modules, review, generation = 0;
   const lock = projectLock(project);
   const load = () => modules ??= Promise.all([
@@ -166,7 +167,7 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
     } catch { return unavailable('The change source could not be read.'); }
   }
 
-  async function prepare({ path, binding, session, scope = 'project', expectedDigest, operation = 'install', include, omit = [], resolutions }) {
+  async function prepare({ path, binding, session, scope = 'project', expectedDigest, operation = 'install', include, omit = [], resolutions }, interrupted) {
     if (!safePath(project) || binding !== project) return unavailable('Confirm the project folder configured on the host.');
     if (scope !== requestScope(scope)) return unavailable('Choose a project or user scope.');
     if (!['install', 'update', 'remove'].includes(operation)) return unavailable('Choose install, update or remove.');
@@ -180,6 +181,21 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
       const bound = await bind(core, contracts);
       if (bound.status !== 'ok' || !safePath(bound.project)) return unavailable(bound.reason ?? 'The project folder is unavailable.');
       const directory = await stat(bound.project, { bigint: true });
+      const inventory = await projectInventory(core, bound.project, 'project');
+      const installed = inventory.entries ?? [];
+      if (interrupted) {
+        const { managementId, record } = interrupted;
+        const entry = installed.find(row => row.managementId === managementId && row.installState === 'interrupted');
+        if (inventory.observation !== 'complete' || !entry?.change || entry.clis?.length ||
+            entry.claims?.some(claim => claim.project !== bound.project || claim.cli !== null)) return noInterruption();
+        if (operation === 'remove') {
+          const controls = { logging: 'off' };
+          const result = await core.prepareRemoval({ target: { project: bound.project }, scope: 'project', removals: [{ managementId }] }, controls);
+          return holdReview(result, { session, bound, directory, controls, operation, began, recoveryRecord: record });
+        }
+        if (record.folder !== folderIdentity(bound.project, directory) || record.selection.identities[managementId] !== entry.change.identity ||
+            installed.some(row => record.ids.includes(row.managementId) && row.change?.identity !== record.selection.identities[row.managementId])) return originalUnavailable();
+      }
       const read = await inspectSource(core, contracts, bound, path);
       if (read.status !== 'read') return clean(read);
       if (typeof expectedDigest !== 'string' || expectedDigest !== read.digest) {
@@ -199,7 +215,6 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
         if (material.source?.kind === 'local') controls.materialRoots[material.source.input] = (await sourceFolder(bound, path)).folder;
       }
       const target = { project: bound.project };
-      const installed = (await projectInventory(core, bound.project, 'project')).entries ?? [];
       const installedIds = new Set(installed.map(entry => entry.managementId));
       // Only what Core recorded as an authored change is removed or replaced here: a manifest may name any id.
       const foreign = ids => {
@@ -241,14 +256,34 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
         return { ...prepared, ...(entries && { entries }), operation, path, digest: read.digest,
           reason: prepared.reason ?? (entries?.some(entry => entry.disposition === 'retained') ? 'Core kept a change that another installed change still requires.' : 'Core did not prepare an applicable change.') };
       }
-      if (began !== generation) return replacedInputs();
-      review = { session, review: result.review, id: randomUUID(), project: bound.project, directory, handle: result.handle, digest: result.review.reviewDigest,
-        source: { path, digest: read.digest }, controls, request, operation, partial: prepared.status === 'partial',
+      const selection = { kind: 'authored', path, digest: read.digest, include: chosen,
         identities: Object.fromEntries(chosen.map(id => [id, documents.get(id).identity])) };
-      return { ...prepared, ...(entries && { entries }), id: review.id, project: bound.project, operation, path, digest: read.digest };
+      return holdReview(result, { prepared: { ...prepared, ...(entries && { entries }), path, digest: read.digest }, session, bound, directory,
+        controls, operation, began, request, source: { path, digest: read.digest }, selection, recoveryRecord: interrupted?.record,
+        canRecord: scope === 'project' && operation === 'install' && !resolutions?.length });
     } catch (error) {
       return unavailable('Core could not prepare this change: ' + publicMessage(error, 'unexpected error'));
     } finally { lock.busy = false; }
+  }
+
+  function holdReview(result, { prepared, session, bound, directory, controls, operation, began,
+    request, source, selection, recoveryRecord, canRecord }) {
+    if (!prepared) {
+      prepared = preparedReview(result);
+      const limit = preparedLimit(prepared, result.review, bound.project);
+      if (limit) return { ...prepared, ...limit };
+      if (!['ready', 'partial'].includes(prepared.status) || !result.handle || typeof result.review?.reviewDigest !== 'string') return prepared;
+    }
+    if (began !== generation) return replacedInputs();
+    review = { session, review: result.review, id: randomUUID(), project: bound.project, directory, handle: result.handle,
+      controls, request, operation, source, selection, recoveryRecord, canRecord, digest: result.review.reviewDigest, partial: prepared.status === 'partial' };
+    return { ...prepared, id: review.id, project: bound.project, operation };
+  }
+
+  function recover({ binding, session, managementId, operation, record }) {
+    const selected = record?.selection;
+    return prepare({ binding, session, ...(operation === 'finish' ? { path: selected.path, expectedDigest: selected.digest, include: selected.include }
+      : { operation: 'remove' }) }, { managementId, record });
   }
 
   function cancel(binding) {
@@ -270,16 +305,21 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
       if (bound.status !== 'ok' || bound.project !== selected.project) return unavailable('The reviewed project folder changed. Prepare again.');
       const directory = await stat(bound.project, { bigint: true });
       if (directory.dev !== selected.directory.dev || directory.ino !== selected.directory.ino) return unavailable('The reviewed project folder was replaced. Prepare again.');
-      const now = await inspectSource(core, contracts, bound, selected.source.path);
-      if (now.digest !== selected.source.digest) {
+      const now = selected.source && await inspectSource(core, contracts, bound, selected.source.path);
+      if (now && now.digest !== selected.source.digest) {
         return { status: 'rejected', code: 'REVIEW_STALE', changed: 'source', reason: 'The source folder changed after this review. Nothing was applied. Read it and prepare again.', diagnostics: [{ code: 'REVIEW_STALE', changed: 'source' }] };
       }
       const limit = applyRefusal(selected.review, selected.project);
       if (limit) return limit;
+      const record = selected.recoveryRecord ?? (selected.canRecord && await recoveryRecords?.begin(core, bound.project, directory,
+        selected.selection.include, selected.selection).catch(() => undefined));
       const result = await core.apply(selected.handle, { approved: true, origin: 'interactive', reviewDigest, ...(selected.partial && { allowPartial: true }) }, selected.controls);
       const outcome = reviewOutcome(result);
-      if (result.completion === 'complete' && selected.operation !== 'remove') {
-        await Promise.resolve(onApplied?.({ managementIds: Object.keys(selected.identities), path: selected.source.path, identities: selected.identities })).catch(() => {});
+      if (result.completion === 'rejected' && !selected.recoveryRecord) await recoveryRecords?.end(record).catch(() => {});
+      if (result.completion === 'complete') {
+        await recoveryRecords?.end(record).catch(() => {});
+        if (selected.operation !== 'remove') await Promise.resolve(onApplied?.({ managementIds: selected.selection.include,
+          path: selected.selection.path, identities: selected.selection.identities })).catch(() => {});
       }
       if (result.completion !== 'complete' || !selected.request || typeof core.checkFiles !== 'function') return outcome;
       const verification = await core.checkFiles(selected.request, {}).catch(() => null);
@@ -295,5 +335,5 @@ export function createInstalledChanges({ consumer, project, onApplied }) {
     review = undefined;
   }
 
-  return { read, prepare, apply, cancel, close };
+  return { read, prepare, recover, apply, cancel, close };
 }

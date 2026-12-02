@@ -31,5 +31,7 @@ export async function removalReview({ project }) {
   if (again.status !== 'ok') return { inventory: { status: again.status, reason: again.reason } };
   if (JSON.stringify(again.entries) !== JSON.stringify(inventory.entries)) return { inventory: { status: 'changed' } };
   return { inventory: { status: 'ok', observation: inventory.observation }, reviewed,
-    unreviewed: changes.length - reviewed.length, otherInstalls: inventory.entries.length - changes.length };
+    unreviewed: changes.length - reviewed.length, otherInstalls: inventory.entries.length - changes.length,
+    otherInterrupted: inventory.entries.filter(entry => entry.installState === 'interrupted' && !reviewed.some(row => row.entry === entry))
+      .map(entry => entry.managementId) };
 }

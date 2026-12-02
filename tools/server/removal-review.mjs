@@ -32,7 +32,7 @@ const STRONGEST = ['remove-file', 'conflict', 'replace-file', 'create-file'];
  * Core records with the state it gives, `removal` the actions Core gives without saying for which effect, and `files` what
  * happens to each file. An action joins an owned effect only where it can belong to no other.
  */
-export function shownRemovals(project, { inventory, reviewed, unreviewed, otherInstalls }) {
+export function shownRemovals(project, { inventory, reviewed, unreviewed, otherInstalls, otherInterrupted }) {
   if (inventory?.status === 'timeout') return unavailable('The review took too long and was stopped. Nothing was changed.');
   if (inventory?.status === 'changed') return unavailable('The folder changed during the review. Review it again.');
   if (inventory?.status !== 'ok') return unavailable(text(inventory?.reason) ?? 'Core could not read what is installed in this folder.');
@@ -50,13 +50,15 @@ export function shownRemovals(project, { inventory, reviewed, unreviewed, otherI
     const acted = list(prepared?.members).map(member => ({ ...placed(member), action: text(member.action, 40) }));
     const alone = (rows, row) => rows.filter(other => same(other, row)).length === 1;
     const joined = row => SINGLE.has(row.kind) && row.path !== null && alone(owned, row) && alone(acted, row);
-    return { managementId: text(entry.managementId, 128), identity: text(entry.change?.identity, 100), installState: text(entry.installState, 40),
+    return { managementId: text(entry.managementId, 128), identity: text(entry.change?.identity, 100), installState: typeof entry.installState === 'string' ? entry.installState : undefined,
       disposition: text(prepared?.disposition, 40) ?? 'unavailable', reason: text(removal.reason ?? prepared?.reason),
       ...(limit && { beyondFiles: limit.reason }),
       owned: owned.map(row => ({ ...row, ...(joined(row) && { action: acted.find(other => same(other, row)).action }) })),
       removal: acted.filter(row => !joined(row)), files: [...files].map(([path, effect]) => ({ path, effect })) };
   });
-  return { status: 'reviewed', code: 'REVIEW_ONLY', project, observation: text(inventory.observation, 40), unreviewed, otherInstalls, changes };
+  const interruptedIds = list(otherInterrupted).map(id => text(id, 128)).filter(Boolean);
+  return { status: 'reviewed', code: 'REVIEW_ONLY', project, observation: text(inventory.observation, 40), unreviewed, otherInstalls, changes,
+    ...(interruptedIds.length && { otherInterrupted: interruptedIds }) };
 }
 
 export function createRemovalReview({ consumer, project, managed, administrator }) {
