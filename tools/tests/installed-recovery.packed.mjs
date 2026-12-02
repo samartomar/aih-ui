@@ -132,6 +132,51 @@ if (!childRoot) {
     assert.equal(await readFile(join(project, 'second.md'), 'utf8'), 'second note\n');
   });
 
+  test('Finish refuses a replacement authored interruption with the same change identity and different unwritten input', async t => {
+    const fixture = await projectFor('authored-replacement');
+    const { project } = fixture;
+    const definition = { ...change, inputs: { text: { type: 'string', required: true, maxLength: 80 } },
+      operations: [change.operations[0], { ...change.operations[1], content: { input: 'text' } }] };
+    const source = join(project, fixtureSource);
+    await writeFile(join(source, 'notes.json'), JSON.stringify(definition));
+    const originalInputs = { text: 'original note\n' };
+    await writeFile(join(source, 'aih-changes.json'), JSON.stringify({ format: 'aih-workbench-changes/1',
+      changes: [{ managementId, file: 'notes.json', inputs: originalInputs }] }));
+    const first = await host(t, fixture);
+    const sourceRead = await first.post('changes', 'read', { path: fixtureSource });
+    const prepared = await first.post('changes', 'prepare', { path: fixtureSource, expectedDigest: sourceRead.digest });
+    assert.equal(prepared.status, 'ready', JSON.stringify(prepared));
+    const original = await first.post('changes', 'apply', approval(prepared));
+    assert.equal(original.status, 'incomplete');
+    const [originalEntry] = (await list(core, project)).entries;
+    assert.equal(originalEntry.lastRun.runId, original.runId);
+    first.close();
+
+    const target = { project };
+    const remove = await core.prepareRemoval({ target, scope: 'project', removals: [{ managementId }] });
+    assert.ok(remove.handle, JSON.stringify(remove));
+    assert.equal((await core.apply(remove.handle, { approved: true, origin: 'interactive', reviewDigest: remove.review.reviewDigest })).completion, 'complete');
+    const replacement = await core.prepare({ schema: 'urn:aihq:core:change-request:0.1.0', mode: 'vibe', scope: 'project', target,
+      changes: [{ managementId, change: definition, inputs: { text: 'replacement note\n' }, requires: [] }] });
+    assert.ok(replacement.handle, JSON.stringify(replacement));
+    const ran = await core.apply(replacement.handle, { approved: true, origin: 'interactive', reviewDigest: replacement.review.reviewDigest });
+    assert.equal(ran.completion, 'incomplete');
+    const [entry] = (await list(core, project)).entries;
+    assert.equal(entry.change.identity, originalEntry.change.identity);
+    assert.notEqual(entry.lastRun.runId, original.runId);
+    assert.equal(await readFile(join(project, 'first.md'), 'utf8'), 'first note\n');
+    await assert.rejects(readFile(join(project, 'second.md')), { code: 'ENOENT' });
+    await writeFile(join(project, 'ready.md'), ready);
+
+    const { post } = await host(t, fixture);
+    const declined = await post('recovery', 'prepare', { operation: 'finish', managementId, scope: 'project' });
+    assert.equal(declined.code, 'ORIGINAL_SELECTION_UNAVAILABLE');
+    assert.equal(declined.id, undefined);
+    const overview = await post('maintenance', 'overview');
+    assert.equal(overview.installed[0].recovery.canFinish, false);
+    await assert.rejects(readFile(join(project, 'second.md')), { code: 'ENOENT' });
+  });
+
   test('Remove reviews Core-owned files even without a source and preserves other files', async t => {
     const fixture = await projectFor('remove');
     const { project } = fixture;

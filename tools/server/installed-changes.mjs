@@ -11,7 +11,8 @@ import { applyRefusal, changeProgram, preparedLimit } from './apply-guard.mjs';
 import { projectLock, replacedInputs } from './project-lock.mjs';
 import { requestScope, reviewOnly } from './project-request.mjs';
 import { preparedReview, projectInventory, reviewMatches, reviewOutcome } from './project-review.mjs';
-import { folderIdentity, noInterruption, originalUnavailable, reconcileRecoveryRemovals, removalUnconfirmed, separatedSelection } from './recovery-records.mjs';
+import { changeRecoveryReviewMatches, changeRecoverySetMatches, folderIdentity, knownRecoveryRun, noInterruption, originalUnavailable,
+  reconcileRecoveryRemovals, removalUnconfirmed, separatedSelection } from './recovery-records.mjs';
 
 export const MANIFEST = 'aih-changes.json';
 const MANIFEST_FORMAT = 'aih-workbench-changes/1';
@@ -193,10 +194,10 @@ export function createInstalledChanges({ consumer, project, onApplied, recoveryR
           const result = await core.prepareRemoval({ target: { project: bound.project }, scope: 'project', removals: [{ managementId }] }, controls);
           return holdReview(result, { session, bound, directory, controls, operation, began, recoveryRecord: record, removedId: managementId });
         }
-        if (record.folder !== folderIdentity(bound.project, directory) || record.selection.identities[managementId] !== entry.change.identity ||
-            installed.some(row => record.ids.includes(row.managementId) && row.change?.identity !== record.selection.identities[row.managementId])) return originalUnavailable();
+        if (record.folder !== folderIdentity(bound.project, directory) || !knownRecoveryRun(record, entry)) return originalUnavailable();
         const remaining = reconcileRecoveryRemovals(record, inventory);
         if (!remaining) return removalUnconfirmed();
+        if (!changeRecoverySetMatches(remaining, inventory)) return originalUnavailable();
         interrupted = { ...interrupted, record: remaining };
         include = include.filter(id => !remaining.removed?.includes(id));
       }
@@ -251,6 +252,7 @@ export function createInstalledChanges({ consumer, project, onApplied, recoveryR
           result = await core.prepareUpdate({ target, scope: 'project', updates: [{ managementIds: replaced, request }] }, controls);
         } else result = await core.prepare(request, controls);
       }
+      if (interrupted && !changeRecoveryReviewMatches(interrupted.record, inventory, result.review)) return originalUnavailable();
       const prepared = preparedReview(result);
       // A reviewed skip leaves part of the request undone: Core wants that approved explicitly.
       if (prepared.status === 'ready' && resolutions?.some(entry => entry?.choice === 'skip')) prepared.status = 'partial';
@@ -264,6 +266,7 @@ export function createInstalledChanges({ consumer, project, onApplied, recoveryR
           reason: prepared.reason ?? (entries?.some(entry => entry.disposition === 'retained') ? 'Core kept a change that another installed change still requires.' : 'Core did not prepare an applicable change.') };
       }
       const selection = { kind: 'authored', path, digest: read.digest, include: chosen,
+        grouped: Boolean(groups.length || changes.some(entry => entry.requires.length)),
         identities: Object.fromEntries(chosen.map(id => [id, documents.get(id).identity])) };
       return holdReview(result, { prepared: { ...prepared, ...(entries && { entries }), path, digest: read.digest }, session, bound, directory,
         controls, operation, began, request, source: { path, digest: read.digest }, selection, recoveryRecord: interrupted?.record,
@@ -323,6 +326,7 @@ export function createInstalledChanges({ consumer, project, onApplied, recoveryR
       if (selected.removedId) await recoveryRecords?.stageRemoval(record, selected.removedId);
       const result = await core.apply(selected.handle, { approved: true, origin: 'interactive', reviewDigest, ...(selected.partial && { allowPartial: true }) }, selected.controls);
       const outcome = reviewOutcome(result);
+      if (result.completion === 'incomplete' && !selected.removedId) await recoveryRecords?.noteRun(record, result.runId).catch(() => {});
       if (result.completion === 'rejected' && !selected.recoveryRecord) await recoveryRecords?.end(record).catch(() => {});
       if (result.completion === 'complete') {
         if (selected.removedId) await recoveryRecords?.removed(record, selected.removedId).catch(() => {});

@@ -16,7 +16,7 @@ import { applyRefusal, ownContentDenials, preparedLimit } from './apply-guard.mj
 import { projectLock, replacedInputs } from './project-lock.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 import { affectedScope, catalogControls, heldControls, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
-import { catalogClaimMatches, catalogRemainder, interruptedClaim, noInterruption, originalUnavailable, projectRecoveryMatches,
+import { catalogClaimMatches, catalogRemainder, changeRecoveryReviewMatches, changeRecoverySetMatches, interruptedClaim, noInterruption, originalUnavailable, projectRecoveryMatches,
   projectRecoverySelection, reconcileRecoveryRemovals, removalUnconfirmed, reviewedRemainder, separatedSelection } from './recovery-records.mjs';
 
 const unavailable = reason => ({status:'unavailable',reason});
@@ -170,6 +170,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         const { record } = interrupted;
         if (!projectRecoveryMatches(record, selection, recovery.entry, bound.project, directory)) return originalUnavailable();
         if (selection.organizationFiles) {
+          if (!changeRecoverySetMatches(record, inventory)) return originalUnavailable();
           const { change } = request.changes.find(entry => entry.managementId === managementId) ?? {};
           const identity = change && await contracts.deriveChangeIdentity({ change });
           if (identity?.status !== 'ok' || identity.changeIdentity !== recovery.entry.change.identity) return originalUnavailable();
@@ -191,6 +192,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
           if (!reviewedRemainder(record, result.review, managementId)) return separatedSelection(record.removed, result.review);
           problem = set && result.review ? groupReviewProblem(result.review, set) : null;
         }
+        if (selection.organizationFiles && !changeRecoveryReviewMatches(record, inventory, result.review)) return originalUnavailable();
       }
       const prepared = preparedReview(result);
       const groups = set ? statedGroups(set) : {};

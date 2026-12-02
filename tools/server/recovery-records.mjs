@@ -35,15 +35,15 @@ export function projectRecoverySelection({ request, operation, client, items, op
     data: request.plan?.data, identity: fingerprint({ document, files: files?.map(({ sourceId, sourcePath, sha256 }) => ({ sourceId, sourcePath, sha256 })) }) };
 }
 
-const knownCatalogRun = (record, entry) => Boolean(record?.runId && record.runId === entry.lastRun?.runId);
-const catalogReceiptMatches = (record, entry) => !entry.change && knownCatalogRun(record, entry) &&
+export const knownRecoveryRun = (record, entry) => Boolean(record?.runId && record.runId === entry.lastRun?.runId);
+const catalogReceiptMatches = (record, entry) => !entry.change && knownRecoveryRun(record, entry) &&
   fingerprint(entry.data ?? null) === fingerprint(record.selection.data ?? null);
 
 export function projectRecoveryMatches(record, candidate, entry, project, directory) {
   if (!candidate || record.folder !== folderIdentity(project, directory)) return false;
   const original = record.selection;
   if (original.identity !== candidate.identity || original.mode !== candidate.mode || original.client !== candidate.client) return false;
-  if (candidate.organizationFiles) return Boolean(entry.change?.identity);
+  if (candidate.organizationFiles) return Boolean(entry.change?.identity) && knownRecoveryRun(record, entry);
   // Public inventory can repeat a caller's declared Catalog pin. It has no full plan identity for a run that stopped without a result.
   return catalogReceiptMatches(record, entry);
 }
@@ -60,6 +60,26 @@ export function reconcileRecoveryRemovals(record, inventory) {
         entry.claims.some(claim => claim.project === inventory.project && claim.cli === selection.client)) return undefined;
   }
   return { ...record, removed: [...new Set([...(record.removed ?? []), ...pending])] };
+}
+
+// A change identity omits the request's inputs, dependencies and groups. Interrupted siblings must belong to this run.
+export function changeRecoverySetMatches(record, inventory) {
+  const { selection } = record;
+  return record.ids.filter(id => !record.removed?.includes(id)).every(id => {
+    const entry = inventory.entries.find(row => row.managementId === id);
+    if (!entry?.change?.identity || (selection.kind === 'authored' && entry.change.identity !== selection.identities[id])) return false;
+    return entry.installState === 'interrupted' && knownRecoveryRun(record, entry) ||
+      entry.installState === 'complete' && !selection.organizationFiles && !selection.grouped;
+  });
+}
+
+export function changeRecoveryReviewMatches(record, inventory, review) {
+  if (!review) return true; // Core's refusal is shown as it came back.
+  return review.steps.every(step => {
+    if (!record.ids.includes(step.managementId) || record.removed?.includes(step.managementId)) return false;
+    const entry = inventory.entries.find(row => row.managementId === step.managementId);
+    return entry?.installState !== 'complete' || ['already-satisfied', 'unchanged'].includes(step.effect);
+  });
 }
 
 export function interruptedClaim(inventory, managementId, client) {
@@ -128,11 +148,18 @@ export function createRecoveryRecords(store, binding) {
         const record = reconcileRecoveryRemovals(stored, inventory);
         const selection = record?.selection;
         const canFinish = inventory.observation === 'complete' && (selection?.kind === 'authored' && mode === 'vibe'
-          ? selection.identities[entry.managementId] === entry.change?.identity
+          ? knownRecoveryRun(record, entry) && changeRecoverySetMatches(record, inventory)
           : selection?.kind === 'project' && selection.mode === mode &&
-            (selection.organizationFiles || catalogReceiptMatches(record, entry)) && Boolean(interruptedClaim(inventory, entry.managementId, selection.client)));
+            (selection.organizationFiles ? knownRecoveryRun(record, entry) && changeRecoverySetMatches(record, inventory) : catalogReceiptMatches(record, entry)) &&
+            Boolean(interruptedClaim(inventory, entry.managementId, selection.client)));
         if (canFinish) return { ...entry, recovery: { canFinish: true } };
         if (stored && !record) return { ...entry, recovery: { canFinish: false, reason: removalUnconfirmed().reason } };
+        if (mode === 'enterprise' && entry.change && entry.managementId.startsWith('organization-file-')) {
+          return { ...entry, recovery: { canFinish: false, reopen: 'preview', reason: 'Open Preview and verify to prepare the organization files again under the current policy.' } };
+        }
+        if (mode === 'vibe' && entry.change) {
+          return { ...entry, recovery: { canFinish: false, reopen: 'preview', reason: 'Open the original source in Authored changes from your folder on Preview and verify, then review the exact selection again.' } };
+        }
         if (entry.change) return { ...entry, recovery: { canFinish: false, reason: originalUnavailable().reason } };
         const folder = selection?.options?.folder;
         return { ...entry, recovery: { canFinish: false, reopen: folder ? 'preview' : 'content', reason: folder
