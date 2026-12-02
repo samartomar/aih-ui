@@ -1,4 +1,4 @@
-import { action, field, hint, node } from './dom.js';
+import { action, field, hint, link, node } from './dom.js';
 import { reviewedChange } from './reviewed-change.js';
 
 export const installStateLabel = state => state === 'interrupted' ? 'Interrupted install' : state ?? 'Install state not reported';
@@ -47,6 +47,9 @@ export function installedRecovery(api, { project, changed }) {
       row.append(finish);
     } else {
       row.append(hint(entry.recovery?.reason || 'To finish, reopen the original source and review the selection again.'));
+      if (['preview', 'content'].includes(entry.recovery?.reopen) && api.route) {
+        row.append(link(entry.recovery.reopen === 'preview' ? 'Open Preview and verify' : 'Open Catalog and your files', api.route(entry.recovery.reopen)));
+      }
     }
     if (clients.length || authored && api.role === 'individual') {
       const remove = action('Remove', () => prepare('remove', removing()));

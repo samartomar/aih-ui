@@ -17,7 +17,7 @@ import { projectLock, replacedInputs } from './project-lock.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 import { affectedScope, catalogControls, heldControls, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
 import { catalogClaimMatches, catalogRemainder, interruptedClaim, noInterruption, originalUnavailable, projectRecoveryMatches,
-  projectRecoverySelection, reviewedRemainder, separatedSelection } from './recovery-records.mjs';
+  projectRecoverySelection, reconcileRecoveryRemovals, removalUnconfirmed, reviewedRemainder, separatedSelection } from './recovery-records.mjs';
 
 const unavailable = reason => ({status:'unavailable',reason});
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
@@ -92,8 +92,14 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         logging:'off', organization:{provider:'local',path:policyPath}, ...(privateInputs && { privateInputs }),
       };
       const common = { mode:'enterprise', scope, target:{project:bound.project, client:target, ...(repository && {repository})} };
-      const recovery = interrupted && interruptedClaim(await projectInventory(core, bound.project, scope), managementId, target.id);
+      const inventory = interrupted && await projectInventory(core, bound.project, scope);
+      const recovery = interrupted && interruptedClaim(inventory, managementId, target.id);
       if (interrupted && !recovery) return noInterruption();
+      if (interrupted && operation === 'install') {
+        const record = reconcileRecoveryRemovals(interrupted.record, inventory);
+        if (!record) return removalUnconfirmed();
+        interrupted = { record };
+      }
       if (operation !== 'install') {
         ownInstructions = await clientInstructions(catalog, target.id);
         const claim = recovery?.entry ?? await currentClaim(core, bound.project, target.id, managementId, scope, ownInstructions);
@@ -167,7 +173,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
           const { change } = request.changes.find(entry => entry.managementId === managementId) ?? {};
           const identity = change && await contracts.deriveChangeIdentity({ change });
           if (identity?.status !== 'ok' || identity.changeIdentity !== recovery.entry.change.identity) return originalUnavailable();
-        } else if (!await catalogClaimMatches(core, request, controls, result.review, recovery.entry)) return originalUnavailable();
+        } else if (!await catalogClaimMatches(core, request, controls, result.review, recovery.entry, record)) return originalUnavailable();
         if (record.removed?.length) {
           if (selection.organizationFiles) {
             const remainingChanges = request.changes.filter(change => !record.removed.includes(change.managementId));
@@ -320,6 +326,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       if (limit) return limit;
       const record = selected.recoveryRecord ?? (selected.selection && !Object.keys(privateInputs ?? {}).length && await recoveryRecords?.begin(core,
         bound.project, directory, [...new Set(selected.review.steps.map(step => step.managementId).filter(Boolean))], selected.selection).catch(() => undefined));
+      if (selected.removedId) await recoveryRecords?.stageRemoval(record, selected.removedId);
       const result = await core.apply(selected.handle, {approved:true,origin:'interactive',reviewDigest,
         ...(selected.partial && {allowPartial:true})}, {...selected.controls, ...(privateInputs && {privateInputs})});
       const outcome = {...reviewOutcome(result), source:managed.source, sourceOrigin:'configured-github', scope:selected.scope};

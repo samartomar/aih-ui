@@ -13,7 +13,7 @@ import { projectLock, replacedInputs } from './project-lock.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 import { affectedScope, catalogControls, heldControls, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
 import { catalogClaimMatches, catalogRemainder, interruptedClaim, noInterruption, originalUnavailable, projectRecoveryMatches,
-  projectRecoverySelection, reviewedRemainder, separatedSelection } from './recovery-records.mjs';
+  projectRecoverySelection, reconcileRecoveryRemovals, removalUnconfirmed, reviewedRemainder, separatedSelection } from './recovery-records.mjs';
 
 const unavailable = reason => ({ status: 'unavailable', reason });
 const safePath = path => typeof path === 'string' && isAbsolute(path) &&
@@ -57,8 +57,14 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       const directory = await stat(bound.project, { bigint: true });
       const controls = { logging: 'off', catalog: catalogControls(reader, version), ...(privateInputs && { privateInputs }) };
       const common = { mode: 'vibe', scope, target: { project: bound.project, client: target } };
-      const recovery = interrupted && interruptedClaim(await projectInventory(core, bound.project, scope), managementId, target.id);
+      const inventory = interrupted && await projectInventory(core, bound.project, scope);
+      const recovery = interrupted && interruptedClaim(inventory, managementId, target.id);
       if (interrupted && !recovery) return noInterruption();
+      if (interrupted && operation === 'install') {
+        const record = reconcileRecoveryRemovals(interrupted.record, inventory);
+        if (!record) return removalUnconfirmed();
+        interrupted = { record };
+      }
       if (operation !== 'install') {
         ownInstructions = await clientInstructions(catalog, target.id);
         const claim = recovery?.entry ?? await currentClaim(core, bound.project, target.id, managementId, scope, ownInstructions);
@@ -91,7 +97,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
         } else result = await core.prepare(request, controls);
         if (interrupted) {
           const { record } = interrupted;
-          if (!await catalogClaimMatches(core, request, controls, result.review, recovery.entry)) return originalUnavailable();
+          if (!await catalogClaimMatches(core, request, controls, result.review, recovery.entry, record)) return originalUnavailable();
           if (record.removed?.length) {
             const remainder = catalogRemainder(record, result.review, items, options, request);
             if (!remainder) return separatedSelection(record.removed, result.review);
@@ -201,6 +207,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       if (limit) return limit;
       const record = selected.recoveryRecord ?? (selected.selection && !Object.keys(privateInputs ?? {}).length && await recoveryRecords?.begin(core,
         bound.project, directory, [...new Set(selected.review.steps.map(step => step.managementId).filter(Boolean))], selected.selection).catch(() => undefined));
+      if (selected.removedId) await recoveryRecords?.stageRemoval(record, selected.removedId);
       const result = await core.apply(selected.handle, { approved: true, origin: 'interactive', reviewDigest,
         ...(selected.partial && { allowPartial: true }) }, { ...selected.controls, ...(privateInputs && { privateInputs }) });
       const outcome = reviewOutcome(result);

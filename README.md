@@ -231,6 +231,8 @@ Run `node node_modules/aih-ui/tools/scan-evidence-proof.mjs <new-output-director
 
 To test interrupted installs on the three-role Workbench, set `CORE_TGZ` and `CATALOG_TGZ` to reviewed archives that publish Core plan, change and inventory contracts and the Catalog content-document reader. Run `npm run check:installed-recovery`. The test uses a disposable project and home folder.
 
+Workbench offers **Finish** for a Catalog install when Core identifies the original run and Workbench can reproduce its reviewed selection. After an abrupt stop without that run identity, reopen the original source from **Installed changes**, choose the original items and prepare a fresh Core review on **Preview and verify**. **Remove** is available where Core and the current policy permit it.
+
 Cards and Details consume compiled `metadata.sourceFacts` from Catalog's public
 reader. Source identity, purpose, profile diagnostics, exact revision/digest and
 native declarations stay separate from installation inputs, target capabilities

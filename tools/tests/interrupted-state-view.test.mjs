@@ -30,7 +30,7 @@ test('Installed changes explain how to finish an unrecorded selection and still 
     if (!body) return { status: 'configured', project };
     return { status: 'ready', observation: 'complete', durable: true, suggestions: [], decisions: [], trials: [],
       installed: [
-        { ...installed[0], recovery: { canFinish: false, reason } },
+        { ...installed[0], recovery: { canFinish: false, reason, reopen: 'content' } },
         { ...installed[0], managementId: 'older-install', recovery: undefined },
       ] };
   });
@@ -41,6 +41,7 @@ test('Installed changes explain how to finish an unrecorded selection and still 
   assert.equal(button(view, 'Finish'), undefined);
   assert.ok(view.textContent.includes(reason));
   assert.match(view.textContent, /To finish, reopen the original source/);
+  assert.ok(view.all().some(element => element.tag === 'a' && element.href === '#content' && element.own === 'Open Catalog and your files'));
   assert.equal(view.all().filter(element => element.tag === 'button' && element.own === 'Remove').length, 2);
   assert.equal(requests.filter(({ body }) => body?.area === 'recovery').length, 0);
 });

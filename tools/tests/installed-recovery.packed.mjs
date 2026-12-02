@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 import { homeEnvironment } from '../consumer/home-environment.mjs';
 import { installConsumer, resolvePackage } from '../packages.mjs';
 import { createInstalledRoutes, INSTALLED_ROUTE } from '../server/installed-routes.mjs';
+import { createInstalledStore } from '../server/installed-maintenance.mjs';
 import { loadPublic } from '../workbench/local-packages.mjs';
 import { openCatalog, writeCatalog } from './installed-recovery-fixture.mjs';
 
@@ -171,7 +172,14 @@ if (!childRoot) {
     await writeFile(join(project, fixtureSource, 'other.json'), JSON.stringify(other));
     await writeFile(join(project, fixtureSource, 'aih-changes.json'), JSON.stringify({ format: 'aih-workbench-changes/1',
       changes: [{ managementId, file: 'notes.json' }, { managementId: survivor, file: 'other.json' }] }));
-    const first = await host(t, fixture);
+    const durable = createInstalledStore(fixture.stateDirectory);
+    let loseRemoveBookkeeping = false;
+    const store = { ...durable, update: (project, change) => durable.update(project, state => {
+      const next = change(state);
+      if (loseRemoveBookkeeping && !Object.hasOwn(next.recoveries, managementId)) throw Error('Fixture interrupted final removal bookkeeping');
+      return next;
+    }) };
+    const first = await host(t, { ...fixture, store });
     const read = await first.post('changes', 'read', { path: fixtureSource });
     const original = await first.post('changes', 'prepare', { path: fixtureSource, expectedDigest: read.digest });
     assert.equal(original.status, 'ready', JSON.stringify(original));
@@ -181,6 +189,7 @@ if (!childRoot) {
 
     const remove = await first.post('recovery', 'prepare', { operation: 'remove', managementId, scope: 'project' });
     assert.equal(remove.status, 'ready', JSON.stringify(remove));
+    loseRemoveBookkeeping = true;
     assert.equal((await first.post('recovery', 'apply', approval(remove))).status, 'applied');
     await assert.rejects(readFile(join(project, 'first.md')), { code: 'ENOENT' });
     first.close();
@@ -197,12 +206,13 @@ if (!childRoot) {
     assert.equal(await readFile(join(project, 'other-second.md'), 'utf8'), 'other second note\n');
   });
 
-  async function catalogInput(fixture, label, text) {
+  async function catalogInput(fixture, label, text, differentFile) {
     const { project } = fixture;
     const skill = join(project, 'fixture', 'skills', 'recovery-notes');
     await mkdir(skill, { recursive: true });
     await writeFile(join(skill, 'SKILL.md'), `---\nname: recovery-notes\ndescription: Notes used only as fixture data.\n---\n\n${text}\n`);
     await Promise.all(Array.from({ length: 31 }, (_, index) => writeFile(join(skill, `note-${index}.md`), `${text} ${index}\n`)));
+    if (differentFile) await writeFile(join(skill, differentFile), 'Different, unwritten material.\n');
     const directory = join(childRoot, label);
     const items = await writeCatalog(consumer, directory, project);
     assert.equal(items.length, 1);
@@ -230,19 +240,23 @@ if (!childRoot) {
     return { interrupted, steps: started.steps };
   }
 
-  test('Finish recovers the original prepared Catalog selection when the applying process stops', { timeout: 60_000 }, async t => {
-    const fixture = await projectFor('catalog');
+  test('an abrupt Catalog interruption can finish after reopening and reviewing the exact original source', { timeout: 60_000 }, async t => {
+    const fixture = await projectFor('catalog-reopen');
     const { project } = fixture;
-    const inputs = await catalogInput(fixture, 'catalog-input', 'Original fixture.');
+    const inputs = await catalogInput(fixture, 'catalog-reopen-input', 'Original fixture.');
     const { interrupted, steps } = await interruptCatalog(t, inputs);
+    assert.equal(interrupted.lastRun, undefined);
     const reopened = openCatalog(inputs);
     const inventory = await reopened.projectApi.inventory('project');
-    assert.deepEqual(inventory.entries[0].recovery, { canFinish: true });
-    const restarted = await host(t, { ...fixture, ...reopened, catalogItem: id => inputs.items.find(item => item.id === id) });
-    const prepared = await restarted.post('recovery', 'prepare', { operation: 'finish', managementId: interrupted.managementId, scope: 'project' });
-    assert.equal(prepared.status, 'ready', JSON.stringify({ prepared, interrupted, step: steps[0] }));
+    assert.equal(inventory.entries[0].recovery.canFinish, false);
+    assert.match(inventory.entries[0].recovery.reason, /original source/);
+    assert.equal(inventory.entries[0].recovery.reopen, 'content');
+    const session = 'explicit-original-review';
+    const prepared = await reopened.projectApi.prepare({ client: 'codex', items: inputs.items, session, binding: project });
+    assert.equal(prepared.status, 'ready', JSON.stringify(prepared));
+    assert.ok(prepared.review.reviewDigest);
     assert.equal((await list(core, project)).entries[0].installState, 'interrupted');
-    const applied = await restarted.post('recovery', 'apply', approval(prepared));
+    const applied = await reopened.projectApi.apply({ ...approval(prepared), session });
     assert.equal(applied.status, 'applied', JSON.stringify(applied));
     assert.equal((await list(core, project)).entries[0].installState, 'complete');
     for (const step of steps) await readFile(join(project, step.path));
@@ -252,13 +266,15 @@ if (!childRoot) {
     const fixture = await projectFor('catalog-mismatch');
     const { project } = fixture;
     const inputs = await catalogInput(fixture, 'catalog-original', 'Original fixture.');
-    const { interrupted: original } = await interruptCatalog(t, inputs);
+    const { interrupted: original, steps: originalSteps } = await interruptCatalog(t, inputs);
     const { managementId } = original;
     const remove = await core.prepareRemoval({ target: { project }, scope: 'project', removals: [{ managementId, clis: ['codex'] }] });
     assert.ok(remove.handle, JSON.stringify(remove));
     const detachedRemoval = await core.apply(remove.handle, { approved: true, origin: 'interactive', reviewDigest: remove.review.reviewDigest });
     assert.equal(detachedRemoval.completion, 'complete');
-    const other = await catalogInput({ ...fixture, stateDirectory: join(childRoot, 'different-host') }, 'catalog-other', 'Different fixture.');
+    const differentFile = basename(originalSteps.at(-1).path);
+    assert.notEqual(differentFile, basename(originalSteps[0].path));
+    const other = await catalogInput({ ...fixture, stateDirectory: join(childRoot, 'different-host') }, 'catalog-other', 'Original fixture.', differentFile);
     const { interrupted: replacement, steps } = await interruptCatalog(t, other);
     assert.equal(replacement.data?.commit, 'a'.repeat(40));
     for (const key of ['managementId', 'items', 'data', 'origin', 'claims']) assert.deepEqual(replacement[key], original[key], key);
@@ -266,6 +282,7 @@ if (!childRoot) {
     const prepared = await restarted.post('recovery', 'prepare', { operation: 'finish', managementId, scope: 'project' });
     assert.equal(prepared.code, 'ORIGINAL_SELECTION_UNAVAILABLE');
     assert.equal(prepared.id, undefined);
-    assert.match(await readFile(join(project, steps[0].path), 'utf8'), /Different fixture/);
+    assert.match(await readFile(join(project, steps[0].path), 'utf8'), /Original fixture/);
+    await assert.rejects(readFile(join(project, originalSteps.at(-1).path)), { code: 'ENOENT' });
   });
 }
