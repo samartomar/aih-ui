@@ -3,6 +3,7 @@ import { originRow, recipePreparation } from './recipe-setup.js';
 import { planPreview, simulatedExample } from './plan-preview.js';
 import { diagnostics, note, reviewedChange } from './reviewed-change.js';
 import { installedRecovery, installStateLabel, interruptedExplanation } from './installed-recovery.js';
+import { pluginComparison, programEvidence } from './native-client.js';
 
 const list = rows => {
   const view = node('ul');
@@ -162,17 +163,16 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
       nativeOutput.append(facts([['Loading observation', result.status], ['Proof scope', result.scope],
         ['Host platform', result.host && result.host.os + ' ' + result.host.arch],
         ['Hooks', result.hooks], ['MCP', result.mcp],
-        ['Model turn', result.modelTurnRequested === false ? 'No model turn requested' : null]]));
+        ['Model turn', result.modelTurnRequested === false ? 'No model turn requested' : null]]),
+        ...programEvidence(result.program));
       if (result.reason) nativeOutput.append(hint(result.reason));
       for (const definition of result.definitions ?? []) nativeOutput.append(hint(
         [definition.id, definition.state, definition.clientVersions?.join(', ')].filter(Boolean).join(' · ')));
       if (result.status === 'observed') {
-        nativeOutput.append(list(result.plugins.map(plugin => [plugin.name, plugin.source].filter(Boolean).join(' · '))));
-        if (result.managedPlugins?.length) nativeOutput.append(list(result.managedPlugins.map(plugin =>
-          [plugin.managementId, plugin.status].join(' · '))));
-        else nativeOutput.append(hint('No managed plugin folder was tied to this loading observation.'));
-        nativeOutput.append(hint('First-task evidence is unavailable for this check.'));
+        nativeOutput.append(list(result.plugins.map(plugin => [plugin.name, plugin.source, plugin.version].filter(Boolean).join(' · '))));
       }
+      nativeOutput.append(pluginComparison(result));
+      if (result.status === 'observed') nativeOutput.append(hint('First-task evidence is unavailable for this check.'));
       status.textContent = 'Native client check finished.';
     } catch (error) {
       if (!api.signal.aborted) status.textContent = error.message;
