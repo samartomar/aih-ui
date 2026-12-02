@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -15,15 +15,21 @@ const programSha256 = 'a'.repeat(64);
 async function fixture(t, {
   memberState = 'matching', version = '1.2.3', manifestState = 'matching', manifestVersion = '1.2.3',
   probes = '1', observation = 'complete', reports = 1, programFields = ['path', 'sha256'],
+  editDuringProbe = false, editAfterManifestCheck = 0,
 } = {}) {
   const base = await mkdtemp(join(tmpdir(), 'aih-native-comparison-'));
   t.after(() => rm(base, { recursive: true, force: true }));
   const project = join(base, 'project');
   const folder = join(project, 'plugins', 'example');
   const manifestPath = 'plugins/example/.claude-plugin/plugin.json';
+  const manifestFile = join(project, manifestPath);
+  const installedManifest = JSON.stringify({ name: 'example', version: manifestVersion });
+  const readmePath = 'plugins/example/README.md';
+  const readme = join(project, readmePath);
+  const installedReadme = 'An installed plugin\n';
   await mkdir(dirname(join(project, manifestPath)), { recursive: true });
-  await writeFile(join(project, manifestPath), JSON.stringify({ name: 'example', version: manifestVersion }));
-  await writeFile(join(folder, 'README.md'), 'An installed plugin\n');
+  await writeFile(manifestFile, installedManifest);
+  await writeFile(readme, installedReadme);
 
   // This public Core export returns fixture evidence. It never starts a program.
   const packageRoot = join(base, 'node_modules', '@aihq', 'core');
@@ -38,11 +44,22 @@ async function fixture(t, {
   const plugins = Array.from({ length: reports }, () => ({ path: folder, source: 'example@fixture', name: 'example', version }));
   const readback = { status: 'observed', client: program, scope: 'plugin-control-readback', hooks: 'disabled', mcp: 'disabled',
     modelTurnRequested: false, plugins };
-  await writeFile(join(packageRoot, 'runtime.mjs'), 'export const observeClaudePlugins = async () => (' + JSON.stringify(readback) + ');');
-  const core = { list: async () => ({
-    status: 'ok', observation, entries: [{ managementId: 'example-install', clis: ['claude-code'],
-      members: [{ path: manifestPath, state: manifestState }, { path: 'plugins/example/README.md', state: memberState }] }],
-  }) };
+  const edit = editDuringProbe ? 'await writeFile(' + JSON.stringify(readme) + ', "Edited while reading the plugin list");' : '';
+  await writeFile(join(packageRoot, 'runtime.mjs'), `
+import { writeFile } from 'node:fs/promises';
+export const observeClaudePlugins = async () => {
+  ${edit}
+  return ${JSON.stringify(readback)};
+};`);
+  let listCalls = 0;
+  const core = { list: async () => {
+    const manifest = await readFile(manifestFile, 'utf8');
+    if (++listCalls === editAfterManifestCheck) await writeFile(manifestFile, JSON.stringify({ name: 'example', version: '2.0.0' }));
+    return { status: 'ok', observation, entries: [{ managementId: 'example-install', clis: ['claude-code'],
+      members: [{ path: manifestPath, state: manifest === installedManifest ? manifestState : 'changed-by-you' }, {
+        path: readmePath, state: await readFile(readme, 'utf8') === installedReadme ? memberState : 'changed-by-you',
+      }] }] };
+  } };
 
   const oldProbes = process.env.AIH_CLIENT_PROBES;
   process.env.AIH_CLIENT_PROBES = probes;
@@ -57,6 +74,9 @@ async function fixture(t, {
     assert.equal(url, '/api/approved-personal-observe-native');
     const { client, binding } = JSON.parse(options.body);
     assert.equal(binding, project);
+    if (editDuringProbe) await writeFile(readme, installedReadme);
+    if (editAfterManifestCheck) await writeFile(manifestFile, installedManifest);
+    listCalls = 0;
     const result = await projectNativeObservation({ consumer: base, core, harness: {}, inventoryProject: project, client });
     requests.push(result);
     return { json: async () => result };
@@ -70,8 +90,6 @@ async function fixture(t, {
   for (const view of [preview, diagnostics]) {
     assert.equal(button(view, check).disabled, false);
     button(view, check).click();
-  }
-  for (const view of [preview, diagnostics]) {
     // Wait for the real host adapter's filesystem reads and the public check to finish.
     for (let i = 0; i < 100 && !view.textContent.includes('Native client check finished.'); i++) await settle();
     assert.match(view.textContent, /Native client check finished\./);
@@ -107,6 +125,34 @@ test('a changed installed file differs even when the client reports the expected
     assert.match(fact(view, 'Installed file states'), /1 changed/);
   }
   for (const result of requests) assert.equal(result.managedPlugins[0].comparison, 'differs');
+});
+
+test('an installed file edited during the client readback no longer matches', async t => {
+  const { preview, diagnostics, requests } = await fixture(t, { editDuringProbe: true });
+  for (const view of [preview, diagnostics]) {
+    assert.equal(fact(view, 'Comparison'), 'The installed files or reported plugin differ from the recorded plugin.');
+    assert.equal(fact(view, 'Loaded version'), '1.2.3');
+  }
+  for (const result of requests) assert.equal(result.managedPlugins[0].comparison, 'differs');
+});
+
+test('a manifest edited after the file check cannot supply the expected version', async t => {
+  const { preview, diagnostics } = await fixture(t, { editAfterManifestCheck: 1, version: '2.0.0' });
+  for (const view of [preview, diagnostics]) {
+    assert.equal(fact(view, 'Expected plugin'), undefined);
+    assert.equal(fact(view, 'Loaded version'), '2.0.0');
+    assert.equal(fact(view, 'Comparison'), 'The installed files or reported plugin differ from the recorded plugin.');
+  }
+});
+
+test('a manifest that changes during the final check leaves the comparison unobserved', async t => {
+  const { preview, diagnostics } = await fixture(t, { editAfterManifestCheck: 2, version: '2.0.0' });
+  for (const view of [preview, diagnostics]) {
+    assert.equal(fact(view, 'Expected plugin'), undefined);
+    assert.equal(fact(view, 'Loaded version'), '2.0.0');
+    assert.equal(fact(view, 'Comparison'), 'Not observed.');
+    assert.match(fact(view, 'Comparison detail'), /manifest could not be confirmed/);
+  }
 });
 
 test('another version is shown when the same plugin is reported from its unchanged installed folder', async t => {

@@ -7,6 +7,25 @@ import { projectInventory } from './project-review.mjs';
 
 const reportedText = value => typeof value === 'string' && value.trim() ? value : undefined;
 const differentContent = 'loaded plugin or installed files differ from the expected plugin';
+const manifestPattern = /(?:^|[\\/])\.claude-plugin[\\/]plugin\.json$/;
+
+function pluginManifest(project, client, entry) {
+  if (entry.clis?.length && !entry.clis.includes(client)) return null;
+  const manifest = entry.localPlugin?.files?.find(file => manifestPattern.test(file))
+    ?? entry.members?.find(member => manifestPattern.test(member.path))?.path;
+  return manifest ? resolve(project, manifest) : null;
+}
+
+function manifestState(project, entry, manifestPath) {
+  const recorded = (entry.members ?? []).filter(member => relative(resolve(project, member.path), manifestPath) === '');
+  return recorded.length === 1 ? recorded[0].state : undefined;
+}
+
+async function managedPluginFolder(project, manifestPath) {
+  const folder = await realpath(dirname(dirname(manifestPath))).catch(() => null);
+  const inside = folder && relative(project, folder);
+  return inside && !inside.startsWith('..') && !isAbsolute(inside) ? folder : null;
+}
 
 export async function projectNativeObservation({ consumer, core, harness, inventoryProject, client }) {
   const host = { os: process.platform, arch: process.arch };
@@ -18,8 +37,20 @@ export async function projectNativeObservation({ consumer, core, harness, invent
   const { api } = await loadPublic(consumer, '@aihq/core', './harness/runtime');
   if (typeof api.observeClaudePlugins !== 'function') return { status:'unavailable', client, host, definitions,
     reason:'This Core build does not publish Claude Code plugin observation.' };
-  const inventory = await projectInventory(core, inventoryProject);
   const read = await api.observeClaudePlugins({ project: inventoryProject, home: homedir() });
+  let inventory = await projectInventory(core, inventoryProject);
+  const manifests = new Map();
+  if (read.status === 'observed' && inventory.status === 'ready') {
+    // Core's inventory supplies file states without digests. Require the manifest bytes
+    // to agree on both sides of the final file-state check.
+    for (const entry of inventory.entries) {
+      const path = pluginManifest(inventoryProject, client, entry);
+      if (path && manifestState(inventoryProject, entry, path) === 'matching' && await managedPluginFolder(inventoryProject, path)) {
+        manifests.set(path, await readFile(path).catch(() => null));
+      }
+    }
+    if (manifests.size) inventory = await projectInventory(core, inventoryProject);
+  }
   const program = {};
   for (const key of ['path', 'sha256']) {
     const value = reportedText(read.client?.[key]);
@@ -31,14 +62,11 @@ export async function projectNativeObservation({ consumer, core, harness, invent
   const folders = await Promise.all(read.plugins.map(plugin => typeof plugin.path === 'string' && isAbsolute(plugin.path)
     ? realpath(plugin.path).catch(() => null) : null));
   result.managedPlugins = [];
-  const manifestPattern = /(?:^|[\\/])\.claude-plugin[\\/]plugin\.json$/;
   for (const entry of inventory.entries) {
-    // A plugin Core installed here: its recorded local plugin files, or any member that is a plugin manifest.
-    const manifest = entry.localPlugin?.files?.find(file => manifestPattern.test(file)) ?? entry.members?.find(member => manifestPattern.test(member.path))?.path;
-    if (!manifest || (entry.clis?.length && !entry.clis.includes(client))) continue;
-    const managedFolder = await realpath(resolve(inventoryProject, dirname(dirname(manifest)))).catch(() => null);
-    const inside = managedFolder && relative(inventoryProject, managedFolder);
-    if (!inside || inside.startsWith('..') || isAbsolute(inside)) continue;
+    const manifestPath = pluginManifest(inventoryProject, client, entry);
+    if (!manifestPath) continue;
+    const managedFolder = await managedPluginFolder(inventoryProject, manifestPath);
+    if (!managedFolder) continue;
     const matched = read.plugins.filter((_, index) => folders[index] && relative(managedFolder, folders[index]) === '');
     const report = matched.length === 1 ? matched[0] : null;
     const members = entry.members ?? [];
@@ -48,18 +76,21 @@ export async function projectNativeObservation({ consumer, core, harness, invent
       comparison: 'not-observed', files: states,
       ...(report && { plugin: report.source, loaded: { name: reportedText(report.name), version: reportedText(report.version) } }) };
     // Use the manifest for the expected version only when Core verified the file it recorded.
-    const manifestPath = resolve(inventoryProject, manifest);
-    const recorded = members.filter(member => relative(resolve(inventoryProject, member.path), manifestPath) === '');
-    if (recorded.length !== 1 || recorded[0].state !== 'matching') {
-      const recordedState = recorded.length === 1 ? recorded[0].state : undefined;
+    const recordedState = manifestState(inventoryProject, entry, manifestPath);
+    if (recordedState !== 'matching') {
       if (recordedState === 'changed-by-you' || recordedState === 'missing') {
         row.pinnedContent = 'the files differ: the installed plugin manifest ' +
           (recordedState === 'missing' ? 'Core recorded is missing' : 'differs from what Core recorded') + ', so nothing can be compared';
       } else row.pinnedContent = 'the files could not be compared: Core did not record or did not check the installed plugin manifest';
     } else {
       try {
-        const declared = JSON.parse(await readFile(manifestPath, 'utf8'));
-        row.expected = { name: reportedText(declared?.name), version: reportedText(declared?.version) };
+        const bytes = await readFile(manifestPath);
+        const before = manifests.get(manifestPath);
+        if (!before || !bytes.equals(before)) row.pinnedContent = 'The installed plugin manifest could not be confirmed during the file check.';
+        else {
+          const declared = JSON.parse(bytes.toString('utf8'));
+          row.expected = { name: reportedText(declared?.name), version: reportedText(declared?.version) };
+        }
       } catch { row.pinnedContent = 'the installed plugin manifest could not be read'; }
     }
     const { loaded, expected } = row;
