@@ -115,11 +115,12 @@ function knownReview(review, pin, action) {
   if (action.direction === 'on') return Object.keys(step).every(key => stepKeys.includes(key)) &&
     step.op === 'remove' && step.effect === 'remove-file' && step.managementId === action.managementId &&
     samePath(step.path, join(pin.path, '.codex', 'config.toml'));
+  const block = '[[skills.config]]\nname = "' + action.name + '"\nenabled = false\n';
   return Object.keys(step).every(key => switchKeys.includes(key)) && step.op === 'switch-off' &&
     ['create-file', 'replace-file', 'already-satisfied'].includes(step.effect) && step.root === 'user' && step.path === config &&
     step.framework === action.framework && step.item === action.item && step.plugin === action.plugin &&
     step.cli === 'codex' && step.clis?.length === 1 && step.clis[0] === 'codex' && step.format === 'toml' && step.key === action.item &&
-    step.entry === '[[skills.config]]\nname = "' + action.name + '"\nenabled = false\n';
+    (step.entry === block || step.entry === block.replaceAll('\n', '\r\n'));
 }
 
 /** The host holds exactly one reviewed Codex config change at a time. */

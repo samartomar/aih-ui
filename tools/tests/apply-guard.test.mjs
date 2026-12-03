@@ -343,17 +343,25 @@ test('a recorded Codex skill can be switched off after a separate home confirmat
     use: async (code, identity) => code === 'review-code' && identity.id === issued.id && identity.digest === issued.digest };
   const api = apis.personal({ ...options, home: { status: 'on', path: home, dev, ino, codes } });
   const homeAllowed = async () => true;
-  const prepared = await api.prepare({ ...base, binding: folder, items: [], scope: 'user', operation: 'remove', managementId: 'one',
+  const prepare = () => api.prepare({ ...base, binding: folder, items: [], scope: 'user', operation: 'remove', managementId: 'one',
     options: { item: 'one.skill.a', removalChoice: 'switch-off' }, homeAllowed });
-  assert.equal(prepared.status, 'ready', JSON.stringify(prepared));
-  assert.equal(prepared.home.path, home);
-  const binding = { id: prepared.id, reviewDigest: 'digest', session, confirmed: true, homeAllowed };
-  assert.equal((await api.apply(binding)).code, 'HOME_CONFIRMATION_REQUIRED');
-  assert.equal((await api.confirmHome({ ...binding, home, code: 'wrong' })).code, 'HOME_CODE_REQUIRED');
-  assert.ok(!state.calls.includes('apply'));
-  const confirmation = await api.confirmHome({ ...binding, home, code: 'review-code' });
-  assert.equal(confirmation.status, 'confirmed');
-  assert.equal((await api.apply({ ...binding, homeConfirmation: confirmation.homeConfirmation })).status, 'applied');
+  const lines = state.steps[0].entry.split('\n');
+  for (const ending of ['\n', '\r\n']) {
+    state.steps[0].entry = lines.join(ending);
+    const callsBefore = state.calls.filter(call => call === 'apply').length;
+    const prepared = await prepare();
+    assert.equal(prepared.status, 'ready', JSON.stringify(prepared));
+    assert.equal(prepared.home.path, home);
+    const binding = { id: prepared.id, reviewDigest: 'digest', session, confirmed: true, homeAllowed };
+    assert.equal((await api.apply(binding)).code, 'HOME_CONFIRMATION_REQUIRED');
+    assert.equal((await api.confirmHome({ ...binding, home, code: 'wrong' })).code, 'HOME_CODE_REQUIRED');
+    assert.equal(state.calls.filter(call => call === 'apply').length, callsBefore);
+    const confirmation = await api.confirmHome({ ...binding, home, code: 'review-code' });
+    assert.equal(confirmation.status, 'confirmed');
+    assert.equal((await api.apply({ ...binding, homeConfirmation: confirmation.homeConfirmation })).status, 'applied');
+  }
+  state.steps[0].entry += 'something_unreviewed = true\r\n';
+  assert.equal((await prepare()).status, 'review-only');
 });
 
 test('an Enterprise folder is refused at preview and Prepare unless the policy lists its kinds', async t => {
