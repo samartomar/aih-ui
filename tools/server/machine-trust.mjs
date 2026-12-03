@@ -84,14 +84,13 @@ export function createMachineTrust({ consumer, managed = () => false, disposable
     const answer = await worker.prepared;
     if (worker !== active || !answer?.prepared) { await close(); return unavailable('Core could not prepare this machine trust operation.'); }
     const { prepared, guidance } = answer;
-    const result = request.removal ? shown(prepared, { entries: removalEntries(prepared) }) :
-      { status: prepared.status, code: prepared.code, reason: prepared.reason, problems: prepared.problems, review: prepared.review, guidance };
+    const result = { status: prepared.status, code: prepared.code, reason: prepared.reason, problems: prepared.problems, review: prepared.review, guidance,
+      ...(request.removal && { entries: removalEntries(prepared) }) };
     if (!prepared.handle) { await close(); return result; }
     const id = randomUUID();
     held = { id, digest: prepared.review.reviewDigest, session, role, timer: setTimeout(close, REVIEW_LIFETIME_MS) };
     held.timer.unref();
-    const { applyRefused, ...applicable } = result;
-    return { ...applicable, id };
+    return { ...result, id };
   }
 
   async function apply(input, session, role) {

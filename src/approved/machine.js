@@ -233,14 +233,14 @@ function programSteps(review) {
 
 const reviewNotice = 'Review only. The Workbench does not offer Apply for machine trust.';
 
-function reviewPanel(container, result) {
+function reviewPanel(container, result, executionOffered) {
   container.replaceChildren();
   const problems = [...(result.problems ?? []), ...(result.review?.environment?.unavailable ?? [])];
   // The status line above already names Core's answer and its reason.
   container.append(facts([['Core preparation', result.status]]));
   if (result.review) container.append(reviewFacts(result.review), ...trustLines(result.review), effectLines(result.review), programSteps(result.review));
   if (result.entries?.length) container.append(group('Entries in this review', result.entries.map(entry => [entry.managementId, entry.disposition, entry.status, entry.reason].filter(Boolean).join(' · ')), ''));
-  if (!result.id) container.append(hint(result.applyRefused?.reason ?? reviewNotice));
+  if (!result.id) container.append(hint(result.applyRefused?.reason ?? (executionOffered ? 'Apply is unavailable for this review.' : reviewNotice)));
   if (problems.length) container.append(group('Refusals and prerequisites', problems.map(row => [row.reason ?? row.code, row.path, row.message].filter(Boolean).join(' · ')), ''));
   if (result.review?.conflicts?.length) container.append(group('Conflicts', result.review.conflicts.map(row => [row.kind, row.path].filter(Boolean).join(' · ')), ''));
   const guidance = (result.guidance?.items ?? []).map(row => row.summary).filter(Boolean);
@@ -248,8 +248,10 @@ function reviewPanel(container, result) {
   if (result.review) container.append(disclosure('Core review details', node('pre', JSON.stringify(result.review, null, 2))));
 }
 
-function approvalControls(api, { result, status, label, completed, afterApply }) {
+function approvalControls(api, { result, status, label, completed, afterApply, current }) {
   const panel = node('form', null, 'ix-stack');
+  panel.method = 'post';
+  panel.action = '/api/machine-trust';
   const submit = node('button', label, 'ix-primary');
   submit.type = 'submit';
   submit.disabled = true;
@@ -265,13 +267,13 @@ function approvalControls(api, { result, status, label, completed, afterApply })
     status.textContent = label + '…';
     try {
       const answer = await machine({ action: 'apply', id: result.id, reviewDigest: result.review.reviewDigest, confirmed: true }, api.signal);
-      if (api.signal.aborted) return;
+      if (api.signal.aborted || !current()) return;
       status.textContent = answer.status === 'applied' ? completed : answer.reason ?? 'Core reported ' + answer.status + '.';
       if (answer.steps?.length) panel.append(group('Core reported', answer.steps.map(step =>
-        [step.managementId, step.application?.status, step.verification?.status].filter(Boolean).join(' · ')), ''));
+        [step.managementId, step.application, step.verification?.status].filter(Boolean).join(' · ')), ''));
       await afterApply?.();
     } catch {
-      if (!api.signal.aborted) status.textContent = 'The host did not confirm the result. Inspect effective trust and Core’s records before preparing again.';
+      if (!api.signal.aborted && current()) status.textContent = 'The host did not confirm the result. Inspect effective trust and Core’s records before preparing again.';
     }
   });
   return panel;
@@ -288,11 +290,11 @@ async function review(api, { button, status, output, certificate, request, send 
     const applicable = result.id && approval;
     status.textContent = ['Core preparation', result.status, result.reason ?? result.code, applicable ? 'Ready for review' : 'Preview only'].filter(Boolean).join(' · ');
     rejected = result.code === 'CERTIFICATE_INPUT_INVALID';
-    reviewPanel(output, { ...result, id: applicable ? result.id : undefined });
-    if (applicable) output.append(approvalControls(api, { ...approval, result, status }));
+    reviewPanel(output, { ...result, id: applicable ? result.id : undefined }, approval);
+    if (applicable) output.append(approvalControls(api, { ...approval, result, status, current }));
     shown?.(result);
   } catch (error) {
-    if (api.signal.aborted) return;
+    if (api.signal.aborted || !current()) return;
     rejected = error.certificate === true;
     status.textContent = error instanceof TypeError ? 'The host did not answer this review.' : error.message;
   } finally {
@@ -326,12 +328,13 @@ function inventorySection(api, disposable) {
   const list = node('div', null, 'ix-stack');
   const status = live(hint(''));
   const output = node('div', null, 'ix-stack');
-  async function refresh({ showStatus = true } = {}) {
+  async function refresh({ showStatus = true, clearReview = true } = {}) {
     let answer;
     try { answer = await machine({ action: 'inventory' }, api.signal); }
     catch { if (!api.signal.aborted) status.textContent = 'The host did not answer.'; return; }
     if (api.signal.aborted) return;
     list.replaceChildren();
+    if (clearReview) output.replaceChildren();
     if (answer.status !== 'ok') { status.textContent = answer.reason ?? 'Core could not list what it manages.'; return; }
     if (showStatus) status.textContent = answer.entries.length ? 'Core manages ' + answer.entries.length + ' repair or export on this account.' : 'Core manages no repair or certificate export on this account.';
     for (const entry of answer.entries) {
@@ -339,7 +342,7 @@ function inventorySection(api, disposable) {
       row.append(node('h5', entry.managementId), group('Members', entry.members.map(member => [member.kind, member.pointer ?? member.path, member.state].filter(Boolean).join(' · ')), 'No member.'));
       const preview = action('Preview removal of ' + entry.managementId, () => review(api, { button: preview, status, output,
         request: () => ({ action: 'prepare-removal', managementId: entry.managementId }),
-        approval: disposable() && { label: 'Apply removal', completed: 'Removal applied.', afterApply: () => refresh({ showStatus: false }) } }));
+        approval: disposable() && { label: 'Apply removal', completed: 'Removal applied.', afterApply: () => refresh({ showStatus: false, clearReview: false }) } }));
       row.append(preview);
       list.append(row);
     }
