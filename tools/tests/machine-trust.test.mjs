@@ -42,7 +42,7 @@ async function fixture(t, { mode = '' } = {}) {
 export const observeClaudePlugins = async () => { appendFileSync(process.env.AIH_TEST_LOG, JSON.stringify(['observe']) + '\\n'); return { status: 'observed', plugins: [] }; };`,
     '.': `
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const log = (...row) => appendFileSync(process.env.AIH_TEST_LOG, JSON.stringify(row) + '\\n');
 const staged = new Set();
@@ -65,8 +65,17 @@ export const prepare = (request, controls) => answer('prepare', request, control
   steps: ${JSON.stringify([...setx])}.includes(request.repair + '/' + request.targets?.[0]) ? [write, run] : [write], environment: { repair: request.repair, targets: request.targets } } });
 export const prepareRemoval = (request, controls) => answer('prepareRemoval', request, controls, { status: 'ok', handle: {},
   entries: [{ managementId: request.removals[0].managementId, disposition: 'prepared' }], review: { request: 'removal', scope: 'user', reviewDigest: 'b'.repeat(64), steps: [write] } });
-export async function apply() { log('apply'); return { status: 'ok', completion: 'complete' }; }
-export async function list() { return { status: 'ok', observation: 'complete', entries: [] }; }
+export async function apply(handle, approval) {
+  log('apply', approval);
+  const file = join(process.env.AIH_TEST_HOME, '.aih', 'ca.pem');
+  if (approval.reviewDigest === 'a'.repeat(64)) writeFileSync(file, 'applied CA');
+  else rmSync(file);
+  return { status: 'ok', completion: 'complete', reviewDigest: approval.reviewDigest };
+}
+export async function list() {
+  const path = join(process.env.AIH_TEST_HOME, '.aih', 'ca.pem');
+  return { status: 'ok', observation: 'complete', entries: existsSync(path) ? [{ managementId: 'node-npm-ca', members: [{ kind: 'file', path, state: 'matching' }] }] : [] };
+}
 export async function verifyMacosSession() { log('verify'); return { status: 'incomplete' }; }
 ` });
   Object.assign(process.env, { AIH_TEST_HOME: home, AIH_TEST_LOG: log, AIH_TEST_MODE: mode });
@@ -74,7 +83,9 @@ export async function verifyMacosSession() { log('verify'); return { status: 'in
   const calls = async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line));
   const snapshot = async () => Object.fromEntries((await Promise.all([home, project].map(async root => (await readdir(root, { recursive: true, withFileTypes: true }))
     .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name))))).flat().sort().map(file => [relative(base, file), file]));
-  const bytes = async () => JSON.stringify(await Promise.all(Object.entries(await snapshot()).map(async ([name, file]) => [name, createHash('sha256').update(await readFile(file)).digest('hex')])));
+  const bytes = async ({ includeWork = true } = {}) => JSON.stringify(await Promise.all(Object.entries(await snapshot())
+    .filter(([name]) => includeWork || !name.replaceAll('\\', '/').startsWith('home/.aih/core/work/'))
+    .map(async ([name, file]) => [name, createHash('sha256').update(await readFile(file)).digest('hex')])));
   return { consumer, calls, bytes };
 }
 const gone = path => assert.rejects(readFile(path), { code: 'ENOENT' });
@@ -85,7 +96,7 @@ async function repairPage(t, consumer, options = {}) {
   const server = createServer((request, response) => adapter.handle(request, response, new URL(request.url, 'http://x').pathname));
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   const origin = 'http://127.0.0.1:' + server.address().port, real = globalThis.fetch, sent = [];
-  t.after(() => { globalThis.fetch = real; server.closeAllConnections(); server.close(); });
+  t.after(async () => { globalThis.fetch = real; server.closeAllConnections(); server.close(); await adapter.close(); });
   const { signal, leave } = page();
   globalThis.location = { hash: '#intake/individual/diagnostics' };
   let waiting;
@@ -100,10 +111,10 @@ async function repairPage(t, consumer, options = {}) {
   const view = trustRepairControls({ signal, data: {}, fullData: {} });
   view.open = true;
   view.dispatchEvent(new Event('toggle'));
-  const idle = async () => { await waiting?.catch(() => {}); await new Promise(done => setTimeout(done, 20)); };
+  const idle = async () => { await Promise.resolve(); await waiting?.catch(() => {}); await new Promise(done => setTimeout(done, 20)); };
   await idle();
   const certificate = labelled(view, 'Public CA certificate');
-  return { view, sent, leave, post: async (path, body) => (await real(origin + path, { method: 'POST', body: JSON.stringify(body),
+  return { view, sent, leave, idle, close: adapter.close, post: async (path, body) => (await real(origin + path, { method: 'POST', body: JSON.stringify(body),
     headers: { origin, 'content-type': 'application/json', 'x-aih-client': session } })).json(),
   async preview(repair, target, route, pem) {
     labelled(view, 'Repair').set(repair);
@@ -177,6 +188,42 @@ for (const mode of ['blocked', 'fails']) test(`a repair preview that Core ${mode
   await gone((await calls())[0][2]);
 });
 
+test('an Enterprise User applies and removes through the page after approving each review', async t => {
+  const { consumer, bytes, calls } = await fixture(t);
+  const before = await bytes();
+  const { view, preview, idle, sent, post, close } = await repairPage(t, consumer,
+    { managed: true, role: () => 'enterprise', disposableMachineTrust: true });
+  async function approve(label) {
+    const submit = button(view, label);
+    assert.equal(submit.disabled, true);
+    const before = (await calls()).filter(([name]) => name === 'apply').length;
+    submit.parent.dispatchEvent(new Event('submit', { cancelable: true }));
+    await idle();
+    assert.equal((await calls()).filter(([name]) => name === 'apply').length, before);
+    submit.parent.querySelector('input').tick();
+    assert.equal(submit.disabled, false);
+    submit.parent.dispatchEvent(new Event('submit', { cancelable: true }));
+    await idle();
+    const { answer } = sent.findLast(({ input }) => input.action === 'apply');
+    assert.equal(answer.status, 'applied');
+    return answer;
+  }
+  const prepared = await preview('node-npm-ca', 'npm', 'file', publicCa);
+  assert.ok(prepared.id);
+  const refused = await post('/api/machine-trust', { action: 'apply', id: prepared.id, confirmed: true, reviewDigest: prepared.review.reviewDigest });
+  assert.equal(refused.code, 'REVIEW_REQUIRED');
+  assert.equal((await approve('Apply reviewed repair')).reviewDigest, prepared.review.reviewDigest);
+  assert.notEqual(await bytes(), before);
+  if (!button(view, 'Preview removal of node-npm-ca')) { button(view, 'Show what Core manages').click(); await idle(); }
+  button(view, 'Preview removal of node-npm-ca').click();
+  await idle();
+  assert.match(view.textContent, /Ready for review/);
+  assert.equal((await approve('Apply removal')).reviewDigest, 'b'.repeat(64));
+  assert.match(view.textContent, /Removal applied/);
+  assert.equal(await bytes(), before);
+  await close();
+});
+
 test('a repair preview whose page is left meanwhile leaves nothing behind', async t => {
   const { consumer, calls, bytes } = await fixture(t, { mode: 'slow' });
   const before = await bytes();
@@ -196,6 +243,54 @@ test('the administrator refusal comes from the session, never from the request',
   assert.equal((await machine.run({ ...apply, role: 'admin' }, session, 'enterprise')).code, 'REVIEW_ONLY');
   assert.equal((await machine.run({ ...apply, role: 'admin' }, session)).code, 'REVIEW_ONLY');
   assert.deepEqual(await calls(), []);
+});
+
+test('an operator-enabled host applies and removes only the repair bound to its current user review', async t => {
+  const { consumer, calls, bytes } = await fixture(t);
+  const before = await bytes();
+  const { view, preview, post, close } = await repairPage(t, consumer, { disposableMachineTrust: true });
+  const prepared = await preview('node-npm-ca', 'npm', 'file', publicCa);
+  assert.ok(prepared.id, JSON.stringify(prepared));
+  assert.equal(await bytes({ includeWork: false }), before);
+  assert.ok(button(view, 'Apply reviewed repair'));
+  const apply = { action: 'apply', id: prepared.id, reviewDigest: prepared.review.reviewDigest, confirmed: true };
+  for (const wrong of [{}, { ...apply }, { ...apply, reviewDigest: 'b'.repeat(64) }]) {
+    // This HTTP client has a different Workbench session from the page that opened the review.
+    assert.equal((await post('/api/machine-trust', wrong)).status === 'applied', false);
+  }
+  assert.ok(!(await calls()).some(([name]) => name === 'apply'));
+  await close();
+  assert.equal(await bytes(), before);
+  const machine = createMachineTrust({ consumer, disposableMachineTrust: true });
+  t.after(() => machine.close());
+  const review = await machine.run({ action: 'prepare-repair', repair: 'node-npm-ca', target: 'npm', route: 'file', certificate: publicCa }, session);
+  const approval = { ...apply, id: review.id, reviewDigest: review.review.reviewDigest };
+  assert.equal((await machine.run({ ...approval, confirmed: false }, session)).status === 'applied', false);
+  assert.equal((await machine.run({ ...approval, reviewDigest: 'x' }, session)).status === 'applied', false);
+  assert.equal((await machine.run(approval, session)).status, 'applied');
+  assert.notEqual(await bytes(), before);
+  assert.equal((await machine.run(approval, session)).status === 'applied', false);
+  const removal = await machine.run({ action: 'prepare-removal', managementId: 'node-npm-ca' }, session);
+  assert.equal((await machine.run({ action: 'apply', id: removal.id, reviewDigest: removal.review.reviewDigest, confirmed: true }, session)).status, 'applied');
+  assert.equal(await bytes(), before);
+});
+
+test('the guest operator selects the JVM baseline and an explicit Node OS probe uses only the published registry selector', async t => {
+  const { consumer, calls } = await fixture(t);
+  const configured = process.env.AIH_MACHINE_JKS;
+  process.env.AIH_MACHINE_JKS = join(consumer, 'guest-baseline.jks');
+  t.after(() => { if (configured === undefined) delete process.env.AIH_MACHINE_JKS; else process.env.AIH_MACHINE_JKS = configured; });
+  const machine = createMachineTrust({ consumer, disposableMachineTrust: true });
+  t.after(() => machine.close());
+  const preview = input => machine.run({ action: 'prepare-repair', route: 'file', ...input }, session);
+  await preview({ repair: 'jvm-ca', target: 'maven', baselineStore: 'browser-path' });
+  await preview({ repair: 'node-os-trust', target: 'node', probeRegistry: true, originId: 'browser-origin' });
+  const [[, jvm], [, node]] = await calls();
+  assert.deepEqual(jvm.inputs, { baselineStore: process.env.AIH_MACHINE_JKS });
+  assert.deepEqual(node.inputs, { originId: 'npm-registry' });
+  assert.equal(node.network, 'declared');
+  assert.equal(node.route, undefined);
+  await machine.close();
 });
 
 test('bad input never reaches Core', async t => {

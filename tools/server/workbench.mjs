@@ -25,7 +25,7 @@ import { toolInspectionSummary, toolsSummary } from './tools-summary.mjs';
 const UI_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 // The ordinary preview and its regression share this composition boundary.
-export async function createWorkbench({ consumerDir, runDir, summary, settingsPath, coreState, frameworkFixtureInventories, enterpriseGithubOptions }) {
+export async function createWorkbench({ consumerDir, runDir, summary, settingsPath, coreState, frameworkFixtureInventories, enterpriseGithubOptions, disposableMachineTrust = false }) {
   const project = process.env.AIH_CONSUMER_PROJECT;
   const entryDirectory = (settingsPath ?? SETTINGS_PATH).replace(/\.json$/, '') + '-team-entry';
   const pinnedHome = pinPluginHome();
@@ -59,7 +59,7 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
       'The host cannot open a private code folder for Codex skill changes.');
   }
   const batch = createBatchAdapter(consumerDir, { managed: () => enterpriseGithub?.hasDestination === true });
-  const report = createReportAdapter(consumerDir, { project, role: request => teamEntry.roleOf(request), managed: () => enterpriseGithub?.hasDestination === true });
+  const report = createReportAdapter(consumerDir, { project, role: request => teamEntry.roleOf(request), managed: () => enterpriseGithub?.hasDestination === true, disposableMachineTrust });
   const profiles = createPortableProfiles();
   const approvedSetup = createApprovedSetup(consumerDir, { project, env: () => catalogSets.env() });
   // Started now and answered when done, so the page can show it loading; it never delays the server.

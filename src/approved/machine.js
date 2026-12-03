@@ -233,7 +233,6 @@ function programSteps(review) {
 
 const reviewNotice = 'Review only. The Workbench does not offer Apply for machine trust.';
 
-// Shows one prepared review. Nothing here is applied, on any host or for any role.
 function reviewPanel(container, result) {
   container.replaceChildren();
   const problems = [...(result.problems ?? []), ...(result.review?.environment?.unavailable ?? [])];
@@ -241,7 +240,7 @@ function reviewPanel(container, result) {
   container.append(facts([['Core preparation', result.status]]));
   if (result.review) container.append(reviewFacts(result.review), ...trustLines(result.review), effectLines(result.review), programSteps(result.review));
   if (result.entries?.length) container.append(group('Entries in this review', result.entries.map(entry => [entry.managementId, entry.disposition, entry.status, entry.reason].filter(Boolean).join(' · ')), ''));
-  container.append(hint(result.applyRefused?.reason ?? reviewNotice));
+  if (!result.id) container.append(hint(result.applyRefused?.reason ?? reviewNotice));
   if (problems.length) container.append(group('Refusals and prerequisites', problems.map(row => [row.reason ?? row.code, row.path, row.message].filter(Boolean).join(' · ')), ''));
   if (result.review?.conflicts?.length) container.append(group('Conflicts', result.review.conflicts.map(row => [row.kind, row.path].filter(Boolean).join(' · ')), ''));
   const guidance = (result.guidance?.items ?? []).map(row => row.summary).filter(Boolean);
@@ -249,17 +248,48 @@ function reviewPanel(container, result) {
   if (result.review) container.append(disclosure('Core review details', node('pre', JSON.stringify(result.review, null, 2))));
 }
 
+function approvalControls(api, { result, status, label, completed, afterApply }) {
+  const panel = node('form', null, 'ix-stack');
+  const submit = node('button', label, 'ix-primary');
+  submit.type = 'submit';
+  submit.disabled = true;
+  const confirmed = checkbox('I reviewed these changes for this disposable guest', false, checked => { submit.disabled = !checked; });
+  const control = confirmed.querySelector('input');
+  control.name = 'confirmed';
+  panel.setAttribute('aria-label', label);
+  panel.append(confirmed, submit);
+  panel.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled || !control.checked) return;
+    submit.disabled = control.disabled = true;
+    status.textContent = label + '…';
+    try {
+      const answer = await machine({ action: 'apply', id: result.id, reviewDigest: result.review.reviewDigest, confirmed: true }, api.signal);
+      if (api.signal.aborted) return;
+      status.textContent = answer.status === 'applied' ? completed : answer.reason ?? 'Core reported ' + answer.status + '.';
+      if (answer.steps?.length) panel.append(group('Core reported', answer.steps.map(step =>
+        [step.managementId, step.application?.status, step.verification?.status].filter(Boolean).join(' · ')), ''));
+      await afterApply?.();
+    } catch {
+      if (!api.signal.aborted) status.textContent = 'The host did not confirm the result. Inspect effective trust and Core’s records before preparing again.';
+    }
+  });
+  return panel;
+}
+
 // One review request: its status text, the rejected certificate marked and focused, and a lost connection reported.
-async function review(api, { button, status, output, certificate, request, send = machine, shown }) {
+async function review(api, { button, status, output, certificate, request, send = machine, shown, approval, current = () => true }) {
   button.disabled = true;
   output.replaceChildren();
   let rejected = false;
   try {
     const result = await send(await request(), api.signal);
-    if (api.signal.aborted) return;
-    status.textContent = ['Core preparation', result.status, result.reason ?? result.code, 'Preview only'].filter(Boolean).join(' · ');
+    if (api.signal.aborted || !current()) return;
+    const applicable = result.id && approval;
+    status.textContent = ['Core preparation', result.status, result.reason ?? result.code, applicable ? 'Ready for review' : 'Preview only'].filter(Boolean).join(' · ');
     rejected = result.code === 'CERTIFICATE_INPUT_INVALID';
-    reviewPanel(output, result);
+    reviewPanel(output, { ...result, id: applicable ? result.id : undefined });
+    if (applicable) output.append(approvalControls(api, { ...approval, result, status }));
     shown?.(result);
   } catch (error) {
     if (api.signal.aborted) return;
@@ -292,29 +322,31 @@ function certificateInput(onChange) {
   } };
 }
 
-function inventorySection(api) {
+function inventorySection(api, disposable) {
   const list = node('div', null, 'ix-stack');
   const status = live(hint(''));
   const output = node('div', null, 'ix-stack');
-  async function refresh() {
+  async function refresh({ showStatus = true } = {}) {
     let answer;
     try { answer = await machine({ action: 'inventory' }, api.signal); }
     catch { if (!api.signal.aborted) status.textContent = 'The host did not answer.'; return; }
     if (api.signal.aborted) return;
     list.replaceChildren();
     if (answer.status !== 'ok') { status.textContent = answer.reason ?? 'Core could not list what it manages.'; return; }
-    status.textContent = answer.entries.length ? 'Core manages ' + answer.entries.length + ' repair or export on this account.' : 'Core manages no repair or certificate export on this account.';
+    if (showStatus) status.textContent = answer.entries.length ? 'Core manages ' + answer.entries.length + ' repair or export on this account.' : 'Core manages no repair or certificate export on this account.';
     for (const entry of answer.entries) {
       const row = node('div', null, 'ix-stack');
       row.append(node('h5', entry.managementId), group('Members', entry.members.map(member => [member.kind, member.pointer ?? member.path, member.state].filter(Boolean).join(' · ')), 'No member.'));
       const preview = action('Preview removal of ' + entry.managementId, () => review(api, { button: preview, status, output,
-        request: () => ({ action: 'prepare-removal', managementId: entry.managementId }) }));
+        request: () => ({ action: 'prepare-removal', managementId: entry.managementId }),
+        approval: disposable() && { label: 'Apply removal', completed: 'Removal applied.', afterApply: () => refresh({ showStatus: false }) } }));
       row.append(preview);
       list.append(row);
     }
   }
   const load = action('Show what Core manages', refresh);
-  return disclosure('Review the removal of a repair or export', hint('Shows what Core would remove and what it would keep. ' + reviewNotice), load, status, list, output);
+  const details = disclosure('Review the removal of a repair or export', hint('Shows what Core would remove and what it would keep.'), load, status, list, output);
+  return { details, refresh };
 }
 
 export function trustRepairControls(api) {
@@ -326,14 +358,18 @@ export function trustRepairControls(api) {
   const status = live(hint(''));
   const platform = node('div', null, 'ix-stack');
   const certificate = certificateInput(reset);
-  let definitions = [];
-  const inventory = inventorySection(api);
+  let definitions = [], disposable = false, selection = 0, probeRegistry = false;
+  const probe = checkbox('Allow Core to test the npm registry', false, checked => { probeRegistry = checked; reset(); });
+  const jvmStore = hint('Core uses the public JDK truststore selected by the guest operator.');
+  const inventory = inventorySection(api, () => disposable);
   const preview = action('Preview repair', () => {
-    status.textContent = 'Preparing the offline repair review…';
-    return review(api, { button: preview, status, output, certificate, send: inspect, async request() {
-      const text = route.value === 'file' ? await certificate.read() : undefined;
-      return { action: 'repair', repair: repair.value, target: target.value, route: route.value, ...(text !== undefined && { certificate: text }) };
-    } });
+    const start = selection;
+    const request = { action: 'repair', repair: repair.value, target: target.value, route: route.value, ...(!probe.hidden && { probeRegistry }) };
+    status.textContent = 'Preparing the repair review…';
+    return review(api, { button: preview, status, output, certificate, send: inspect, current: () => selection === start, async request() {
+      const text = request.route === 'file' && probe.hidden ? await certificate.read() : undefined;
+      return { ...request, ...(text !== undefined && { certificate: text }) };
+    }, approval: disposable && { label: 'Apply reviewed repair', completed: 'Repair applied.', afterApply: inventory.refresh } });
   }, true);
   const effective = node('div', null, 'ix-stack');
   const effectiveStatus = live(hint(''));
@@ -353,7 +389,12 @@ export function trustRepairControls(api) {
     finally { inspectTrust.disabled = !target.value; }
   });
   function reset() {
-    certificate.element.hidden = route.value !== 'file';
+    selection++;
+    const osTrust = disposable && repair.value === 'node-os-trust';
+    probe.hidden = !osTrust;
+    jvmStore.hidden = !disposable || repair.value !== 'jvm-ca';
+    route.disabled = osTrust;
+    certificate.element.hidden = osTrust || route.value !== 'file';
     status.textContent = '';
     effectiveStatus.textContent = '';
     effective.replaceChildren();
@@ -372,9 +413,9 @@ export function trustRepairControls(api) {
   preview.disabled = true;
   inspectTrust.disabled = true;
   const fieldset = node('fieldset', null, 'ix-stack');
-  fieldset.append(node('legend', 'Repair inputs'), field('Repair', repair), field('Target', target), field('Trust route', route), certificate.element,
+  fieldset.append(node('legend', 'Repair inputs'), field('Repair', repair), field('Target', target), field('Trust route', route), certificate.element, probe, jvmStore,
     inspectTrust, effectiveStatus, effective, preview, status, output);
-  const controls = disclosure('Trust repair preview', platform, fieldset, inventory);
+  const controls = disclosure('Trust repair preview', platform, fieldset, inventory.details);
   const loaded = { done: false };
   async function load() {
     if (loaded.done) return;
@@ -385,10 +426,11 @@ export function trustRepairControls(api) {
     if (api.signal.aborted) return;
     if (answer.status !== 'ok') { status.textContent = answer.reason ?? 'Published repair definitions are unavailable.'; loaded.done = false; return; }
     definitions = answer.repairs;
+    disposable = answer.disposableMachineTrust === true;
     repair.replaceChildren(...definitions.map(entry => new Option(entry.id)));
     pickTargets();
     platform.replaceChildren(facts([['Host', [answer.platform.os, answer.platform.release, answer.platform.architecture].join(' · ')]]),
-      hint(reviewNotice + ' A repair changes this account’s own configuration or runs a program, so the exact files and steps are shown for you to decide on.'));
+      hint(disposable ? 'The operator enabled repair and removal on this disposable guest. Review the account settings and commands before approving.' : reviewNotice));
     const cells = (answer.capabilities ?? []).map(cell => [cell.definitionId, cell.target, cell.route, cell.platform.release, cell.projection].filter(Boolean).join(' · '));
     platform.append(cells.length ? disclosure('Published offline capabilities for this platform family', group('Capabilities', cells, '')) : hint('Core published no offline trust capabilities for this platform family.'));
   }

@@ -18,9 +18,9 @@ const OVERAGE = 64 * 1024;
 // A machine-trust request carries a few fields and one bounded public certificate bundle.
 const MACHINE_MAX_BYTES = 512 * 1024;
 
-export function createReportAdapter(consumerDir, { project, managed, role } = {}) {
+export function createReportAdapter(consumerDir, { project, managed, role, disposableMachineTrust } = {}) {
   let renderer = null;
-  const machine = createMachineTrust({ consumer: consumerDir, managed });
+  const machine = createMachineTrust({ consumer: consumerDir, managed, disposableMachineTrust });
   const reply = (response, code, payload) => response.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
     .end(JSON.stringify(payload));
   const refuse = (response, code, reason, message) => reply(response, code, { status: 'error', diagnostics: [{ code: reason, message }] });
@@ -38,7 +38,7 @@ export function createReportAdapter(consumerDir, { project, managed, role } = {}
   }
 
   return {
-    close() {},
+    close: machine.close,
     async handle(request, response, pathname) {
       if (!ROUTES.has(pathname)) return false;
       if (request.method !== 'POST') { refuse(response, 405, 'METHOD_NOT_ALLOWED', `${pathname} accepts POST only.`); return true; }
@@ -75,8 +75,15 @@ export function createReportAdapter(consumerDir, { project, managed, role } = {}
         try { input = JSON.parse(text); }
         catch { refuse(response, 400, 'INVALID_REQUEST', 'Choose a valid diagnostics request.'); return true; }
         try {
+          const currentRole = role?.(request);
+          const canApply = machine.canApply(currentRole);
+          if (input?.action === 'repair' && canApply) {
+            reply(response, 200, await machine.run({ ...input, action: 'prepare-repair' }, request.headers['x-aih-client'], currentRole));
+            return true;
+          }
           const result = input?.action === 'help' ? await coreCommandHelp(consumerDir, input.command) :
             await callServiceAsync(consumerDir, { op: 'approvedDiagnostics', input, hostProject: project });
+          if (input?.action === 'definitions' && canApply && result.status === 'ok') result.disposableMachineTrust = true;
           reply(response, result.ok === false ? 502 : 200, result.ok === false ?
             { status: 'failed', reason: 'Core diagnostic operation unavailable.' } : result);
         } catch { refuse(response, 502, 'DIAGNOSTICS_UNAVAILABLE', 'Core could not run this diagnostic operation.'); }

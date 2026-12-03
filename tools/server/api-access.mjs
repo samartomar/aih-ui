@@ -22,7 +22,7 @@ export const endpointAccess = new Map(Object.entries({
   ...Object.fromEntries(['prepare', 'apply', 'cancel'].map(name => ['/api/approved-batch-' + name, 'member'])),
   '/api/approved-installed': 'member',
   '/api/approved-removal-review': 'admin', // Reviews only, on an organization's host, and takes no input.
-  '/api/machine-trust': 'member', // Reviews only, on every host and for every role.
+  '/api/machine-trust': 'member', // Only the matching user session can approve a repair on an operator-enabled disposable guest.
   '/api/approved-setup': 'member',
   '/api/approved-profiles': 'read',
   '/api/approved-assessments': 'read',
