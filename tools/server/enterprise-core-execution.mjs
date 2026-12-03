@@ -15,7 +15,6 @@ import { fileManagementId, groupReviewProblem, leftOutRefusal, organizationRemov
 import { applyRefusal, ownContentDenials, preparedLimit } from './apply-guard.mjs';
 import { projectLock, replacedInputs } from './project-lock.mjs';
 import { pluginHomeApply, pluginSkillAction } from './plugin-home-apply.mjs';
-import { pluginHomePolicy } from './plugin-home-policy.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 import { affectedScope, catalogControls, heldControls, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
 import { catalogClaimMatches, catalogRemainder, changeRecoveryReviewMatches, changeRecoverySetMatches, interruptedClaim, noInterruption, originalUnavailable, projectRecoveryMatches,
@@ -30,7 +29,7 @@ const stale = reason => ({status:'rejected', reason, diagnostics:[{code:'REVIEW_
 export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, project, readPolicy, repository = projectRepository(), recoveryRecords, home }) {
   let modules, review, generation = 0;
   const lock = projectLock(project);
-  const homes = pluginHomeApply(home);
+  const homes = pluginHomeApply(home, { enterprise: true });
   const load = () => modules ??= Promise.all([
     loadPublic(consumer, '@aihq/core', '.'),
     loadPublic(consumer, '@aihq/core', './contracts'),
@@ -117,10 +116,6 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
           const action = await pluginSkillAction(core, { claim, project: bound.project, client: target.id, scope, options, managementId, operation, pin: home });
           homeChange = await homes.open(core, action, homeAllowed);
           if (homeChange?.problem) return homeChange.problem;
-          if (homeChange) {
-            const denied = await pluginHomePolicy({ contracts, reader, policy: managed, catalog, common, action });
-            if (denied) return denied;
-          }
         }
         if (options.removalChoice === 'switch-off' && !homeChange) {
           return unavailable('Choose a recorded Codex skill in a home enabled for this Enterprise User.');
@@ -214,7 +209,12 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       if (problem && (['ready', 'partial'].includes(prepared.status) || problem.kind === 'other')) {
         return {...unavailable(problem.reason), project:bound.project, operation, scope};
       }
-      const eligibleHome = homes.accepts(prepared, homeChange);
+      if (homeChange && prepared.status === 'ready' && !homes.hasAdmission(prepared.review, homeChange)) {
+        return { ...prepared, project: bound.project, source: managed.source, operation, scope,
+          status: 'review-only', code: 'CORE_PLUGIN_POLICY_UNAVAILABLE',
+          reason: 'This Core did not report organization admission for the specific Codex skill change.' };
+      }
+      const eligibleHome = homes.accepts(prepared, homeChange, contracts);
       const limit = !eligibleHome && preparedLimit(prepared, result.review, bound.project, built?.reviewOnly);
       if (limit) return { ...prepared, ...limit, project:bound.project, operation, scope, ...reviewDetails(built),
         affected:await affectedScope(core, {scope, project:bound.project, review:result.review}) };
@@ -361,7 +361,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       if (selected.recheck && !await selected.recheck()) {
         return { status:'rejected', reason:'The reviewed folder content changed. Prepare again.', diagnostics:[{ code:'REVIEW_STALE', changed:'source' }] };
       }
-      const limit = selected.home ? await homes.refusal(core, selected, homeAllowed) : applyRefusal(selected.review, selected.project);
+      const limit = selected.home ? await homes.refusal(core, contracts, selected, homeAllowed) : applyRefusal(selected.review, selected.project);
       if (limit) return limit;
       const record = selected.recoveryRecord ?? (selected.selection && !Object.keys(privateInputs ?? {}).length && await recoveryRecords?.begin(core,
         bound.project, directory, [...new Set(selected.review.steps.map(step => step.managementId).filter(Boolean))], selected.selection).catch(() => undefined));

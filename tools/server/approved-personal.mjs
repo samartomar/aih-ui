@@ -116,7 +116,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
         }
       }
       const prepared = preparedReview(result);
-      const eligibleHome = homes.accepts(prepared, homeChange);
+      const eligibleHome = homes.accepts(prepared, homeChange, contracts);
       const limit = !eligibleHome && preparedLimit(prepared, result.review, bound.project, built?.reviewOnly);
       if (limit) return { ...prepared, ...limit, project: bound.project, operation, scope, ...reviewDetails(built),
         affected: await affectedScope(core, { scope, project: bound.project, review: result.review }) };
@@ -230,7 +230,7 @@ export function createApprovedPersonal({ consumer, catalog, sourceConsumer, proj
       if (selected.recheck && !await selected.recheck()) {
         return { status: 'rejected', reason: 'The reviewed folder content changed. Prepare again.', diagnostics: [{ code: 'REVIEW_STALE', changed: 'source' }] };
       }
-      const limit = selected.home ? await homes.refusal(core, selected, homeAllowed) : applyRefusal(selected.review, selected.project);
+      const limit = selected.home ? await homes.refusal(core, contracts, selected, homeAllowed) : applyRefusal(selected.review, selected.project);
       if (limit) return limit;
       const record = selected.recoveryRecord ?? (selected.selection && !Object.keys(privateInputs ?? {}).length && await recoveryRecords?.begin(core,
         bound.project, directory, [...new Set(selected.review.steps.map(step => step.managementId).filter(Boolean))], selected.selection).catch(() => undefined));

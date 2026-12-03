@@ -96,7 +96,7 @@ export async function pluginSkillAction(core, { claim, project, client, scope, o
   const plugins = pluginClaim.plugins?.filter(record => record.cli === client && record.contains?.includes(item) && ref(record.skills?.[item]));
   if (plugins?.length !== 1 || !ref(plugins[0].plugin)) return null;
   const plugin = plugins[0].plugin, name = plugin + ':' + plugins[0].skills[item];
-  const action = { direction: reverse ? 'on' : 'off', framework, item, plugin, name, managementId,
+  const action = { direction: reverse ? 'on' : 'off', framework, item, plugin, name, managementId, project,
     data: pluginClaim.data, commit: plugins[0].commit };
   if (!reverse) return action;
   const member = claim.members?.[0];
@@ -107,11 +107,26 @@ export async function pluginSkillAction(core, { claim, project, client, scope, o
 
 const stepKeys = ['step', 'op', 'managementId', 'sentence', 'cantPromise', 'effect', 'path'];
 const switchKeys = [...stepKeys, 'framework', 'item', 'cli', 'clis', 'plugin', 'root', 'format', 'key', 'entry'];
+const reviewKeys = new Set(['schema', 'request', 'scope', 'target', 'steps', 'conflicts', 'failureRule', 'warnings', 'reviewDigest']);
 
-function knownReview(review, pin, action) {
+function hasAdmission(review, action) {
+  const policy = review?.organization, admitted = policy?.pluginSkill;
+  return policy?.admitted === true && Array.isArray(policy.denials) && policy.denials.length === 0 &&
+    policy.target?.scope === 'user' && policy.target.client?.id === 'codex' && policy.target.client.surface === 'cli' &&
+    admitted?.direction === action.direction && admitted.framework === action.framework && admitted.item === action.item;
+}
+
+function knownReview(review, pin, action, contracts, enterprise) {
   const step = review?.steps?.[0];
-  if (review?.request !== 'removal' || review.scope !== 'user' || review.steps?.length !== 1 || !step ||
-      step.step !== 0 || review.checks !== undefined || review.environment !== undefined || review.conflicts?.length) return false;
+  if (review?.schema !== 'urn:aihq:core:review:0.1.0' || review.request !== 'removal' || review.scope !== 'user' ||
+      !Object.keys(review).every(key => reviewKeys.has(key) || enterprise && key === 'organization') ||
+      !review.target || Object.keys(review.target).length !== 1 ||
+      (action.direction === 'off' ? review.target.project !== null : !samePath(review.target.project, action.project)) ||
+      !Array.isArray(review.steps) || review.steps.length !== 1 || !step || step.step !== 0 ||
+      !Array.isArray(review.conflicts) || review.conflicts.length !== 0 ||
+      typeof review.failureRule !== 'string' || !Array.isArray(review.warnings) || review.warnings.some(warning => typeof warning !== 'string') ||
+      !/^[a-f0-9]{64}$/.test(review.reviewDigest ?? '') || contracts.validateFormat?.(review).status !== 'ok' ||
+      enterprise && !hasAdmission(review, action)) return false;
   if (action.direction === 'on') return Object.keys(step).every(key => stepKeys.includes(key)) &&
     step.op === 'remove' && ['replace-file', 'remove-file'].includes(step.effect) && step.managementId === action.managementId &&
     samePath(step.path, join(pin.path, '.codex', 'config.toml'));
@@ -124,7 +139,7 @@ function knownReview(review, pin, action) {
 }
 
 /** The host holds exactly one reviewed Codex config change at a time. */
-export function pluginHomeApply(pin) {
+export function pluginHomeApply(pin, { enterprise = false } = {}) {
   return {
     open: async (core, action, allowed) => {
       if (pin?.status !== 'on' || !action || await allowed?.() !== true) return null;
@@ -135,7 +150,8 @@ export function pluginHomeApply(pin) {
       lock.busy = true;
       return { path: pin.path, direction: action.direction, name: action.name, action, lock };
     },
-    accepts: (prepared, home) => home && prepared.status === 'ready' && knownReview(prepared.review, pin, home.action),
+    hasAdmission: (review, home) => hasAdmission(review, home.action),
+    accepts: (prepared, home, contracts) => home && prepared.status === 'ready' && knownReview(prepared.review, pin, home.action, contracts, enterprise),
     async issue(review) {
       if (await pin.codes?.issue({ id: review.id, digest: review.digest }) === true) return null;
       return refused('HOME_CODE_UNAVAILABLE', 'The host could not write the code for this review.');
@@ -157,8 +173,8 @@ export function pluginHomeApply(pin) {
       return review.home && (!review.homeConfirmation || review.homeConfirmation !== id) ?
         refused('HOME_CONFIRMATION_REQUIRED', 'Confirm this home folder change separately before applying it.') : null;
     },
-    async refusal(core, selected, allowed) {
-      if (await allowed?.() !== true || !knownReview(selected.review, pin, selected.home.action)) {
+    async refusal(core, contracts, selected, allowed) {
+      if (await allowed?.() !== true || !knownReview(selected.review, pin, selected.home.action, contracts, enterprise)) {
         return refused('HOME_REVIEW_REFUSED', 'The selected Codex skill change is no longer eligible for Apply.');
       }
       const before = pathProblem(pin, core);

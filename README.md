@@ -69,7 +69,8 @@ the settings change, approve it and enter the code for that review. Check owners
 the skill back on. The change applies to Codex in every project opened by this account. The plugin must belong
 to the configured project and have a single recorded claim. Plugin commands and other home changes stay
 review-only. Enterprise Users need a published policy that permits the exact skill for Codex at user scope
-and pins the plugin's recorded Catalog revision. The policy can require the skill to stay on.
+and pins the plugin's recorded Catalog revision. The policy can require the skill to stay on. Enterprise changes
+stay review-only with Core versions that do not report admission for the particular switch-off or reversal.
 
 On an administrator's host, **Bring your own content → Installed changes and their removal** reviews the folder in `AIH_CONSUMER_PROJECT`: what each of up to 32 authored changes installed there owns, in what state, and what removing that change alone would restore or remove. It says how many more there are. Core names neither the block nor the hook a removal acts on, and lists the hooks of a file together: where several effects share a place, their states and the removal actions are listed apart, and no state is stated for hooks. It needs an account with publishing access (and an administrator session once the host requires one), takes no folder or change from the page, shows no file content and no other folder, and applies nothing. Core's removal review is prepared in a process that ends with its answer, so nothing it prepared can be applied. It writes nothing to the folder or to Core's records. On Windows, Core checks who may open its state folder with PowerShell, as for every review. Without `AIH_CONSUMER_PROJECT` the review is unavailable.
 

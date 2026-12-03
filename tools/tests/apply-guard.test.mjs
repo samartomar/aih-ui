@@ -116,14 +116,17 @@ async function fixture(t) {
   await publish('core', {
     '.': `import { writeFile } from 'node:fs/promises';
       const state = globalThis.__guard;
-      const answer = async (name, request) => { if (state.answer) return { review: { request: 'plan', scope: request.scope, steps: state.steps, conflicts: [], reviewDigest: 'digest' }, ...state.answer }; state.calls.push(name); state.request = request; await state.wait; return { status: 'ok', handle: { project: request.target.project }, entries: [],
-        review: { request: state.reviewRequest ?? 'plan', scope: state.scope ?? request.scope, steps: state.steps, conflicts: [], reviewDigest: 'digest' } }; };
+      const answer = async (name, request) => { if (state.answer) return { review: { request: 'plan', scope: request.scope, steps: state.steps, conflicts: [], reviewDigest: 'digest' }, ...state.answer }; state.calls.push(name); state.request = request; await state.wait;
+        const review = state.lastReview = { request: state.reviewRequest ?? 'plan', scope: state.scope ?? request.scope,
+          steps: state.steps, conflicts: [], reviewDigest: 'digest', ...state.reviewFields };
+        return { status: 'ok', handle: { project: request.target.project }, entries: [], review }; };
       export const prepare = request => answer('prepare', request), prepareUpdate = request => answer('prepareUpdate', request), prepareRemoval = request => answer('prepareRemoval', request);
       export const apply = async handle => { state.calls.push('apply'); await writeFile(handle.project + '/applied.txt', 'x'); return { completion: 'complete', runId: 'run' }; };
       export const checkFiles = async () => ({ fileState: 'match' });
       export const list = async () => ({ status: 'ok', observation: 'complete', entries: state.entries });
       export const resolveStateLocation = () => ({ status: 'ok', root: state.homeState ?? ${JSON.stringify(join(root, 'state'))} });`,
     './contracts': `export const stateLocation = { root: { base: 'userHome', segments: ['.state'] } };
+      export const validateFormat = () => ({ status: globalThis.__guard.formatStatus ?? 'ok' });
       export const validateChange = () => ({ status: 'ok' }); export const deriveChangeIdentity = async () => ({ status: 'ok', changeIdentity: 'sha256:x' });
       export const previewAdmission = async () => ({ status: 'ok', value: { admitted: true, denials: [] } });`,
     './harness': `export const selectTool = id => ({ status: 'ok', tool: { id, surface: 'cli' } });`,
@@ -333,6 +336,9 @@ test('a recorded Codex skill can be switched off after a separate home confirmat
   t.after(() => { for (const [key, value] of Object.entries(prior)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
   state.homeState = join(home, '.aih', 'core');
   state.reviewRequest = 'removal';
+  const envelope = { schema: 'urn:aihq:core:review:0.1.0', target: { project: null }, failureRule: 'A failed step stops this change.',
+    warnings: [], reviewDigest: 'd'.repeat(64) };
+  state.reviewFields = envelope;
   state.entries = [{ managementId: 'one', framework: 'one', scope: 'user', installState: 'complete',
     claims: [{ cli: 'codex', project: folder }], plugins: [{ cli: 'codex', plugin: 'one', contains: ['one.skill.a'], skills: { 'one.skill.a': 'a' } }] }];
   state.steps = [{ step: 0, op: 'switch-off', managementId: 'one.switch-off.one.skill.a', framework: 'one', item: 'one.skill.a',
@@ -352,7 +358,7 @@ test('a recorded Codex skill can be switched off after a separate home confirmat
     const prepared = await prepare();
     assert.equal(prepared.status, 'ready', JSON.stringify(prepared));
     assert.equal(prepared.home.path, home);
-    const binding = { id: prepared.id, reviewDigest: 'digest', session, confirmed: true, homeAllowed };
+    const binding = { id: prepared.id, reviewDigest: envelope.reviewDigest, session, confirmed: true, homeAllowed };
     assert.equal((await api.apply(binding)).code, 'HOME_CONFIRMATION_REQUIRED');
     assert.equal((await api.confirmHome({ ...binding, home, code: 'wrong' })).code, 'HOME_CODE_REQUIRED');
     assert.equal(state.calls.filter(call => call === 'apply').length, callsBefore);
@@ -360,10 +366,35 @@ test('a recorded Codex skill can be switched off after a separate home confirmat
     assert.equal(confirmation.status, 'confirmed');
     assert.equal((await api.apply({ ...binding, homeConfirmation: confirmation.homeConfirmation })).status, 'applied');
   }
+  for (const unexpected of [
+    { schema: 'urn:aihq:core:review:1.0.0' },
+    { afterApply: [{ op: 'process.run', path: 'unknown' }] },
+    { target: { project: null, remote: 'a-different-host' } },
+    { target: { project: folder } },
+    { origin: 'chosen' },
+    { warnings: [{ op: 'process.run' }] },
+  ]) {
+    state.reviewFields = { ...envelope, ...unexpected };
+    const refusal = await prepare();
+    assert.equal(refusal.status, 'review-only', JSON.stringify(unexpected));
+    assert.equal(refusal.id, undefined);
+  }
+  state.reviewFields = envelope;
+  state.formatStatus = 'invalid';
+  assert.equal((await prepare()).status, 'review-only', 'honor the supported Core format validator');
+  state.formatStatus = 'ok';
+  const fresh = await prepare();
+  const freshBinding = { id: fresh.id, reviewDigest: envelope.reviewDigest, session, confirmed: true, homeAllowed };
+  const freshConfirmation = await api.confirmHome({ ...freshBinding, home, code: 'review-code' });
+  const appsBefore = state.calls.filter(call => call === 'apply').length;
+  state.lastReview.afterApply = [{ op: 'process.run' }];
+  assert.equal((await api.apply({ ...freshBinding, homeConfirmation: freshConfirmation.homeConfirmation })).code, 'HOME_REVIEW_REFUSED');
+  assert.equal(state.calls.filter(call => call === 'apply').length, appsBefore);
   state.steps[0].entry += 'something_unreviewed = true\r\n';
   assert.equal((await prepare()).status, 'review-only');
 
   const switchedId = 'one.switch-off.one.skill.a', config = join(home, '.codex', 'config.toml');
+  state.reviewFields = { ...envelope, target: { project: folder } };
   state.entries.push({ managementId: switchedId, scope: 'user', installState: 'complete',
     switchOff: { framework: 'one', item: 'one.skill.a', cli: 'codex', name: 'one:a' },
     members: [{ kind: 'text-block', blockId: 'one.skill.a', state: 'matching', path: config }] });
@@ -373,11 +404,24 @@ test('a recorded Codex skill can be switched off after a separate home confirmat
       managementId: switchedId, homeAllowed });
     assert.equal(reversed.status, 'ready', JSON.stringify(reversed));
     assert.equal(reversed.home.direction, 'on');
-    const binding = { id: reversed.id, reviewDigest: 'digest', session, confirmed: true, homeAllowed };
+    const binding = { id: reversed.id, reviewDigest: envelope.reviewDigest, session, confirmed: true, homeAllowed };
     const confirmation = await api.confirmHome({ ...binding, home, code: 'review-code' });
     assert.equal(confirmation.status, 'confirmed');
     assert.equal((await api.apply({ ...binding, homeConfirmation: confirmation.homeConfirmation })).status, 'applied');
   }
+  const enterprise = apis.enterprise({ ...options, home: { status: 'on', path: home, dev, ino, codes } });
+  const reverse = () => enterprise.prepare({ ...base, binding: folder, items: [], scope: 'user', operation: 'remove',
+    managementId: switchedId, homeAllowed });
+  const organization = { id: 'org', admitted: true, denials: [], source: { provider: 'local' }, contentDigest: 'sha256:' + 'e'.repeat(64),
+    target: { scope: 'user', client: { id: 'codex', surface: 'cli' }, repository: null }, advisory: [], fulfilment: [], scanSigners: null };
+  state.reviewFields.organization = organization;
+  const oldInverse = await reverse();
+  assert.equal(oldInverse.code, 'CORE_PLUGIN_POLICY_UNAVAILABLE');
+  assert.equal(oldInverse.id, undefined);
+  state.reviewFields.organization = { ...organization, pluginSkill: { direction: 'off', framework: 'one', item: 'one.skill.a' } };
+  assert.equal((await reverse()).code, 'CORE_PLUGIN_POLICY_UNAVAILABLE');
+  state.reviewFields.organization = { ...organization, pluginSkill: { direction: 'on', framework: 'one', item: 'one.skill.a' } };
+  assert.equal((await reverse()).status, 'ready');
 });
 
 test('an Enterprise folder is refused at preview and Prepare unless the policy lists its kinds', async t => {
