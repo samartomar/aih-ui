@@ -72,8 +72,8 @@ export function createReportAdapter(consumerDir, { project, managed, role, dispo
         }
         try {
           const { api, version } = await loadPublic(consumerDir, '@aihq/core', './harness');
-          const definitions = api.nativeClientDefinitions.map(({ id, client, state, platform, clientVersions }) =>
-            ({ id, client, state, platform, clientVersions }));
+          const definitions = api.nativeClientDefinitions.map(({ id, client, state, platform, clientVersions, isolation }) =>
+            ({ id, client, state, platform, clientVersions, isolationMechanism: isolation?.mechanism }));
           reply(response, 200, { status: 'ok', version, definitions });
         } catch {
           refuse(response, 502, 'NATIVE_DEFINITIONS_UNAVAILABLE', 'The installed Core does not publish native verification definitions.');

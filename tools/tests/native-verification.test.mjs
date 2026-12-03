@@ -29,18 +29,26 @@ async function testServer(t) {
   return 'http://127.0.0.1:' + server.address().port;
 }
 
-test('both user roles select a candidate and inspect a native verification refusal', { skip: !consumer }, async t => {
-  const origin = await testServer(t);
+function connectPanel(t, origin, getRole) {
   const network = globalThis.fetch;
-  let role;
   t.mock.method(globalThis, 'fetch', (path, options) => {
     if (path === '/api/approved-personal' || path === '/api/approved-enterprise') {
       return Promise.resolve({ json: async () => ({ status: 'unavailable' }) });
     }
     if (path === '/api/enterprise/github/policy') return Promise.resolve({ json: async () => ({}) });
     assert.match(path, /^\/api\/native-verification-(definitions|result)$/);
-    return network(origin + path, { ...options, headers: { ...options.headers, origin, 'x-test-role': role } });
+    return network(origin + path, { ...options, headers: { ...options.headers, origin, 'x-test-role': getRole() } });
   });
+}
+
+function fact(view, label) {
+  return view.querySelectorAll('dt').find(node => node.textContent === label)?.parent.querySelector('dd').textContent;
+}
+
+test('both user roles select a candidate and inspect a native verification refusal', { skip: !consumer }, async t => {
+  const origin = await testServer(t);
+  let role;
+  connectPanel(t, origin, () => role);
 
   const { api } = await loadPublic(consumer, '@aihq/core', './contracts');
   const example = api.schemas[format].fixtures.valid;
@@ -57,6 +65,7 @@ test('both user roles select a candidate and inspect a native verification refus
     definition.set(windows);
     assert.match(view.textContent, /10\.0\.26200/);
     assert.match(view.textContent, /--candidate-smoke/);
+    assert.match(view.textContent, /hygiene evidence only.*whole-client isolation.*incomplete.*unverified/i);
     const turns = labelled(view, 'Authorized max turns');
     const cost = labelled(view, 'Authorized max estimated cost (USD)');
     assert.doesNotMatch(view.textContent, /aih verify-client claude-code/);
@@ -68,23 +77,53 @@ test('both user roles select a candidate and inspect a native verification refus
     input.dispatchEvent(new Event('change'));
     for (let i = 0; i < 100 && !view.textContent.includes('platform-unsupported'); i++) await settle();
     assert.match(view.textContent, /platform-unsupported/);
-    const fact = label => view.querySelectorAll('dt').find(node => node.textContent === label)?.parent.querySelector('dd').textContent;
-    assert.equal(fact('Observed platform'), receipt ? 'linux · x64 · native · 6.8.0-149-generic' : 'darwin · arm64 · native · 25.0.0');
-    assert.equal(fact('Admission mode'), receipt ? 'Candidate smoke' : 'Admitted definitions only');
-    assert.equal(fact('Proof scope'), 'none');
-    assert.equal(fact('Verdict'), 'unverified');
-    assert.equal(fact('Process cleanup'), 'not-created');
-    assert.equal(fact('File cleanup'), 'not-created');
-    assert.equal(fact('Sessions started'), '0');
-    assert.equal(fact('Time budget (ms)'), '180000');
-    assert.equal(fact('Result file SHA-256'), createHash('sha256').update(bytes).digest('hex'));
-    assert.equal(fact('Estimated cost (USD)'), 'Unknown');
+    assert.equal(fact(view, 'Observed platform'), receipt ? 'linux · x64 · native · 6.8.0-149-generic' : 'darwin · arm64 · native · 25.0.0');
+    assert.equal(fact(view, 'Admission mode'), receipt ? 'Candidate smoke' : 'Admitted definitions only');
+    assert.equal(fact(view, 'Proof scope'), 'none');
+    assert.equal(fact(view, 'Verdict'), 'unverified');
+    assert.equal(fact(view, 'Process cleanup'), 'not-created');
+    assert.equal(fact(view, 'File cleanup'), 'not-created');
+    assert.equal(fact(view, 'Sessions started'), '0');
+    assert.equal(fact(view, 'Time budget (ms)'), '180000');
+    assert.equal(fact(view, 'Result file SHA-256'), createHash('sha256').update(bytes).digest('hex'));
+    assert.equal(fact(view, 'Estimated cost (USD)'), 'Unknown');
     assert.match(view.textContent, /source has not been authenticated/i);
     input.files = [new File(['{"schema":"urn:aihq:core:native-verification-result:1.0.0"}'], 'wrong-result.json')];
     input.dispatchEvent(new Event('change'));
     for (let i = 0; i < 100 && !view.textContent.includes('0.1.0 format'); i++) await settle();
     assert.match(view.textContent, /Choose a Core native verification result in the 0\.1\.0 format/);
-    assert.equal(fact('Verdict'), undefined);
+    assert.equal(fact(view, 'Verdict'), undefined);
+  }
+});
+
+test('matching labels do not establish an exact definition identity', { skip: !consumer }, async t => {
+  const origin = await testServer(t);
+  connectPanel(t, origin, () => 'individual');
+  const { signal } = page();
+  const view = nativeClientPanel({ role: 'individual', signal, data: { clients } });
+  const definition = labelled(view, 'Verification definition');
+  for (let i = 0; i < 100 && !definition.children.some(option => option.value === windows); i++) await settle();
+  assert.ok(definition.children.some(option => option.value === windows));
+  definition.set(windows);
+  const { api } = await loadPublic(consumer, '@aihq/core', './contracts');
+  const candidate = {
+    ...api.schemas[format].fixtures.valid,
+    platform: { os: 'win32', arch: 'x64', execution: 'native', osRelease: '10.0.26200' },
+    client: { id: 'claude-code', observedVersion: '2.1.285' },
+    admission: 'candidate-smoke',
+  };
+  const input = labelled(view, 'Core verification result JSON');
+  for (const digit of ['a', 'b', null]) {
+    const sha256 = digit?.repeat(64);
+    const name = `result-${digit}.json`;
+    input.files = [new File([JSON.stringify({ ...candidate, adapter: sha256 ? { id: windows, sha256 } : null })], name)];
+    input.dispatchEvent(new Event('change'));
+    for (let i = 0; i < 100 && !view.textContent.includes(name); i++) await settle();
+    assert.match(view.textContent, /Format checked by installed Core/);
+    assert.equal(fact(view, 'Reported definition SHA-256'), sha256 ?? 'Not reported');
+    assert.equal(fact(view, 'Selection comparison'), sha256
+      ? 'The reported ID, tool, platform, version and mode match. Exact definition identity is unknown.'
+      : 'The result does not identify a definition.');
   }
 });
 

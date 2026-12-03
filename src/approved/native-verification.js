@@ -29,8 +29,8 @@ function selectionComparison(result, definition) {
     result.admission === (definition.state === 'candidate' ? 'candidate-smoke' : 'admitted') &&
     platformText(result.platform) === platformText(definition.platform) &&
     definition.clientVersions.includes(result.client.observedVersion);
-  return matches ? 'Reported definition, platform, version and mode match the selection.' :
-    'The reported definition, platform, version or mode differs from the selection.';
+  return matches ? 'The reported ID, tool, platform, version and mode match. Exact definition identity is unknown.' :
+    'The reported ID, tool, platform, version or mode differs from the selection.';
 }
 
 function resultView({ result, sha256 }, definition) {
@@ -42,6 +42,7 @@ function resultView({ result, sha256 }, definition) {
     ['Completion', result.completion ?? 'Not reached'], ['Verdict', result.verdict], ['Proof scope', result.proofScope],
     ['Tool', result.client.id ?? 'Unidentified'], ['Tool version', result.client.observedVersion ?? 'Not observed'],
     ['Observed platform', platformText(result.platform) ?? 'Not observed'], ['Definition', result.adapter?.id ?? 'Not identified'],
+    ['Reported definition SHA-256', result.adapter?.sha256 ?? 'Not reported'],
     ['Admission mode', modeName(result.admission)], ['Selection comparison', selectionComparison(result, definition)],
     ['Reported Core version', result.package.version], ['Result file SHA-256', sha256],
     ['Configuration bundle', result.content?.bundleId], ['Staged configuration digest', result.content?.stagedConfigurationDigest],
@@ -89,7 +90,7 @@ export function nativeVerification(api, tool) {
     } else if (selector.disabled) {
       selectedDefinition.append(hint('Installed Core has no verification definition for the selected tool.'));
     } else if (definition) {
-      const { state, platform, clientVersions, client } = definition;
+      const { state, platform, clientVersions, client, isolationMechanism } = definition;
       const candidate = state === 'candidate';
       selectedDefinition.append(facts([
         ['Target platform', platformText(platform)], ['Required tool version', clientVersions.join(', ')],
@@ -97,6 +98,9 @@ export function nativeVerification(api, tool) {
       ]), hint(candidate
         ? 'This definition requires --candidate-smoke. A smoke run does not change admission.'
         : 'An admitted definition still requires an authorized run in a dedicated guest.'));
+      if (candidate && platform.os === 'win32' && isolationMechanism === 'none') {
+        selectedDefinition.append(hint('This Windows candidate provides hygiene evidence only. It has no whole-client isolation, so that evidence remains incomplete and unverified.'));
+      }
       if (/^[a-z][a-z0-9-]*$/.test(client)) {
         const turns = node('input');
         turns.type = 'number';
