@@ -7,6 +7,8 @@ import { createAuthoringAdapter, journalFrictionEvidence } from './authoring.mjs
 import { createBatchAdapter } from './batch.mjs';
 import { createCatalogSets } from './catalog-sets.mjs';
 import { createTeamEntry } from './team-entry.mjs';
+import { pinPluginHome } from './plugin-home-apply.mjs';
+import { pluginHomeCodes } from './plugin-home-code.mjs';
 import { createEnterpriseGithub } from './enterprise-github.mjs';
 import { createPortableProfiles } from './portable-profiles.mjs';
 import { createReadinessAdapter } from './readiness.mjs';
@@ -25,6 +27,11 @@ const UI_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 // The ordinary preview and its regression share this composition boundary.
 export async function createWorkbench({ consumerDir, runDir, summary, settingsPath, coreState, frameworkFixtureInventories, enterpriseGithubOptions }) {
   const project = process.env.AIH_CONSUMER_PROJECT;
+  const entryDirectory = (settingsPath ?? SETTINGS_PATH).replace(/\.json$/, '') + '-team-entry';
+  const pinnedHome = pinPluginHome();
+  const pluginHome = pinnedHome?.status === 'on' ?
+    { ...pinnedHome, codes: pluginHomeCodes(entryDirectory, pinnedHome.path) } : undefined;
+  if (pinnedHome?.status === 'off') console.log(pinnedHome.reason);
   // The readiness journal is the friction input for what the person ran here. The readiness adapter is created first because the authoring host's journal provider closes over it
   // and reads it afresh on each improvements check; its child is forked lazily, on the first readiness request.
   const readiness = createReadinessAdapter(consumerDir, { managed: () => enterpriseGithub?.hasDestination === true });
@@ -40,12 +47,17 @@ export async function createWorkbench({ consumerDir, runDir, summary, settingsPa
       // Without a session the configured GitHub account decides, as it does for every other operation.
       role: async request => teamEntry.roleOf(request) ?? ((await enterpriseGithub.access().catch(() => null))?.canPropose ? 'admin' : 'enterprise') },
     build: async inputs => await createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project, inputs, stateDirectory: dirname(settingsPath ?? SETTINGS_PATH),
-      role: request => teamEntry?.roleOf(request) }) ??
+      role: request => teamEntry?.roleOf(request), home: pluginHome, homeMember: request => teamEntry?.memberNow(request) }) ??
     await createAuthoringAdapter(consumerDir, { coreState, frameworkFixtureInventories, frictionEvidence: await journalFrictionEvidence(consumerDir, () => readiness.records()) }) });
-  teamEntry = createTeamEntry({ enterpriseGithub, directory: (settingsPath ?? SETTINGS_PATH).replace(/\.json$/, '') + '-team-entry',
+  teamEntry = createTeamEntry({ enterpriseGithub, directory: entryDirectory,
     sharedInvitations: join(dirname(settingsPath ?? SETTINGS_PATH), 'team-invitations') });
   const launchFile = await teamEntry.ready();
   if (launchFile) console.log('Team sign-in asks for the launch code in ' + launchFile);
+  if (pluginHome) {
+    const codeFile = await pluginHome.codes.file().catch(() => null);
+    console.log(codeFile ? 'Codex skill changes in ' + pluginHome.path + ' ask for the review code in ' + codeFile :
+      'The host cannot open a private code folder for Codex skill changes.');
+  }
   const batch = createBatchAdapter(consumerDir, { managed: () => enterpriseGithub?.hasDestination === true });
   const report = createReportAdapter(consumerDir, { project, role: request => teamEntry.roleOf(request), managed: () => enterpriseGithub?.hasDestination === true });
   const profiles = createPortableProfiles();

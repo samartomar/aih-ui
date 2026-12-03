@@ -105,6 +105,7 @@ export function reviewedChange(api, { output, status, update, request, labels, t
       const details = node('details');
       details.append(node('summary', 'Open the full Core review'), node('pre', JSON.stringify(review, null, 2)));
       output.append(facts([['Project folder', result.project ?? body.binding], ['CLI target', result.client ?? client], ['Scope', scope],
+        ['Home folder', result.home?.path],
         ['GitHub commit', result.source?.commitSha],
         ...(enterprise ? sourceFacts('Policy source at Prepare', result.source) : []), ['Core review digest', review.reviewDigest],
         ['Catalog data commit', review.plan?.data?.commit], ...reviewFacts(result)]));
@@ -157,14 +158,19 @@ export function reviewedChange(api, { output, status, update, request, labels, t
   }
 
   function showApproval(result, values) {
-    const apply = action(labels.apply, async () => {
-      if (active !== result || working) return;
+    const home = result.home;
+    let approved = false, homeConfirmation;
+    const ready = () => approved && active === result && (!home || homeConfirmation);
+    const sync = () => { apply.disabled = !ready(); };
+    const apply = action(home ? 'Apply reviewed Codex settings change' : labels.apply, async () => {
+      if (!ready() || working) return;
       active = undefined;
       hold(true);
       for (const control of controls.querySelectorAll('input, button')) control.disabled = true;
       status.textContent = '';
       try {
-        const outcome = await post('-apply', { ...binding(result), ...values(), confirmed: true, ...(result.status === 'partial' && { allowPartial: true }) });
+        const outcome = await post('-apply', { ...binding(result), ...values(), confirmed: true,
+          ...(home && { homeConfirmation }), ...(result.status === 'partial' && { allowPartial: true }) });
         if (api.signal.aborted) return;
         status.textContent = outcome.status !== 'applied' ? note(outcome) : outcome.fileState === 'match' ? labels.matched : labels.applied;
         output.append(facts([['Core outcome', outcome.status], ['File check', outcome.fileState], ['Run receipt', outcome.runId],
@@ -172,7 +178,8 @@ export function reviewedChange(api, { output, status, update, request, labels, t
           ...(enterprise ? sourceFacts('Policy source at Apply', outcome.source) : [])]), ...diagnostics(outcome));
         if (outcome.runId) output.append(action('Save Core run result', () => downloadJson('workbench-run-result.json', outcome)));
         if (outcome.steps?.some(step => step.application)) output.append(node('h4', 'Step outcomes'),
-          list(outcome.steps.map(step => ['Step ' + step.step, step.application, step.verification?.status].filter(Boolean).join(' · '))));
+          list(outcome.steps.map(step => ['Step ' + step.step, step.application, step.verification?.status,
+            home && step.verification?.reason].filter(Boolean).join(' · '))));
         if (outcome.members?.length) output.append(list(outcome.members.map(member =>
           [member.path, member.outcome ?? member.application, member.check].filter(Boolean).join(' · '))));
         if (outcome.status === 'applied') onApplied?.();
@@ -189,10 +196,44 @@ export function reviewedChange(api, { output, status, update, request, labels, t
       status.textContent = outcome?.status === 'cancelled' ? 'Review cancelled. No changes were applied.'
         : 'Review closed. Core cancellation could not be confirmed.';
     });
-    const approval = checkbox(result.status === 'partial' ? 'I approve the changes shown in this partial review' : labels.approve,
-      false, value => { apply.disabled = !value || active !== result; });
-    const controls = section(null, approval, apply, cancel);
+    const approvalLabel = home ? 'I reviewed and approve this change to my Codex settings' :
+      result.status === 'partial' ? 'I approve the changes shown in this partial review' : labels.approve;
+    const approval = checkbox(approvalLabel, false, value => { approved = value; sync(); });
+    const controls = section(null, approval, ...(home ? [homeApproval()] : []), apply, cancel);
     output.append(controls);
+
+    function homeApproval() {
+      const code = input('', () => {});
+      Object.assign(code, { type: 'password', name: 'code', autocomplete: 'one-time-code', required: true, maxLength: 200, spellcheck: false });
+      const form = node('form', null, 'ix-stack');
+      form.method = 'post';
+      form.action = endpoint + '-confirm-home';
+      const confirm = node('button', 'Confirm changes to this home folder', 'ix-secondary');
+      confirm.type = 'submit';
+      form.append(hint('Switch ' + home.name + ' ' + home.direction + ' in Codex for every project opened from ' + home.path + '.'),
+        hint('Enter the code the host wrote for review ' + result.review.reviewDigest.slice(0, 12) + '. The host prints the code file location when it starts.'),
+        field('Home change code', code), confirm);
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (active !== result || working) return;
+        confirm.disabled = true;
+        homeConfirmation = undefined;
+        sync();
+        hold(true);
+        const enteredCode = code.value;
+        code.value = '';
+        try {
+          const answer = await post('-confirm-home', { ...binding(result), home: home.path, confirmed: true, code: enteredCode });
+          if (active !== result || api.signal.aborted) return;
+          homeConfirmation = answer.status === 'confirmed' ? answer.homeConfirmation : undefined;
+          code.setAttribute('aria-invalid', homeConfirmation ? 'false' : 'true');
+          status.textContent = homeConfirmation ? 'Home folder change confirmed.' : note(answer);
+        } catch (error) {
+          if (active === result && !api.signal.aborted) status.textContent = error.message;
+        } finally { confirm.disabled = false; hold(false); sync(); }
+      });
+      return form;
+    }
   }
 
   api.signal.addEventListener('abort', () => { void invalidate(true); }, { once: true });

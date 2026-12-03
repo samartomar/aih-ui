@@ -17,7 +17,7 @@ import { createInstalledRoutes } from './installed-routes.mjs';
 import { createInstalledStore } from './installed-maintenance.mjs';
 import { createRecoveryRecords } from './recovery-records.mjs';
 
-export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT, inputs, stateDirectory, role } = {}) {
+export async function createApprovedAdapter(consumerDir, { enterpriseGithub, summary, project = process.env.AIH_CONSUMER_PROJECT, inputs, stateDirectory, role, home, homeMember } = {}) {
   const toolConsumer = inputs?.directory ?? process.env.AIH_APPROVED_CATALOG_INPUTS ?? process.env.AIH_APPROVED_TOOL_CONSUMER ?? consumerDir;
   const versions = Object.fromEntries((summary?.packages ?? []).map(pkg => [pkg.name, pkg.version]));
   // One verified snapshot serves the planner, every service call and policy matching.
@@ -49,9 +49,9 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
   const store = createInstalledStore(stateDirectory);
   const recoveryRecords = createRecoveryRecords(store, project);
   const personal = createApprovedPersonal({ consumer: consumerDir, catalog: catalogPlanner,
-    sourceConsumer: toolConsumer, project, recoveryRecords });
+    sourceConsumer: toolConsumer, project, recoveryRecords, home });
   const enterprise = createEnterpriseExecution({ consumer:consumerDir, catalog:verifiedPlanner,
-    sourceConsumer:toolConsumer, project, recoveryRecords,
+    sourceConsumer:toolConsumer, project, recoveryRecords, home,
     readPolicy:enterpriseGithub && (() => enterpriseGithub.readPolicy()) });
   const batch = createProjectBatch({ project, managed: managedProject, item: id => items.get(id), createApi: folder => managedProject
     ? createEnterpriseExecution({ consumer: consumerDir, catalog: verifiedPlanner, sourceConsumer: toolConsumer, project: folder,
@@ -101,7 +101,8 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
       if (await scanRuns.handle(request, response, pathname) || await selfScan.handle(request, response, pathname) || await association.handle(request, response, pathname)) return true;
       const importing = pathname === '/api/repository-scan-import';
       const evidenceAction = pathname === '/api/approved-evidence-action';
-      const projectRoute = /^\/api\/approved-(personal|enterprise)(?:-(prepare|plan|render-check|apply|cancel|inventory|observe-native))?$/.exec(pathname);
+      const projectRoute = !home && pathname.endsWith('-confirm-home') ? null :
+        /^\/api\/approved-(personal|enterprise)(?:-(prepare|plan|render-check|apply|cancel|inventory|observe-native|confirm-home))?$/.exec(pathname);
       const batchPath = /^\/api\/approved-batch-(prepare|apply|cancel)$/.exec(pathname)?.[1];
       const personalPath = projectRoute?.[1] === 'personal';
       const enterpriseImpact = pathname === '/api/approved-enterprise-impact';
@@ -186,6 +187,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
         }
         if (personalPath || enterprisePath) {
           const session = request.headers['x-aih-client'];
+          const homeAllowed = async () => !managedProject || await Promise.resolve(homeMember?.(request)).catch(() => false) === true;
           if (typeof session !== 'string' || !/^[a-f0-9-]{36}$/.test(session)) {
             reply(response, 400, { status: 'invalid', reason: 'Open a current Workbench review session.' });
             return true;
@@ -209,7 +211,7 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
             if (!validOperation || !validSelection) {
               reply(response, 400, { status:'invalid', reason:'Choose exact Catalog items, supporting files, or a managed claim to review.' });
             } else reply(response, 200, await projectApi.prepare({ items:selection, files, organizationFiles, leaveOut, operation, managementId,
-              client:input.client, binding:input.binding, source:input.source, session, scope, inputs, privateInputs, resolutions, options }));
+              client:input.client, binding:input.binding, source:input.source, session, scope, inputs, privateInputs, resolutions, options, homeAllowed }));
           } else if (['plan', 'render-check'].includes(projectRoute[2])) {
             const options = readProjectOptions(input);
             const selection = Array.isArray(input?.items) && input.items.length <= 64 ? input.items.map(id => items.get(id)) : [undefined];
@@ -222,7 +224,11 @@ export async function createApprovedAdapter(consumerDir, { enterpriseGithub, sum
               rendered:projectRoute[2] === 'render-check' }));
           } else if (projectRoute[2] === 'apply') {
             reply(response, 200, await projectApi.apply({ id:input?.id, reviewDigest:input?.reviewDigest,
-              confirmed:input?.confirmed, allowPartial:input?.allowPartial, inputs:input?.inputs, privateInputs:input?.privateInputs, session }));
+              confirmed:input?.confirmed, allowPartial:input?.allowPartial, inputs:input?.inputs, privateInputs:input?.privateInputs, session,
+              homeConfirmation:input?.homeConfirmation, homeAllowed }));
+          } else if (projectRoute[2] === 'confirm-home') {
+            reply(response, 200, await projectApi.confirmHome({ id:input?.id, reviewDigest:input?.reviewDigest, home:input?.home,
+              confirmed:input?.confirmed, code:input?.code, session, homeAllowed }));
           } else if (projectRoute[2] === 'cancel') {
             reply(response, 200, await projectApi.cancel({ id:input?.id, reviewDigest:input?.reviewDigest, session }));
           } else if (projectRoute[2] === 'observe-native') {

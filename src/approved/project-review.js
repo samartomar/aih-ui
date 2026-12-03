@@ -65,7 +65,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   const scopePicker = node('select');
   scopePicker.append(new Option('Project', 'project'), new Option('User', 'user'));
   scopePicker.value = scope;
-  scopePicker.addEventListener('change', () => { installedOutput.replaceChildren(); recovery.reset(); });
+  scopePicker.addEventListener('change', reset);
 
   function update() {
     const { working } = change;
@@ -106,7 +106,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     const chosen = options.items ?? [];
     const client = selectedClient.value;
     const placement = options.organizationFiles || options.files?.length || options.operation === 'remove' ? {} : preview.options();
-    return { client, scope, values: () => options.operation === 'remove' || options.recipe ? {} : api.selectionInputs?.(chosen, client),
+    return { client, scope: options.scope ?? scope, values: () => options.operation === 'remove' || options.recipe ? {} : api.selectionInputs?.(chosen, client),
       body: { ...placement, acquire: acquisition.querySelector('input').checked, ...options, items: chosen.map(item => item.id),
         files: options.files ?? [], binding: project, source } };
   }
@@ -134,16 +134,19 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
         const plugin = entry.localPlugin ?? entry.plugins?.[0];
         if (plugin) details.append(hint('Plugin members: ' + (plugin.contains?.join(', ') ?? plugin.files?.join(', '))));
         if (entry.switchOff) details.append(hint(entry.switchOff.name + ' is switched off. Removing this entry turns it back on.'));
+        const owns = entry.claims?.some(owner => owner.cli === client && owner.project === inventory.project);
+        const codexSkill = selectedScope === 'user' && client === 'codex' && (entry.switchOff?.cli === client ||
+          owns && entry.plugins?.some(plugin => plugin.cli === client && Object.keys(plugin.skills ?? {}).length));
         if (entry.installState === 'interrupted') {
           details.open = true;
           details.append(interruptedExplanation(), recovery.actions(entry, selectedScope, inventory.project));
-        } else if (scope === selectedScope && (entry.switchOff?.cli === client || entry.managementId.startsWith('project-instructions-') ||
-          entry.claims?.some(owner => owner.cli === client && owner.project === inventory.project))) {
+        } else if (codexSkill || scope === selectedScope && (entry.switchOff?.cli === client || entry.managementId.startsWith('project-instructions-') || owns)) {
           for (const item of plugin?.contains ?? []) details.append(action('Review removing ' + item,
-            () => prepare({ operation: 'remove', managementId: entry.managementId, item })));
-          details.append(action('Review removal for this CLI', () => prepare({ operation: 'remove', managementId: entry.managementId })));
+            () => prepare({ operation: 'remove', scope: selectedScope, managementId: entry.managementId, item })));
+          details.append(action(entry.switchOff ? 'Review switching on ' + entry.switchOff.name : 'Review removal for this CLI',
+            () => prepare({ operation: 'remove', scope: selectedScope, managementId: entry.managementId })));
           const replacement = items().filter(item => entry.items?.includes(item.itemId));
-          if (replacement.length) details.append(action('Review update from the selected Catalog input',
+          if (scope === selectedScope && replacement.length) details.append(action('Review update from the selected Catalog input',
             () => prepare({ operation: 'update', managementId: entry.managementId, items: replacement })));
         }
         installedOutput.append(details);

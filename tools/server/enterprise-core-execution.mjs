@@ -14,6 +14,8 @@ import { buildProjectRequest, clientInstructions, operationModules, operationRef
 import { fileManagementId, groupReviewProblem, leftOutRefusal, organizationRemovalSelector, organizationRequest, organizationSet, statedGroups, unstatedSet } from './organization-files.mjs';
 import { applyRefusal, ownContentDenials, preparedLimit } from './apply-guard.mjs';
 import { projectLock, replacedInputs } from './project-lock.mjs';
+import { pluginHomeApply, pluginSkillAction } from './plugin-home-apply.mjs';
+import { pluginHomePolicy } from './plugin-home-policy.mjs';
 import { projectNativeObservation } from './project-native.mjs';
 import { affectedScope, catalogControls, heldControls, ordinaryInputsChanged, requestScope, staleInputs } from './project-request.mjs';
 import { catalogClaimMatches, catalogRemainder, changeRecoveryReviewMatches, changeRecoverySetMatches, interruptedClaim, noInterruption, originalUnavailable, projectRecoveryMatches,
@@ -25,9 +27,10 @@ const safePath = path => typeof path === 'string' && isAbsolute(path) &&
 const sourceIdentity = source => JSON.stringify([source.repository, source.baseBranch, source.path, source.commitSha, source.blobSha]);
 const stale = reason => ({status:'rejected', reason, diagnostics:[{code:'REVIEW_STALE', changed:'policy'}]});
 
-export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, project, readPolicy, repository = projectRepository(), recoveryRecords }) {
+export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, project, readPolicy, repository = projectRepository(), recoveryRecords, home }) {
   let modules, review, generation = 0;
   const lock = projectLock(project);
+  const homes = pluginHomeApply(home);
   const load = () => modules ??= Promise.all([
     loadPublic(consumer, '@aihq/core', '.'),
     loadPublic(consumer, '@aihq/core', './contracts'),
@@ -57,17 +60,17 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
   }
 
   async function prepare({ items, files, organizationFiles, leaveOut = [], client, binding, source, session, scope = 'project',
-    operation = 'install', managementId, inputs, privateInputs, resolutions, options = {} }, interrupted) {
+    operation = 'install', managementId, inputs, privateInputs, resolutions, options = {}, homeAllowed }, interrupted) {
     if (status().status !== 'configured' || binding !== project) return unavailable('Confirm the project folder configured on this Enterprise host.');
     if (scope !== requestScope(scope)) return unavailable('Choose a project or user scope.');
     if (scope === 'user' && (files.length || organizationFiles)) return unavailable('Supporting files are placed in a project.');
-    if (options.removalChoice === 'switch-off') {
+    if (options.removalChoice === 'switch-off' && (home?.status !== 'on' || scope !== 'user')) {
       return unavailable('Switching off one plugin item changes user-wide client settings. A host with an organization policy does not prepare it.');
     }
     if (lock.busy) return unavailable('A different Enterprise project operation is in progress.');
     lock.busy = true;
     const began = generation;
-    let staging, ownInstructions;
+    let staging, ownInstructions, homeChange;
     try {
       await drop();
       const [{api:core}, {api:contracts}, {api:harness}, {api:reader,version}] = await load();
@@ -109,6 +112,18 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         }
         if (operation === 'remove' && sharedPluginRemoval(claim, target.id, bound.project, options)) {
           return unavailable('This plugin has multiple claims. Removing the whole plugin must include all current owners.');
+        }
+        if (home?.status === 'on' && !interrupted) {
+          const action = await pluginSkillAction(core, { claim, project: bound.project, client: target.id, scope, options, managementId, operation, pin: home });
+          homeChange = await homes.open(core, action, homeAllowed);
+          if (homeChange?.problem) return homeChange.problem;
+          if (homeChange) {
+            const denied = await pluginHomePolicy({ contracts, reader, policy: managed, catalog, common, action });
+            if (denied) return denied;
+          }
+        }
+        if (options.removalChoice === 'switch-off' && !homeChange) {
+          return unavailable('Choose a recorded Codex skill in a home enabled for this Enterprise User.');
         }
       }
       let request, result, built, set, buildCatalog;
@@ -199,7 +214,8 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       if (problem && (['ready', 'partial'].includes(prepared.status) || problem.kind === 'other')) {
         return {...unavailable(problem.reason), project:bound.project, operation, scope};
       }
-      const limit = preparedLimit(prepared, result.review, bound.project, built?.reviewOnly);
+      const eligibleHome = homes.accepts(prepared, homeChange);
+      const limit = !eligibleHome && preparedLimit(prepared, result.review, bound.project, built?.reviewOnly);
       if (limit) return { ...prepared, ...limit, project:bound.project, operation, scope, ...reviewDetails(built),
         affected:await affectedScope(core, {scope, project:bound.project, review:result.review}) };
       if (!['ready', 'partial'].includes(prepared.status) || !result.handle || typeof result.review?.reviewDigest !== 'string') {
@@ -209,16 +225,25 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
         return { ...prepared, reason, ...reviewDetails(built), ...groups };
       }
       if (began !== generation) return replacedInputs();
-      review = {session,review:result.review,id:randomUUID(),project:bound.project,directory,handle:result.handle,
+      const held = {session,review:result.review,id:randomUUID(),project:bound.project,directory,handle:result.handle,
         digest:result.review.reviewDigest,source:managed.source,request,controls:heldControls(controls),staging,scope,recheck:built?.recheck,partial:prepared.status === 'partial',
-        selection,recoveryRecord:interrupted?.record,removedId:recovery && operation === 'remove' ? managementId : undefined};
+        selection,recoveryRecord:interrupted?.record,removedId:recovery && operation === 'remove' ? managementId : undefined,
+        ...(eligibleHome && { home: homeChange })};
+      if (eligibleHome) {
+        const problem = await homes.issue(held);
+        if (problem) return { ...prepared, ...problem };
+        if (began !== generation) return replacedInputs();
+      }
+      review = held;
       staging = undefined;
       return {...prepared,id:review.id,project:bound.project,source:review.source,sourceOrigin:'configured-github',operation,scope,...reviewDetails(built),
+        ...(eligibleHome && { home: { path: homeChange.path, direction: homeChange.direction, name: homeChange.name } }),
         affected:await affectedScope(core, {scope, project:bound.project, review:result.review}), ...groups};
     } catch (error) {
       return operationRefusal(error);
     } finally {
       await cleanup(staging);
+      if (homeChange?.lock) homeChange.lock.busy = false;
       lock.busy = false;
     }
   }
@@ -295,19 +320,31 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
     finally { lock.busy = false; }
   }
 
-  async function apply({id, reviewDigest, session, confirmed, allowPartial, inputs, privateInputs}) {
+  async function confirmHome({ id, reviewDigest, session, homeAllowed, ...input }) {
+    if (lock.busy || !reviewMatches(review, { id, reviewDigest, session })) return unavailable('Choose a current Core review to confirm.');
+    return homes.confirm(review, input, homeAllowed);
+  }
+
+  async function apply({id, reviewDigest, session, confirmed, allowPartial, inputs, privateInputs, homeConfirmation, homeAllowed}) {
     if (lock.busy) return unavailable('A different Enterprise project operation is in progress.');
     if (confirmed !== true || !reviewMatches(review, { id, reviewDigest, session })) {
       return unavailable('A current Core review and explicit confirmation are required.');
     }
     if (review.partial && allowPartial !== true) return unavailable('Explicitly approve the partial Core review to continue.');
+    const unconfirmed = homes.unconfirmed(review, homeConfirmation);
+    if (unconfirmed) return unconfirmed;
+    const homeLock = review.home?.lock;
+    if (homeLock?.busy) return unavailable('A change to this home is already in progress.');
     const selected = review;
     review = undefined;
+    lock.busy = true;
+    if (homeLock) homeLock.busy = true;
     if (ordinaryInputsChanged(selected.request, inputs)) {
       await cleanup(selected.staging);
+      if (homeLock) homeLock.busy = false;
+      lock.busy = false;
       return staleInputs();
     }
-    lock.busy = true;
     try {
       const [{api:core}, {api:contracts}] = await load();
       const bound = await check(core, contracts);
@@ -324,7 +361,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       if (selected.recheck && !await selected.recheck()) {
         return { status:'rejected', reason:'The reviewed folder content changed. Prepare again.', diagnostics:[{ code:'REVIEW_STALE', changed:'source' }] };
       }
-      const limit = applyRefusal(selected.review, selected.project);
+      const limit = selected.home ? await homes.refusal(core, selected, homeAllowed) : applyRefusal(selected.review, selected.project);
       if (limit) return limit;
       const record = selected.recoveryRecord ?? (selected.selection && !Object.keys(privateInputs ?? {}).length && await recoveryRecords?.begin(core,
         bound.project, directory, [...new Set(selected.review.steps.map(step => step.managementId).filter(Boolean))], selected.selection).catch(() => undefined));
@@ -343,6 +380,7 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
       return unavailable('Core could not complete this Enterprise change. Check project files before preparing again.');
     } finally {
       await cleanup(selected.staging);
+      if (homeLock) homeLock.busy = false;
       lock.busy = false;
     }
   }
@@ -403,5 +441,5 @@ export function createEnterpriseExecution({ consumer, catalog, sourceConsumer, p
     }
   }
 
-  return { status, prepare, preview, apply, cancel, inventory, observeNative, close, impact, installed };
+  return { status, prepare, preview, apply, cancel, confirmHome, inventory, observeNative, close, impact, installed };
 }

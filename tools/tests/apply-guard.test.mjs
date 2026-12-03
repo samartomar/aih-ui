@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -117,12 +117,12 @@ async function fixture(t) {
     '.': `import { writeFile } from 'node:fs/promises';
       const state = globalThis.__guard;
       const answer = async (name, request) => { if (state.answer) return { review: { request: 'plan', scope: request.scope, steps: state.steps, conflicts: [], reviewDigest: 'digest' }, ...state.answer }; state.calls.push(name); state.request = request; await state.wait; return { status: 'ok', handle: { project: request.target.project }, entries: [],
-        review: { request: 'plan', scope: state.scope ?? request.scope, steps: state.steps, conflicts: [], reviewDigest: 'digest' } }; };
+        review: { request: state.reviewRequest ?? 'plan', scope: state.scope ?? request.scope, steps: state.steps, conflicts: [], reviewDigest: 'digest' } }; };
       export const prepare = request => answer('prepare', request), prepareUpdate = request => answer('prepareUpdate', request), prepareRemoval = request => answer('prepareRemoval', request);
       export const apply = async handle => { state.calls.push('apply'); await writeFile(handle.project + '/applied.txt', 'x'); return { completion: 'complete', runId: 'run' }; };
       export const checkFiles = async () => ({ fileState: 'match' });
       export const list = async () => ({ status: 'ok', observation: 'complete', entries: state.entries });
-      export const resolveStateLocation = () => ({ status: 'ok', root: ${JSON.stringify(join(root, 'state'))} });`,
+      export const resolveStateLocation = () => ({ status: 'ok', root: state.homeState ?? ${JSON.stringify(join(root, 'state'))} });`,
     './contracts': `export const stateLocation = { root: { base: 'userHome', segments: ['.state'] } };
       export const validateChange = () => ({ status: 'ok' }); export const deriveChangeIdentity = async () => ({ status: 'ok', changeIdentity: 'sha256:x' });
       export const previewAdmission = async () => ({ status: 'ok', value: { admitted: true, denials: [] } });`,
@@ -323,6 +323,38 @@ for (const mode of ['personal', 'enterprise']) {
     assert.ok(!state.calls.includes('apply'));
   });
 }
+
+test('a recorded Codex skill can be switched off after a separate home confirmation', async t => {
+  const { root, state, project: folder, options } = await fixture(t);
+  const home = await realpath(root);
+  const { dev, ino } = await stat(home, { bigint: true });
+  const prior = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, CODEX_HOME: process.env.CODEX_HOME };
+  Object.assign(process.env, { HOME: home, USERPROFILE: home, CODEX_HOME: join(home, '.codex') });
+  t.after(() => { for (const [key, value] of Object.entries(prior)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+  state.homeState = join(home, '.aih', 'core');
+  state.reviewRequest = 'removal';
+  state.entries = [{ managementId: 'one', framework: 'one', scope: 'user', installState: 'complete',
+    claims: [{ cli: 'codex', project: folder }], plugins: [{ cli: 'codex', plugin: 'one', contains: ['one.skill.a'], skills: { 'one.skill.a': 'a' } }] }];
+  state.steps = [{ step: 0, op: 'switch-off', managementId: 'one.switch-off.one.skill.a', framework: 'one', item: 'one.skill.a',
+    cli: 'codex', clis: ['codex'], plugin: 'one', effect: 'create-file', root: 'user', path: '.codex/config.toml', format: 'toml',
+    key: 'one.skill.a', entry: '[[skills.config]]\nname = "one:a"\nenabled = false\n' }];
+  let issued;
+  const codes = { issue: async identity => { issued = identity; return true; },
+    use: async (code, identity) => code === 'review-code' && identity.id === issued.id && identity.digest === issued.digest };
+  const api = apis.personal({ ...options, home: { status: 'on', path: home, dev, ino, codes } });
+  const homeAllowed = async () => true;
+  const prepared = await api.prepare({ ...base, binding: folder, items: [], scope: 'user', operation: 'remove', managementId: 'one',
+    options: { item: 'one.skill.a', removalChoice: 'switch-off' }, homeAllowed });
+  assert.equal(prepared.status, 'ready', JSON.stringify(prepared));
+  assert.equal(prepared.home.path, home);
+  const binding = { id: prepared.id, reviewDigest: 'digest', session, confirmed: true, homeAllowed };
+  assert.equal((await api.apply(binding)).code, 'HOME_CONFIRMATION_REQUIRED');
+  assert.equal((await api.confirmHome({ ...binding, home, code: 'wrong' })).code, 'HOME_CODE_REQUIRED');
+  assert.ok(!state.calls.includes('apply'));
+  const confirmation = await api.confirmHome({ ...binding, home, code: 'review-code' });
+  assert.equal(confirmation.status, 'confirmed');
+  assert.equal((await api.apply({ ...binding, homeConfirmation: confirmation.homeConfirmation })).status, 'applied');
+});
 
 test('an Enterprise folder is refused at preview and Prepare unless the policy lists its kinds', async t => {
   const { state, project: folder, options } = await fixture(t);
