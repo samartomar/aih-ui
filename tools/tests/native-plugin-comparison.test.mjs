@@ -71,6 +71,7 @@ export const observeClaudePlugins = async () => {
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (url === '/api/approved-personal') return { json: async () => ({ status: 'configured', project }) };
+    if (url === '/api/native-verification-definitions') return Response.json({ definitions: [] });
     assert.equal(url, '/api/approved-personal-observe-native');
     const { client, binding } = JSON.parse(options.body);
     assert.equal(binding, project);

@@ -60,6 +60,8 @@ export const endpointAccess = new Map(Object.entries({
   '/api/report-capture': 'member',
   '/api/report-claims': 'member',
   '/api/report-diagnostics': 'member',
+  '/api/native-verification-definitions': 'member',
+  '/api/native-verification-result': 'member',
   '/api/batch': 'member',
   ...Object.fromEntries(['review', 'run', 'recover', 'continuation'].map(name => ['/api/batch-' + name, 'member'])),
   ...Object.fromEntries(['report', 'check', 'repairs', 'repair-prepare', 'repair-apply'].map(name => ['/api/readiness-' + name, 'member'])),

@@ -1,11 +1,11 @@
 import { action, facts, field, hint, node, section } from './dom.js';
+import { nativeVerification } from './native-verification.js';
 
 const list = rows => {
   const view = node('ul');
   for (const row of rows) view.append(node('li', row));
   return view;
 };
-const platformText = platform => platform ? [platform.os, platform.arch, platform.execution].filter(Boolean).join(' · ') : null;
 const comparisonText = {
   matches: 'Matches the recorded plugin and unchanged installed files.',
   differs: 'The installed files or reported plugin differ from the recorded plugin.',
@@ -44,9 +44,7 @@ export function pluginComparison(result) {
   return view;
 }
 
-// Native client loading, observed without a model request, and the verification definitions Core publishes for each tool.
-// A definition is `admitted` or `candidate`; running a verification starts a client session, so this panel only lists
-// what Core would use and refuses to start one.
+// Observe project loading and review separate verification results collected in a dedicated guest.
 export function nativeClientPanel(api) {
   const personal = api.role === 'individual';
   const base = personal ? '/api/approved-personal' : '/api/approved-enterprise';
@@ -79,22 +77,16 @@ export function nativeClientPanel(api) {
       ['Model turn', result.modelTurnRequested === false ? 'No model turn requested' : null], ['Installed file observation', result.fileObservation]]),
       ...programEvidence(result.program));
     if (result.reason) output.append(hint(result.reason));
-    if (result.definitions?.length) {
-      output.append(node('h4', 'Core verification definitions for this tool'),
-        list(result.definitions.map(definition => [definition.id, definition.state === 'admitted' ? 'admitted' : definition.state + ' (not admitted)', platformText(definition.platform),
-          'client ' + (definition.clientVersions ?? []).join(', '), definition.platform?.os === result.host?.os ? 'matches this host' : 'another platform'].filter(Boolean).join(' · '))));
-    } else output.append(hint('Core publishes no verification definition for this tool.'));
     if (result.status === 'observed') {
       output.append(node('h4', 'Plugins the client reports'), list(result.plugins.map(plugin => [plugin.name, plugin.source, plugin.version, plugin.builtin ? 'built in' : plugin.path].filter(Boolean).join(' · '))));
     }
     output.append(pluginComparison(result));
     if (result.status === 'observed') output.append(hint('Project files and native loading are separate checks. This check reads plugin control state only; the first task was not run.'));
-    output.append(section('Native verification run', hint('Not run from this screen: a verification starts a client session that would request a model turn. Core\'s definitions above show which platform and client versions it would use and whether each is admitted.')));
   }
 
   const check = action('Check native client loading', observe, true);
   check.disabled = true;
-  const panel = section('Native client loading and verification', field('Tool', tool), check, status, output);
+  const panel = section('Native client loading and verification', field('Tool', tool), check, status, output, nativeVerification(api, tool));
   fetch(base, { signal: api.signal }).then(response => response.json()).then(result => {
     if (result.status === 'configured') { project = result.project; check.disabled = false; }
     else status.textContent = result.reason ?? 'The project folder is unavailable.';

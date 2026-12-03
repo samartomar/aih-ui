@@ -1,9 +1,10 @@
 // V9 report rendering for the report page. The page posts a saved snapshot document; the host validates
-// it with the installed @aihq/core/report and renders it with the Workbench's own renderer
-// (src/report/render.js), the same one tools/render-report.mjs uses. Rendering reads no file and
-// collects nothing; the snapshot is the only input.
+// it with the installed Core and renders it with the Workbench's own renderer. This adapter also
+// handles diagnostics and checks the format of supplied native verification results.
 import { captureSnapshot, coreCommandHelp, loadReportRenderer, projectReportClaims, renderSnapshotText, SNAPSHOT_MAX_BYTES } from '../report/core-report.mjs';
+import { createHash } from 'node:crypto';
 import { createMachineTrust } from './machine-trust.mjs';
+import { loadPublic } from '../workbench/local-packages.mjs';
 import { publicMessage } from './public-message.mjs';
 import { callServiceAsync } from './service-client.mjs';
 
@@ -12,7 +13,10 @@ const CAPTURE = '/api/report-capture';
 const CLAIMS = '/api/report-claims';
 const DIAGNOSTICS = '/api/report-diagnostics';
 const MACHINE = '/api/machine-trust';
-const ROUTES = new Set([ROUTE, CAPTURE, CLAIMS, DIAGNOSTICS, MACHINE]);
+const NATIVE_DEFINITIONS = '/api/native-verification-definitions';
+const NATIVE_RESULT = '/api/native-verification-result';
+const NATIVE_RESULT_FORMAT = 'urn:aihq:core:native-verification-result:0.1.0';
+const ROUTES = new Set([ROUTE, CAPTURE, CLAIMS, DIAGNOSTICS, MACHINE, NATIVE_DEFINITIONS, NATIVE_RESULT]);
 const MODES = new Set(['report', 'demo']);
 const OVERAGE = 64 * 1024;
 // A machine-trust request carries a few fields and one bounded public certificate bundle.
@@ -26,7 +30,7 @@ export function createReportAdapter(consumerDir, { project, managed, role, dispo
   const refuse = (response, code, reason, message) => reply(response, code, { status: 'error', diagnostics: [{ code: reason, message }] });
   // Nothing past the cap is buffered. A body up to OVERAGE past it is drained so the client can read the 413;
   // beyond that (or a declared length beyond it) reading stops and the connection is closed after the 413.
-  async function readText(request, limit = SNAPSHOT_MAX_BYTES) {
+  async function readText(request, limit, strictUtf8) {
     if (Number(request.headers['content-length']) > limit + OVERAGE) return { tooLarge: true, close: true };
     const chunks = []; let size = 0;
     for await (const chunk of request) {
@@ -34,7 +38,10 @@ export function createReportAdapter(consumerDir, { project, managed, role, dispo
       if (size > limit + OVERAGE) return { tooLarge: true, close: true };
       if (size <= limit) chunks.push(chunk);
     }
-    return size > limit ? { tooLarge: true } : { text: Buffer.concat(chunks).toString('utf8') };
+    if (size > limit) return { tooLarge: true };
+    const body = Buffer.concat(chunks);
+    return { text: strictUtf8 ? new TextDecoder('utf-8', { fatal: true }).decode(body) : body.toString('utf8'),
+      ...(strictUtf8 && { sha256: createHash('sha256').update(body).digest('hex') }) };
   }
 
   return {
@@ -48,14 +55,52 @@ export function createReportAdapter(consumerDir, { project, managed, role, dispo
       if (!/^application\/json\s*(;|$)/i.test(request.headers['content-type'] ?? '')) { refuse(response, 415, 'UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json.'); return true; }
       const mode = new URL(request.url, 'http://127.0.0.1').searchParams.get('mode') ?? 'report';
       if (!MODES.has(mode)) { refuse(response, 400, 'INVALID_REQUEST', 'mode must be report or demo.'); return true; }
-      const limit = pathname === MACHINE ? MACHINE_MAX_BYTES : SNAPSHOT_MAX_BYTES;
-      const read = await readText(request, limit).catch(() => undefined);
+      const limit = pathname === NATIVE_DEFINITIONS ? 1024 : pathname === MACHINE ? MACHINE_MAX_BYTES : SNAPSHOT_MAX_BYTES;
+      const read = await readText(request, limit, pathname === NATIVE_RESULT).catch(() => undefined);
       if (read === undefined) { refuse(response, 400, 'INVALID_REQUEST', 'The request body could not be read.'); return true; }
       if (read.tooLarge) {
         if (read.close) { response.setHeader('connection', 'close'); response.on('finish', () => request.destroy()); }
-        refuse(response, 413, 'PAYLOAD_TOO_LARGE', pathname === MACHINE ? `A machine trust request is at most ${limit} bytes.` : `A snapshot is at most ${limit} bytes.`); return true;
+        const subject = { [MACHINE]: 'A machine trust request', [NATIVE_DEFINITIONS]: 'A definition request',
+          [NATIVE_RESULT]: 'A native verification result' }[pathname] ?? 'A snapshot';
+        refuse(response, 413, 'PAYLOAD_TOO_LARGE', `${subject} is at most ${limit} bytes.`); return true;
       }
       let { text } = read;
+      if (pathname === NATIVE_DEFINITIONS) {
+        if (text.trim() !== '{}') {
+          refuse(response, 400, 'INVALID_REQUEST', 'Use the Workbench definition list.');
+          return true;
+        }
+        try {
+          const { api, version } = await loadPublic(consumerDir, '@aihq/core', './harness');
+          const definitions = api.nativeClientDefinitions.map(({ id, client, state, platform, clientVersions }) =>
+            ({ id, client, state, platform, clientVersions }));
+          reply(response, 200, { status: 'ok', version, definitions });
+        } catch {
+          refuse(response, 502, 'NATIVE_DEFINITIONS_UNAVAILABLE', 'The installed Core does not publish native verification definitions.');
+        }
+        return true;
+      }
+      if (pathname === NATIVE_RESULT) {
+        let result;
+        try { result = JSON.parse(text); }
+        catch { refuse(response, 400, 'INVALID_REQUEST', 'Choose the native verification JSON result from Core.'); return true; }
+        if (result?.schema !== NATIVE_RESULT_FORMAT) {
+          refuse(response, 422, 'SCHEMA_UNSUPPORTED', 'Choose a Core native verification result in the 0.1.0 format.');
+          return true;
+        }
+        try {
+          const { api } = await loadPublic(consumerDir, '@aihq/core', './contracts');
+          if (!api.schemas?.[NATIVE_RESULT_FORMAT] || typeof api.validateFormat !== 'function') throw new Error();
+          if (api.validateFormat(result).status !== 'ok') {
+            refuse(response, 422, 'INPUT_INVALID', 'Core rejected the contents of the native verification result.');
+            return true;
+          }
+          reply(response, 200, { status: 'ok', result, sha256: read.sha256 });
+        } catch {
+          refuse(response, 502, 'NATIVE_READER_UNAVAILABLE', 'The installed Core cannot read this native verification format.');
+        }
+        return true;
+      }
       if (pathname === CLAIMS) {
         try {
           const claims = await projectReportClaims(consumerDir, text);

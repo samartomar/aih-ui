@@ -90,6 +90,8 @@ Set `AIH_APPROVED_CATALOG_INPUTS` to the absolute output directory and run `npm 
 
 In **Preview and verify**, Core checks installed files and lists their recorded client claims. Select a CLI to review removing only its claim. A project update reviews the current exact selection against its existing receipt. An item shared by several clients needs every current claim represented in an update. **Check native client loading** separately asks the installed Core for Claude Code's plugin observation with hooks and MCP disabled. The check requests no model turn. Plugin observation, project file state and first-task results have separate scope.
 
+Enterprise and Individual users can choose a Core definition under **Diagnostics → Native verification run**. The panel shows the exact platform and tool version, whether the definition is a candidate or admitted, and the Core command with the operator-authorized bounds. Run the command only in the operator's dedicated guest with its provisioned test identity. Open the resulting JSON here to inspect the reported refusal or verdict, proof scope, cleanup and usage. Installed Core checks the result's 0.1.0 format and Workbench displays the original file's SHA-256. Keep that file as the run record. Import does not authenticate its source or start a verification.
+
 ## What this repo owns
 
 - The screens, interaction and presentation of the Policy Workbench.
