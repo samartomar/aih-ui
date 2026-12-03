@@ -97,7 +97,7 @@ export function nativeVerification(api, tool) {
         ['Definition state', candidate ? 'Candidate' : 'Admitted'],
       ]), hint(candidate
         ? 'This definition requires --candidate-smoke. A smoke run does not change admission.'
-        : 'An admitted definition still requires an authorized run in a dedicated guest.'));
+        : 'An admitted definition still requires an authorized run on the selected platform.'));
       if (candidate && platform.os === 'win32' && isolationMechanism === 'none') {
         selectedDefinition.append(hint('This Windows candidate provides hygiene evidence only. It has no whole-client isolation, so that evidence remains incomplete and unverified.'));
       }
@@ -115,14 +115,17 @@ export function nativeVerification(api, tool) {
           const estimatedCost = Number(cost.value);
           command.textContent = Number.isSafeInteger(totalTurns) && totalTurns >= 2 &&
             estimatedCost / 2 > 0 && estimatedCost <= Number.MAX_SAFE_INTEGER
-            ? `aih verify-client ${client}${candidate ? ' --candidate-smoke' : ''} --host-bindings dedicated-test.json --max-turns ${totalTurns} --max-estimated-cost-usd ${estimatedCost} --json > native-verification.json`
+            ? `aih verify-client ${client}${candidate ? ' --candidate-smoke' : ''} --host-bindings verification-bindings.json --max-turns ${totalTurns} --max-estimated-cost-usd ${estimatedCost} --json > native-verification.json`
             : 'Enter the authorized turn and estimated cost totals to show the command.';
         };
         turns.addEventListener('input', update);
         cost.addEventListener('input', update);
         update();
         const terminal = platform.os === 'win32' ? 'Run this command in Command Prompt' : 'Run this command in a shell';
-        selectedDefinition.append(hint(terminal + ' in a dedicated guest with the selected platform and tool version. Have the operator provision the dedicated test identity and its host-bindings file as dedicated-test.json in the guest. Run only with authorization for the stated limits. Core can start up to two fresh sessions in one attempt. The cost threshold is an estimate and can be exceeded.'),
+        selectedDefinition.append(hint('Start with a fresh sign-in to the tool using the verification profile in the environment that will run the check. ' +
+          'Repeat the sign-in if you move to another environment. Have the operator prepare verification-bindings.json with the host bindings for that sign-in. ' +
+          'In a dedicated guest, sign in and run the command inside the guest. ' + terminal +
+          ' on the selected platform with the required tool version and authorized limits. Core can start up to two fresh sessions in one attempt. The cost threshold is an estimate and can be exceeded.'),
           field('Authorized max turns', turns), field('Authorized max estimated cost (USD)', cost), command);
       }
     }
@@ -143,7 +146,7 @@ export function nativeVerification(api, tool) {
   post('definitions', '{}', api.signal).then(answer => {
     if (api.signal.aborted) return;
     definitions = answer.definitions;
-    definitionsStatus.textContent = `Definitions published by installed Core ${answer.version}. Core chooses the definition from the guest’s exact platform.`;
+    definitionsStatus.textContent = `Definitions published by installed Core ${answer.version}. Core chooses the definition from the exact platform running the check.`;
     refreshDefinitions();
   }).catch(error => { if (!api.signal.aborted) definitionsStatus.textContent = error.message; });
 

@@ -66,12 +66,17 @@ test('both user roles select a candidate and inspect a native verification refus
     assert.match(view.textContent, /10\.0\.26200/);
     assert.match(view.textContent, /--candidate-smoke/);
     assert.match(view.textContent, /hygiene evidence only.*whole-client isolation.*incomplete.*unverified/i);
+    assert.match(view.textContent, /Start with a fresh sign-in to the tool using the verification profile in the environment that will run the check\./);
+    assert.match(view.textContent, /Repeat the sign-in if you move to another environment\./);
+    assert.match(view.textContent, /In a dedicated guest, sign in and run the command inside the guest\./);
+    assert.match(view.textContent, /host bindings for that sign-in/);
+    assert.doesNotMatch(view.textContent, /dedicated test identity/);
     const turns = labelled(view, 'Authorized max turns');
     const cost = labelled(view, 'Authorized max estimated cost (USD)');
     assert.doesNotMatch(view.textContent, /aih verify-client claude-code/);
     turns.set('2');
     cost.set('0.25');
-    assert.match(view.textContent, /aih verify-client claude-code --candidate-smoke --host-bindings dedicated-test\.json --max-turns 2 --max-estimated-cost-usd 0\.25 --json > native-verification\.json/);
+    assert.match(view.textContent, /aih verify-client claude-code --candidate-smoke --host-bindings verification-bindings\.json --max-turns 2 --max-estimated-cost-usd 0\.25 --json > native-verification\.json/);
     const input = labelled(view, 'Core verification result JSON');
     input.files = [file];
     input.dispatchEvent(new Event('change'));
