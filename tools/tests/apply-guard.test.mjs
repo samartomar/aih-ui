@@ -362,6 +362,22 @@ test('a recorded Codex skill can be switched off after a separate home confirmat
   }
   state.steps[0].entry += 'something_unreviewed = true\r\n';
   assert.equal((await prepare()).status, 'review-only');
+
+  const switchedId = 'one.switch-off.one.skill.a', config = join(home, '.codex', 'config.toml');
+  state.entries.push({ managementId: switchedId, scope: 'user', installState: 'complete',
+    switchOff: { framework: 'one', item: 'one.skill.a', cli: 'codex', name: 'one:a' },
+    members: [{ kind: 'text-block', blockId: 'one.skill.a', state: 'matching', path: config }] });
+  for (const effect of ['replace-file', 'remove-file']) {
+    state.steps = [{ step: 0, op: 'remove', effect, path: config, managementId: switchedId }];
+    const reversed = await api.prepare({ ...base, binding: folder, items: [], scope: 'user', operation: 'remove',
+      managementId: switchedId, homeAllowed });
+    assert.equal(reversed.status, 'ready', JSON.stringify(reversed));
+    assert.equal(reversed.home.direction, 'on');
+    const binding = { id: reversed.id, reviewDigest: 'digest', session, confirmed: true, homeAllowed };
+    const confirmation = await api.confirmHome({ ...binding, home, code: 'review-code' });
+    assert.equal(confirmation.status, 'confirmed');
+    assert.equal((await api.apply({ ...binding, homeConfirmation: confirmation.homeConfirmation })).status, 'applied');
+  }
 });
 
 test('an Enterprise folder is refused at preview and Prepare unless the policy lists its kinds', async t => {

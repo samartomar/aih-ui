@@ -113,7 +113,7 @@ function knownReview(review, pin, action) {
   if (review?.request !== 'removal' || review.scope !== 'user' || review.steps?.length !== 1 || !step ||
       step.step !== 0 || review.checks !== undefined || review.environment !== undefined || review.conflicts?.length) return false;
   if (action.direction === 'on') return Object.keys(step).every(key => stepKeys.includes(key)) &&
-    step.op === 'remove' && step.effect === 'remove-file' && step.managementId === action.managementId &&
+    step.op === 'remove' && ['replace-file', 'remove-file'].includes(step.effect) && step.managementId === action.managementId &&
     samePath(step.path, join(pin.path, '.codex', 'config.toml'));
   const block = '[[skills.config]]\nname = "' + action.name + '"\nenabled = false\n';
   return Object.keys(step).every(key => switchKeys.includes(key)) && step.op === 'switch-off' &&
