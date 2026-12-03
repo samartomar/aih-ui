@@ -15,7 +15,9 @@ const DIAGNOSTICS = '/api/report-diagnostics';
 const MACHINE = '/api/machine-trust';
 const NATIVE_DEFINITIONS = '/api/native-verification-definitions';
 const NATIVE_RESULT = '/api/native-verification-result';
+const NATIVE_REQUEST_FORMAT = 'urn:aihq:core:native-verification-request:0.1.0';
 const NATIVE_RESULT_FORMAT = 'urn:aihq:core:native-verification-result:0.1.0';
+const opusRequest = { schema: NATIVE_REQUEST_FORMAT, client: 'claude-code', model: 'claude-opus-5-5' };
 const ROUTES = new Set([ROUTE, CAPTURE, CLAIMS, DIAGNOSTICS, MACHINE, NATIVE_DEFINITIONS, NATIVE_RESULT]);
 const MODES = new Set(['report', 'demo']);
 const OVERAGE = 64 * 1024;
@@ -72,8 +74,12 @@ export function createReportAdapter(consumerDir, { project, managed, role, dispo
         }
         try {
           const { api, version } = await loadPublic(consumerDir, '@aihq/core', './harness');
+          const acceptsModel = await loadPublic(consumerDir, '@aihq/core', './contracts').then(({ api }) =>
+            Boolean(api.schemas?.[NATIVE_REQUEST_FORMAT]?.schema?.properties?.model) &&
+            api.validateFormat?.(opusRequest)?.status === 'ok').catch(() => false);
           const definitions = api.nativeClientDefinitions.map(({ id, client, state, platform, clientVersions, isolation }) =>
-            ({ id, client, state, platform, clientVersions, isolationMechanism: isolation?.mechanism }));
+            ({ id, client, state, platform, clientVersions, isolationMechanism: isolation?.mechanism,
+              ...(acceptsModel && client === opusRequest.client && { modelOption: opusRequest.model }) }));
           reply(response, 200, { status: 'ok', version, definitions });
         } catch {
           refuse(response, 502, 'NATIVE_DEFINITIONS_UNAVAILABLE', 'The installed Core does not publish native verification definitions.');

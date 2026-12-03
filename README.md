@@ -92,6 +92,8 @@ In **Preview and verify**, Core checks installed files and lists their recorded 
 
 Enterprise and Individual users can choose a Core definition under **Diagnostics → Native verification run**. The panel shows the exact platform and tool version, whether the definition is a candidate or admitted, and the Core command with the operator-authorized bounds. Start with a fresh sign-in to the tool using the verification profile in the environment that will run the check. Repeat the sign-in if you move to another environment. Have the operator prepare `verification-bindings.json` with the host bindings for that sign-in. In a dedicated guest, sign in and run the command inside the guest. Open the resulting JSON here to inspect the reported refusal or verdict, proof scope, cleanup and usage. Installed Core checks the result's 0.1.0 format and Workbench displays the original file's SHA-256. Keep that file as the run record. Import does not authenticate its source or start a verification.
 
+When the installed Core accepts the exact Claude Opus 5.5 model ID, the panel offers it as an optional request. Imported results show the requested model and any model reported for each session.
+
 ## What this repo owns
 
 - The screens, interaction and presentation of the Policy Workbench.

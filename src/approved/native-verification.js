@@ -47,6 +47,15 @@ function resultView({ result, sha256 }, definition) {
     ['Reported Core version', result.package.version], ['Result file SHA-256', sha256],
     ['Configuration bundle', result.content?.bundleId], ['Staged configuration digest', result.content?.stagedConfigurationDigest],
   ]), hint(scopeDetail[result.proofScope]));
+  if (result.client.requestedModel) {
+    const observed = result.sessions.map(session => [
+      `Observed model for session ${session.index}`, session.observedModel ?? 'Not observed',
+    ]);
+    view.append(node('h5', 'Model selection'), facts([
+      ['Requested model', result.client.requestedModel],
+      ...(observed.length ? observed : [['Observed session model', 'Not observed']]),
+    ]));
+  }
   view.append(node('h5', 'Cleanup and isolation'), facts([
     ['Process cleanup', result.cleanup.processes], ['File cleanup', result.cleanup.files],
     ['Retained cell', result.cleanup.retainedCell], ['Surviving processes', result.survivingProcesses.length],
@@ -90,7 +99,7 @@ export function nativeVerification(api, tool) {
     } else if (selector.disabled) {
       selectedDefinition.append(hint('Installed Core has no verification definition for the selected tool.'));
     } else if (definition) {
-      const { state, platform, clientVersions, client, isolationMechanism } = definition;
+      const { state, platform, clientVersions, client, isolationMechanism, modelOption } = definition;
       const candidate = state === 'candidate';
       selectedDefinition.append(facts([
         ['Target platform', platformText(platform)], ['Required tool version', clientVersions.join(', ')],
@@ -109,24 +118,29 @@ export function nativeVerification(api, tool) {
         const cost = node('input');
         cost.type = 'number';
         cost.step = 'any';
+        const model = modelOption === 'claude-opus-5-5' ? node('select') : null;
+        model?.append(new Option('Default for this tool', ''), new Option('Claude Opus 5.5', modelOption));
         const command = node('pre');
         const update = () => {
           const totalTurns = Number(turns.value);
           const estimatedCost = Number(cost.value);
+          const modelArgument = model && model.value === modelOption ? ` --model ${modelOption}` : '';
           command.textContent = Number.isSafeInteger(totalTurns) && totalTurns >= 2 &&
             estimatedCost / 2 > 0 && estimatedCost <= Number.MAX_SAFE_INTEGER
-            ? `aih verify-client ${client}${candidate ? ' --candidate-smoke' : ''} --host-bindings verification-bindings.json --max-turns ${totalTurns} --max-estimated-cost-usd ${estimatedCost} --json > native-verification.json`
+            ? `aih verify-client ${client}${candidate ? ' --candidate-smoke' : ''} --host-bindings verification-bindings.json${modelArgument} --max-turns ${totalTurns} --max-estimated-cost-usd ${estimatedCost} --json > native-verification.json`
             : 'Enter the authorized turn and estimated cost totals to show the command.';
         };
         turns.addEventListener('input', update);
         cost.addEventListener('input', update);
+        model?.addEventListener('change', update);
         update();
         const terminal = platform.os === 'win32' ? 'Run this command in Command Prompt' : 'Run this command in a shell';
         selectedDefinition.append(hint('Start with a fresh sign-in to the tool using the verification profile in the environment that will run the check. ' +
           'Repeat the sign-in if you move to another environment. Have the operator prepare verification-bindings.json with the host bindings for that sign-in. ' +
           'In a dedicated guest, sign in and run the command inside the guest. ' + terminal +
-          ' on the selected platform with the required tool version and authorized limits. Core can start up to two fresh sessions in one attempt. The cost threshold is an estimate and can be exceeded.'),
-          field('Authorized max turns', turns), field('Authorized max estimated cost (USD)', cost), command);
+          ' on the selected platform with the required tool version and authorized limits. Core can start up to two fresh sessions in one attempt. The cost threshold is an estimate and can be exceeded.'));
+        if (model) selectedDefinition.append(field('Requested model', model));
+        selectedDefinition.append(field('Authorized max turns', turns), field('Authorized max estimated cost (USD)', cost), command);
       }
     }
     if (imported) output.replaceChildren(resultView(imported, definition));

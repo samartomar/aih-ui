@@ -11,13 +11,14 @@ import { loadPublic } from '../workbench/local-packages.mjs';
 import { labelled, page, settle } from './page-stub.mjs';
 
 const consumer = process.env.AIH_TEST_NATIVE_CONSUMER;
+const modelConsumer = process.env.AIH_TEST_NATIVE_MODEL_CONSUMER;
 const receipt = process.env.AIH_TEST_NATIVE_REFUSAL;
 const format = 'urn:aihq:core:native-verification-result:0.1.0';
 const clients = [{ id: 'claude-code', name: 'Claude Code' }];
 const windows = 'claude-win32-x64-2.1.285';
 
-async function testServer(t) {
-  const adapter = createReportAdapter(consumer);
+async function testServer(t, directory = consumer) {
+  const adapter = createReportAdapter(directory);
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, 'http://localhost').pathname;
     if (!permitted(path, request.method, request.headers['x-test-role'])) return response.writeHead(403).end();
@@ -44,6 +45,66 @@ function connectPanel(t, origin, getRole) {
 function fact(view, label) {
   return view.querySelectorAll('dt').find(node => node.textContent === label)?.parent.querySelector('dd').textContent;
 }
+
+test('the command requests Claude Opus 5.5 only after the user selects it', async t => {
+  const definition = {
+    id: windows, client: 'claude-code', state: 'candidate', clientVersions: ['2.1.285'],
+    platform: { os: 'win32', arch: 'x64', execution: 'native', osRelease: '10.0.26200' },
+    modelOption: 'claude-opus-5-5',
+  };
+  t.mock.method(globalThis, 'fetch', async path => {
+    if (path === '/api/approved-personal') return Response.json({ status: 'unavailable' });
+    assert.equal(path, '/api/native-verification-definitions');
+    return Response.json({ status: 'ok', version: '0.0.0-dev.1', definitions: [definition] });
+  });
+  const { signal } = page();
+  const view = nativeClientPanel({ role: 'individual', signal, data: { clients } });
+  for (let i = 0; i < 100 && !view.textContent.includes(windows); i++) await settle();
+  labelled(view, 'Verification definition').set(windows);
+  const model = labelled(view, 'Requested model');
+  assert.ok(model);
+  assert.equal(model.value, '');
+  assert.match(model.textContent, /Claude Opus 5\.5/);
+  labelled(view, 'Authorized max turns').set('2');
+  labelled(view, 'Authorized max estimated cost (USD)').set('0.25');
+  assert.doesNotMatch(view.querySelector('pre').textContent, /--model\b/);
+  model.set('claude-opus-5-5');
+  assert.match(view.querySelector('pre').textContent, /--model claude-opus-5-5\b/);
+  model.set('');
+  assert.doesNotMatch(view.querySelector('pre').textContent, /--model\b/);
+});
+
+test('the imported requested model remains distinct from session observations', async t => {
+  const result = {
+    status: 'ok', completion: 'incomplete', verdict: 'unverified', proofScope: 'none',
+    package: { version: '0.0.0-dev.1' }, client: { id: 'claude-code', requestedModel: 'claude-opus-5-5' },
+    cleanup: { processes: 'confirmed', files: 'removed' }, security: { sandbox: {}, hostSecretIsolation: {} },
+    survivingProcesses: [], diagnostics: [], stages: [], limits: {},
+  };
+  let sessions;
+  t.mock.method(globalThis, 'fetch', async path => {
+    if (path === '/api/approved-personal') return Response.json({ status: 'unavailable' });
+    if (path === '/api/native-verification-definitions') return Response.json({ status: 'ok', version: '0.0.0-dev.1', definitions: [] });
+    assert.equal(path, '/api/native-verification-result');
+    return Response.json({ status: 'ok', result: { ...result, sessions } });
+  });
+  const { signal } = page();
+  const view = nativeClientPanel({ role: 'individual', signal, data: { clients } });
+  const input = labelled(view, 'Core verification result JSON');
+  for (sessions of [[], [{ index: 1, observedModel: 'claude-opus-5-5' }, { index: 2 }]]) {
+    const name = `model-result-${sessions.length}.json`;
+    input.files = [new File(['{}'], name)];
+    input.dispatchEvent(new Event('change'));
+    for (let i = 0; i < 100 && !view.textContent.includes(name); i++) await settle();
+    assert.equal(fact(view, 'Requested model'), 'claude-opus-5-5');
+    if (!sessions.length) {
+      assert.equal(fact(view, 'Observed session model'), 'Not observed');
+    } else {
+      assert.equal(fact(view, 'Observed model for session 1'), 'claude-opus-5-5');
+      assert.equal(fact(view, 'Observed model for session 2'), 'Not observed');
+    }
+  }
+});
 
 test('both user roles select a candidate and inspect a native verification refusal', { skip: !consumer }, async t => {
   const origin = await testServer(t);
@@ -142,4 +203,27 @@ test('native result import accepts only bounded same-origin Core results', { ski
   assert.equal((await post(bad)).status, 422);
   assert.equal((await post(Uint8Array.of(123, 195, 40, 125))).status, 400);
   assert.equal((await post(' '.repeat(2_097_153))).status, 413);
+});
+
+test('the host advertises and imports model selection according to the installed Core contract', { skip: !consumer || !modelConsumer }, async t => {
+  const legacy = await testServer(t);
+  const current = await testServer(t, modelConsumer);
+  const post = (origin, route, body) => fetch(origin + '/api/native-verification-' + route, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin, 'x-test-role': 'enterprise' }, body: JSON.stringify(body),
+  });
+  const definitions = async origin => {
+    const response = await post(origin, 'definitions', {});
+    assert.equal(response.status, 200);
+    return (await response.json()).definitions.find(definition => definition.id === windows);
+  };
+  assert.equal((await definitions(legacy)).modelOption, undefined);
+  assert.equal((await definitions(current)).modelOption, 'claude-opus-5-5');
+
+  const { api } = await loadPublic(modelConsumer, '@aihq/core', './contracts');
+  const fixture = api.schemas[format].fixtures.valid;
+  const result = { ...fixture, client: { ...fixture.client, requestedModel: 'claude-opus-5-5' } };
+  assert.equal((await post(legacy, 'result', result)).status, 422);
+  const imported = await post(current, 'result', result);
+  assert.equal(imported.status, 200);
+  assert.equal((await imported.json()).result.client.requestedModel, 'claude-opus-5-5');
 });
