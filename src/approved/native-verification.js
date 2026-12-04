@@ -46,7 +46,13 @@ function resultView({ result, sha256 }, definition) {
     ['Admission mode', modeName(result.admission)], ['Selection comparison', selectionComparison(result, definition)],
     ['Reported Core version', result.package.version], ['Result file SHA-256', sha256],
     ['Configuration bundle', result.content?.bundleId], ['Staged configuration digest', result.content?.stagedConfigurationDigest],
-  ]), hint(scopeDetail[result.proofScope]));
+  ]));
+  if (result.authenticationMode === 'signed-in-profile') {
+    view.append(facts([['Signed-in profile check', result.profileVerification]]),
+      hint('The profile check covers the signed-in identity, model and cleanup. The full native verification verdict is reported separately.'));
+  } else {
+    view.append(hint(scopeDetail[result.proofScope]));
+  }
   if (result.client.requestedModel) {
     const observed = result.sessions.map(session => [
       `Observed model for session ${session.index}`, session.observedModel ?? 'Not observed',
@@ -101,6 +107,7 @@ export function nativeVerification(api, tool) {
     } else if (definition) {
       const { state, platform, clientVersions, client, isolationMechanism, modelOption } = definition;
       const candidate = state === 'candidate';
+      const signedIn = definition.authenticationMode === 'signed-in-profile';
       selectedDefinition.append(facts([
         ['Target platform', platformText(platform)], ['Required tool version', clientVersions.join(', ')],
         ['Definition state', candidate ? 'Candidate' : 'Admitted'],
@@ -108,7 +115,9 @@ export function nativeVerification(api, tool) {
         ? 'This definition requires --candidate-smoke. A smoke run does not change admission.'
         : 'An admitted definition still requires an authorized run on the selected platform.'));
       if (candidate && platform.os === 'win32' && isolationMechanism === 'none') {
-        selectedDefinition.append(hint('This Windows candidate provides hygiene evidence only. It has no whole-client isolation, so that evidence remains incomplete and unverified.'));
+        selectedDefinition.append(hint(signedIn
+          ? 'This check verifies two signed-in sessions and cleanup. Windows provides process and file hygiene evidence only.'
+          : 'This Windows candidate provides hygiene evidence only. It has no whole-client isolation, so that evidence remains incomplete and unverified.'));
       }
       if (/^[a-z][a-z0-9-]*$/.test(client)) {
         const turns = node('input');
@@ -121,13 +130,18 @@ export function nativeVerification(api, tool) {
         const model = modelOption === 'claude-opus-5-5' ? node('select') : null;
         model?.append(new Option('Default for this tool', ''), new Option('Claude Opus 5.5', modelOption));
         const command = node('pre');
+        const identityArgument = signedIn ? '--signed-in-profile "%CLAUDE_CONFIG_DIR%"' : '--host-bindings verification-bindings.json';
         const update = () => {
           const totalTurns = Number(turns.value);
           const estimatedCost = Number(cost.value);
           const modelArgument = model && model.value === modelOption ? ` --model ${modelOption}` : '';
+          if (signedIn && !modelArgument) {
+            command.textContent = 'Select the exact model to verify.';
+            return;
+          }
           command.textContent = Number.isSafeInteger(totalTurns) && totalTurns >= 2 &&
             estimatedCost / 2 > 0 && estimatedCost <= Number.MAX_SAFE_INTEGER
-            ? `aih verify-client ${client}${candidate ? ' --candidate-smoke' : ''} --host-bindings verification-bindings.json${modelArgument} --max-turns ${totalTurns} --max-estimated-cost-usd ${estimatedCost} --json > native-verification.json`
+            ? `aih verify-client ${client}${candidate ? ' --candidate-smoke' : ''} ${identityArgument}${modelArgument} --max-turns ${totalTurns} --max-estimated-cost-usd ${estimatedCost} --json > native-verification.json`
             : 'Enter the authorized turn and estimated cost totals to show the command.';
         };
         turns.addEventListener('input', update);
@@ -135,8 +149,11 @@ export function nativeVerification(api, tool) {
         model?.addEventListener('change', update);
         update();
         const terminal = platform.os === 'win32' ? 'Run this command in Command Prompt' : 'Run this command in a shell';
+        const setup = signedIn
+          ? 'Set CLAUDE_CONFIG_DIR to the verification profile used for sign-in and leave it set for the command. '
+          : 'Have the operator prepare verification-bindings.json with the host bindings for that sign-in. ';
         selectedDefinition.append(hint('Start with a fresh sign-in to the tool using the verification profile in the environment that will run the check. ' +
-          'Repeat the sign-in if you move to another environment. Have the operator prepare verification-bindings.json with the host bindings for that sign-in. ' +
+          'Repeat the sign-in if you move to another environment. ' + setup +
           'In a dedicated guest, sign in and run the command inside the guest. ' + terminal +
           ' on the selected platform with the required tool version and authorized limits. Core can start up to two fresh sessions in one attempt. The cost threshold is an estimate and can be exceeded.'));
         if (model) selectedDefinition.append(field('Requested model', model));

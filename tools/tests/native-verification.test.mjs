@@ -74,9 +74,29 @@ test('the command requests Claude Opus 5.5 only after the user selects it', asyn
   assert.doesNotMatch(view.querySelector('pre').textContent, /--model\b/);
 });
 
+test('a signed-in Windows definition prepares the command for the current verification profile', async t => {
+  const id = windows + '-signed-in-profile';
+  const definition = {id, client: 'claude-code', state: 'candidate', clientVersions: ['2.1.285'],
+    platform: {os: 'win32', arch: 'x64', execution: 'native', osRelease: '10.0.26200'},
+    authenticationMode: 'signed-in-profile', modelOption: 'claude-opus-5-5', isolationMechanism: 'none'};
+  t.mock.method(globalThis, 'fetch', async path => Response.json(path === '/api/native-verification-definitions'
+    ? {status: 'ok', definitions: [definition]} : {status: 'unavailable'}));
+  const { signal } = page();
+  const view = nativeClientPanel({role: 'individual', signal, data: {clients}});
+  for (let i = 0; i < 100 && !view.textContent.includes(id); i++) await settle();
+  labelled(view, 'Verification definition').set(id);
+  labelled(view, 'Authorized max turns').set('4');
+  labelled(view, 'Authorized max estimated cost (USD)').set('5');
+  assert.doesNotMatch(view.querySelector('pre').textContent, /aih verify-client/);
+  labelled(view, 'Requested model').set('claude-opus-5-5');
+  assert.match(view.querySelector('pre').textContent, /--signed-in-profile "%CLAUDE_CONFIG_DIR%" --model claude-opus-5-5/);
+  assert.doesNotMatch(view.textContent, /verification-bindings\.json/);
+});
+
 test('the imported requested model remains distinct from session observations', async t => {
   const result = {
     status: 'ok', completion: 'incomplete', verdict: 'unverified', proofScope: 'none',
+    authenticationMode: 'signed-in-profile', profileVerification: 'unverified',
     package: { version: '0.0.0-dev.1' }, client: { id: 'claude-code', requestedModel: 'claude-opus-5-5' },
     cleanup: { processes: 'confirmed', files: 'removed' }, security: { sandbox: {}, hostSecretIsolation: {} },
     survivingProcesses: [], diagnostics: [], stages: [], limits: {},
@@ -97,6 +117,7 @@ test('the imported requested model remains distinct from session observations', 
     input.dispatchEvent(new Event('change'));
     for (let i = 0; i < 100 && !view.textContent.includes(name); i++) await settle();
     assert.equal(fact(view, 'Requested model'), 'claude-opus-5-5');
+    assert.equal(fact(view, 'Signed-in profile check'), 'unverified');
     if (!sessions.length) {
       assert.equal(fact(view, 'Observed session model'), 'Not observed');
     } else {

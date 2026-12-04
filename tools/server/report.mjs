@@ -77,8 +77,9 @@ export function createReportAdapter(consumerDir, { project, managed, role, dispo
           const acceptsModel = await loadPublic(consumerDir, '@aihq/core', './contracts').then(({ api }) =>
             Boolean(api.schemas?.[NATIVE_REQUEST_FORMAT]?.schema?.properties?.model) &&
             api.validateFormat?.(opusRequest)?.status === 'ok').catch(() => false);
-          const definitions = api.nativeClientDefinitions.map(({ id, client, state, platform, clientVersions, isolation }) =>
+          const definitions = api.nativeClientDefinitions.map(({ id, client, state, platform, clientVersions, isolation, authenticationMode }) =>
             ({ id, client, state, platform, clientVersions, isolationMechanism: isolation?.mechanism,
+              ...(authenticationMode === 'signed-in-profile' && { authenticationMode }),
               ...(acceptsModel && client === opusRequest.client && { modelOption: opusRequest.model }) }));
           reply(response, 200, { status: 'ok', version, definitions });
         } catch {
