@@ -4,18 +4,61 @@
 import { createInstalledChanges } from './installed-changes.mjs';
 import { createInstalledMaintenance, createInstalledStore } from './installed-maintenance.mjs';
 import { createRemovalReview } from './removal-review.mjs';
+import { createRecoveryRecords, originalUnavailable } from './recovery-records.mjs';
+import { reviewMatches } from './project-review.mjs';
 
 export const INSTALLED_ROUTE = '/api/approved-installed';
 export const REMOVAL_ROUTE = '/api/approved-removal-review';
 const SESSION = /^[a-f0-9-]{36}$/;
 const refuse = (response, status, value) => response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(value));
 
-export function createInstalledRoutes({ consumer, project, managed, administrator, catalog, stateDirectory }) {
-  const store = createInstalledStore(stateDirectory);
-  let maintenance;
-  const changes = createInstalledChanges({ consumer, project, onApplied: input => maintenance?.remember(input) });
+export function createInstalledRoutes({ consumer, project, managed, administrator, catalog, stateDirectory,
+  store = createInstalledStore(stateDirectory), recoveryRecords = createRecoveryRecords(store, project), projectApi, catalogItem, role }) {
+  let maintenance, activeRecovery;
+  const changes = createInstalledChanges({ consumer, project, recoveryRecords, onApplied: input => maintenance?.remember(input) });
   const reviewRemovals = createRemovalReview({ consumer, project, managed, administrator });
-  maintenance = createInstalledMaintenance({ consumer, project, catalog, store, changes });
+  maintenance = createInstalledMaintenance({ consumer, project, catalog, store, changes, recoveryRecords, managed });
+
+  async function prepareRecovery(input, session) {
+    const { binding, managementId, operation, scope, client, source } = input;
+    if (!project || binding !== project || scope !== 'project' || !['finish', 'remove'].includes(operation) ||
+        typeof managementId !== 'string' || !managementId || managementId.length > 128) {
+      return { status: 'invalid', reason: 'Choose an interrupted install in the configured project to review.' };
+    }
+    const record = await recoveryRecords.get(managementId).catch(() => undefined);
+    const selection = record?.selection;
+    const finish = operation === 'finish';
+    const authored = !managed && (selection?.kind === 'authored' || !finish && !client);
+    const backend = authored ? changes : projectApi;
+    if (activeRecovery) {
+      const { backend, session, id, digest: reviewDigest } = activeRecovery;
+      activeRecovery = undefined;
+      await backend.cancel({ session, id, reviewDigest });
+    }
+    let prepared;
+    if (authored) {
+      prepared = await changes.recover({ binding, session, managementId, operation, record });
+    } else if (finish) {
+      if (!backend || selection?.kind !== 'project' || selection.mode !== (managed ? 'enterprise' : 'vibe') ||
+          client && client !== selection.client) return originalUnavailable();
+      const items = selection.itemIds.map(id => catalogItem?.(id));
+      if (items.some(item => !item)) return originalUnavailable();
+      prepared = await backend.prepare({ binding, scope, session, managementId, operation: 'install', items, files: [],
+        client: selection.client, source: selection.source, options: selection.options, organizationFiles: selection.organizationFiles,
+        leaveOut: selection.leaveOut }, { record });
+      prepared = { ...prepared, client: selection.client };
+    } else {
+      if (!backend || typeof client !== 'string' || !client) {
+        return { status: 'unavailable', reason: 'Choose the CLI for this install before reviewing removal.' };
+      }
+      const matching = selection?.kind === 'project' && selection.mode === (managed ? 'enterprise' : 'vibe') &&
+        (selection.organizationFiles || selection.client === client);
+      prepared = await backend.prepare({ binding, scope, session, managementId, operation: 'remove', items: [], files: [], client, source },
+        { record: matching ? record : undefined });
+    }
+    if (prepared.id) activeRecovery = { id: prepared.id, digest: prepared.review.reviewDigest, session, backend, partial: prepared.status === 'partial' };
+    return prepared;
+  }
 
   async function handle(request, response, pathname) {
     if (pathname !== INSTALLED_ROUTE && pathname !== REMOVAL_ROUTE) return false;
@@ -60,10 +103,23 @@ export function createInstalledRoutes({ consumer, project, managed, administrato
         if (!action) return refuse(response, 400, { status: 'invalid', reason: 'Choose a maintenance operation.' }), true;
         return refuse(response, 200, await action(input)), true;
       }
+      if (input?.area === 'recovery') {
+        if (await role?.(request) === 'admin') return refuse(response, 403, { status: 'unavailable', reason: 'Use the Enterprise User setup to recover this project under its organization policy.' }), true;
+        if (typeof session !== 'string' || !SESSION.test(session)) return refuse(response, 400, { status: 'invalid', reason: 'Open a current Workbench review session.' }), true;
+        if (input.action === 'prepare') return refuse(response, 200, await prepareRecovery(input, session)), true;
+        const approval = { id: input.id, reviewDigest: input.reviewDigest, confirmed: input.confirmed, allowPartial: input.allowPartial, session };
+        if (!reviewMatches(activeRecovery, approval)) return refuse(response, 200, { status: 'unavailable', reason: 'Open a current Core recovery review.' }), true;
+        if (input.action === 'apply' && approval.confirmed === true && (!activeRecovery.partial || approval.allowPartial === true) || input.action === 'cancel') {
+          const { backend } = activeRecovery;
+          activeRecovery = undefined;
+          return refuse(response, 200, await backend[input.action](approval)), true;
+        }
+        return refuse(response, 400, { status: 'invalid', reason: 'Choose an interrupted install in this project to review.' }), true;
+      }
     } catch { return refuse(response, 502, { status: 'unavailable', reason: 'The installed-state request could not be completed.' }), true; }
     refuse(response, 400, { status: 'invalid', reason: 'Choose an installed-state area.' });
     return true;
   }
-  return { handle, close: () => changes.close() };
+  return { handle, close: () => { activeRecovery = undefined; changes.close(); } };
 }
 

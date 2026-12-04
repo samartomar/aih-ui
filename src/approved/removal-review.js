@@ -1,4 +1,5 @@
 import { action, facts, hint, node } from './dom.js';
+import { administeredRecovery, installStateLabel, interruptedExplanation } from './installed-recovery.js';
 
 const endpoint = '/api/approved-removal-review';
 const kinds = { file: 'File', 'config-entry': 'Setting', 'config-member': 'List entries', 'text-block': 'Text block', 'hook-group-member': 'Hooks' };
@@ -37,7 +38,7 @@ export function removalReview(api) {
       if (api.signal.aborted) return;
       if (result.status === 'reviewed') show(result);
       status.textContent = result.status !== 'reviewed' ? result.reason ?? result.status
-        : result.changes.length ? 'Reviewed. Nothing was changed, and nothing can be applied from here.' : 'No authored change is installed in this folder.';
+        : result.changes.length || result.otherInterrupted?.length ? 'Reviewed. Nothing was changed, and nothing can be applied from here.' : 'No authored change is installed in this folder.';
     } catch (error) { if (!api.signal.aborted) status.textContent = error.message; }
     finally { button.disabled = false; }
   });
@@ -49,11 +50,13 @@ export function removalReview(api) {
       const details = node('details'), rows = node('ul');
       details.open = true;
       rows.append(...effectLines(change).map(text => node('li', text)));
-      details.append(node('summary', change.managementId), facts([['Change identity', change.identity], ['Install state', change.installState],
+      details.append(node('summary', change.managementId), facts([['Change identity', change.identity], ['Install state', installStateLabel(change.installState)],
         ['Removal of this change alone', change.disposition], ['Reason', change.reason]]),
+      ...(change.installState === 'interrupted' ? [interruptedExplanation(), administeredRecovery()] : []),
       ...(change.beyondFiles ? [hint(change.beyondFiles)] : []), node('h4', 'Effects, owner and removal'), rows);
       output.append(details);
     }
+    for (const managementId of result.otherInterrupted ?? []) output.append(node('h4', managementId + ' · Interrupted install'), interruptedExplanation(), administeredRecovery());
   }
 
   const panel = node('details', null, 'ix-evidence-fold');

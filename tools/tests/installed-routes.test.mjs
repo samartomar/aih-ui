@@ -8,10 +8,10 @@ import { test } from 'node:test';
 import { createInstalledRoutes, INSTALLED_ROUTE } from '../server/installed-routes.mjs';
 import { createInstalledStore } from '../server/installed-maintenance.mjs';
 
-async function host(t, managed) {
+async function host(t, managed, context = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'aih-installed-routes-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const routes = createInstalledRoutes({ consumer: directory, project: directory, managed, stateDirectory: directory });
+  const routes = createInstalledRoutes({ consumer: directory, project: directory, managed, stateDirectory: directory, ...context });
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, 'http://127.0.0.1').pathname;
     if (!(await routes.handle(request, response, path))) response.writeHead(404).end();
@@ -49,6 +49,16 @@ test('a host that takes its authority from an organization policy never prepares
 test('an authored change needs a Workbench review session', async t => {
   const { call } = await host(t, false);
   assert.equal((await call({ area: 'changes', action: 'prepare' })).status, 400);
+});
+
+test('an administrator session cannot prepare or apply interrupted project recovery', async t => {
+  const { call, directory } = await host(t, true, { role: () => 'admin' });
+  const headers = { 'x-aih-client': '00000000-0000-4000-8000-000000000000' };
+  for (const action of ['prepare', 'apply']) {
+    const refused = await call({ area: 'recovery', action, binding: directory, managementId: 'managed-note', operation: 'remove', scope: 'project', role: 'enterprise' }, headers);
+    assert.equal(refused.status, 403);
+    assert.match(refused.payload.reason, /Enterprise User/);
+  }
 });
 
 test('kept choices are written once per project and survive a new store', async t => {

@@ -448,7 +448,7 @@ export function renderJourney(host, step, api) {
     renderScan(host, api);
   } else if (step === 'review') {
     reviewTeamSelection(host, api);
-    if (data.hostMode === 'read-only') host.append(surfaceHandoff(api, files(api)));
+    if (data.hostMode === 'read-only') host.append(surfaceHandoff(api, files(api)), removalReview(api));
     host.append(workspaceSetup(api));
   } else if (step === 'preview') {
     plan(host, api);

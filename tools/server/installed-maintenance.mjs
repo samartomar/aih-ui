@@ -33,7 +33,7 @@ export function createInstalledStore(directory) {
     if (value?.format !== FORMAT || value.projects === null || typeof value.projects !== 'object' || Array.isArray(value.projects)) throw unreadable();
     return value;
   }
-  const empty = () => ({ sources: {}, decisions: [], trials: [] });
+  const empty = () => ({ sources: {}, decisions: [], trials: [], recoveries: {} });
   return {
     persistent: Boolean(file),
     async project(project) { return { ...empty(), ...(await read()).projects[sha(project)] }; },
@@ -67,7 +67,7 @@ const counts = members => {
   return total;
 };
 
-export function createInstalledMaintenance({ consumer, project, catalog, store, changes }) {
+export function createInstalledMaintenance({ consumer, project, catalog, store, changes, recoveryRecords, managed }) {
   let modules;
   const load = () => modules ??= Promise.all([loadPublic(consumer, '@aihq/core', '.'), loadPublic(consumer, '@aihq/core', './contracts')]);
 
@@ -117,7 +117,8 @@ export function createInstalledMaintenance({ consumer, project, catalog, store, 
       const [{ api: core }, { api: contracts }] = await load();
       const bound = await checkProjectFolder(project, { coreState: { resolveStateLocation: core.resolveStateLocation, stateLocation: contracts.stateLocation } });
       if (bound.status !== 'ok') return unavailable(bound.reason);
-      const inventory = await projectInventory(core, bound.project, 'project');
+      const readInventory = await projectInventory(core, bound.project, 'project');
+      const inventory = recoveryRecords ? await recoveryRecords.describe(readInventory, managed ? 'enterprise' : 'vibe') : readInventory;
       if (inventory.status !== 'ready') return inventory;
       const state = await store.project(project);
       const planner = await catalog?.().catch(() => null);
@@ -130,7 +131,8 @@ export function createInstalledMaintenance({ consumer, project, catalog, store, 
         const found = suggestionsFor(entry, update);
         const decision = state.decisions.find(record => record.kind === 'update' && record.managementId === entry.managementId &&
           record.installedVersion === update.installedVersion && record.offeredVersion === update.offeredVersion) ?? null;
-        installed.push({ managementId: entry.managementId, installState: entry.installState, lastRun: entry.lastRun ?? null, update, decision,
+        installed.push({ managementId: entry.managementId, installState: entry.installState, ...(entry.change && { authored: true }),
+          ...(entry.recovery && { recovery: entry.recovery }), lastRun: entry.lastRun ?? null, update, decision,
           members: counts(entry.members), claims: entry.claims ?? [] });
         for (const suggestion of found) suggestions.push({ ...suggestion,
           decision: state.decisions.find(record => record.kind === 'suggestion' && record.suggestionId === suggestion.id) ?? null,

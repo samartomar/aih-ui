@@ -162,6 +162,13 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
     return { 'set-cookie': cookieName(request) + '=' + secret + '; Path=/api; HttpOnly; SameSite=Strict; Max-Age=' + SESSION_FOR / 1000 };
   }
 
+  async function memberNow(request) {
+    const session = await current(request);
+    if (session) return session.role === 'enterprise';
+    if (presented(request) || await sessionRequired()) return false;
+    return (await verified('enterprise')).canPropose === false;
+  }
+
   const filed = id => join(store, id + '.json');
   const spentAt = id => join(store, id + '.used');
   async function readInvitation(code) {
@@ -327,5 +334,5 @@ export function createTeamEntry({ enterpriseGithub, directory, sharedInvitations
       return true;
     }
   }
-  return { handle, ready, roleOf: request => sessionOf(request)?.role ?? null };
+  return { handle, ready, memberNow, roleOf: request => sessionOf(request)?.role ?? null };
 }

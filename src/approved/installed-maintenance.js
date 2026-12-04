@@ -1,4 +1,5 @@
 import { action, facts, hint, link, node, section } from './dom.js';
+import { installedRecovery, installStateLabel, interruptedExplanation } from './installed-recovery.js';
 
 const endpoint = '/api/approved-installed';
 const list = rows => {
@@ -26,6 +27,7 @@ export function maintenancePanel(api) {
   const output = node('div', null, 'ix-stack');
   const kept = node('div', null, 'ix-stack');
   let project, busy = false;
+  const recovery = installedRecovery(api, { project: () => project, changed: () => { void refresh(); } });
 
   async function post(body) {
     const response = await fetch(endpoint, { method: 'POST', signal: api.signal,
@@ -78,6 +80,7 @@ export function maintenancePanel(api) {
   }
 
   function render(result) {
+    recovery.clearActions();
     output.replaceChildren();
     kept.replaceChildren();
     if (result.status !== 'ready') { status.textContent = result.reason ?? result.status; return; }
@@ -86,13 +89,14 @@ export function maintenancePanel(api) {
     for (const entry of result.installed) {
       const details = node('details');
       details.open = true;
-      details.append(node('summary', `${entry.managementId} · ${entry.installState} · ${updateText(entry.update)}`),
+      details.append(node('summary', `${entry.managementId} · ${installStateLabel(entry.installState)} · ${updateText(entry.update)}`),
         facts([['Members', memberText(entry.members)], ['Last run', entry.lastRun ? `${entry.lastRun.outcome}${entry.lastRun.reason ? ' · ' + entry.lastRun.reason : ''}` : null],
           ['Update source', entry.update.kind + (entry.update.repository ? ' · ' + entry.update.repository : '') + (entry.update.path ? ' · ' + entry.update.path : '')],
           ['Installed version', entry.update.installedVersion], ['Offered version', entry.update.offeredVersion],
           ['Source status', entry.update.reason ?? (entry.update.state === 'current' ? 'The source offers the installed version.' : null)],
           ['Your choice', entry.decision ? `${entry.decision.decision} on ${entry.decision.recordedAt} for ${short(entry.decision.installedVersion)} → ${short(entry.decision.offeredVersion)}` : null]]));
-      if (entry.update.state === 'available' && !entry.decision) details.append(decisionButtons({ kind: 'update', managementId: entry.managementId, path: entry.update.path,
+      if (entry.installState === 'interrupted') details.append(interruptedExplanation(), recovery.actions(entry, 'project', result.project ?? project));
+      else if (entry.update.state === 'available' && !entry.decision) details.append(decisionButtons({ kind: 'update', managementId: entry.managementId, path: entry.update.path,
         reviewable: entry.update.kind === 'authored' && api.role === 'individual' }));
       if (entry.update.state === 'available' && entry.decision?.decision === 'accepted') details.append(nextStep(entry));
       output.append(details);
@@ -133,7 +137,7 @@ export function maintenancePanel(api) {
   const panel = node('details', null, 'ix-evidence-fold');
   panel.append(node('summary', 'Updates, suggestions and kept choices'),
     hint('Compares each installed change with the source it came from. A choice you make is kept with the version and source it answered.'),
-    check, status, output, kept);
+    check, status, output, recovery.controls, kept);
   fetch(statusEndpoint, { signal: api.signal }).then(response => response.json()).then(result => {
     if (result.status === 'configured') project = result.project; else status.textContent = result.reason ?? 'The project folder is unavailable.';
   }).catch(() => {});

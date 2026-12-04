@@ -2,6 +2,8 @@ import { action, checkbox, facts, field, hint, node, section } from './dom.js';
 import { originRow, recipePreparation } from './recipe-setup.js';
 import { planPreview, simulatedExample } from './plan-preview.js';
 import { diagnostics, note, reviewedChange } from './reviewed-change.js';
+import { installedRecovery, installStateLabel, interruptedExplanation } from './installed-recovery.js';
+import { pluginComparison, programEvidence } from './native-client.js';
 
 const list = rows => {
   const view = node('ul');
@@ -21,6 +23,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   const nativeOutput = node('div', null, 'ix-stack');
   const eligibility = hint('');
   let project, confirmed = false, recipe;
+  const recovery = installedRecovery(api, { project: () => project, changed: () => { void readInstalled(); } });
   const eligible = api.published?.selection;
   const files = enterprise && eligible.allowPersonal ? api.draft.files : [];
   const scope = api.draft.scope ?? 'project';
@@ -62,7 +65,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   const scopePicker = node('select');
   scopePicker.append(new Option('Project', 'project'), new Option('User', 'user'));
   scopePicker.value = scope;
-  scopePicker.addEventListener('change', () => { installedOutput.replaceChildren(); });
+  scopePicker.addEventListener('change', reset);
 
   function update() {
     const { working } = change;
@@ -89,6 +92,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
   function reset() {
     installedOutput.replaceChildren();
     nativeOutput.replaceChildren();
+    recovery.reset();
     change.reset();
   }
   selectedClient.addEventListener('change', reset);
@@ -102,7 +106,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     const chosen = options.items ?? [];
     const client = selectedClient.value;
     const placement = options.organizationFiles || options.files?.length || options.operation === 'remove' ? {} : preview.options();
-    return { client, scope, values: () => options.operation === 'remove' || options.recipe ? {} : api.selectionInputs?.(chosen, client),
+    return { client, scope: options.scope ?? scope, values: () => options.operation === 'remove' || options.recipe ? {} : api.selectionInputs?.(chosen, client),
       body: { ...placement, acquire: acquisition.querySelector('input').checked, ...options, items: chosen.map(item => item.id),
         files: options.files ?? [], binding: project, source } };
   }
@@ -111,6 +115,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     const selectedScope = scopePicker.value;
     const client = selectedClient.value;
     check.disabled = true;
+    recovery.clearActions();
     installedOutput.replaceChildren();
     try {
       const response = await fetch(endpoint + '-inventory?' + new URLSearchParams({ scope: selectedScope }), { signal: api.signal, cache: 'no-store' });
@@ -121,7 +126,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
       installedOutput.append(hint('Core file states and ownership are shown below. Native client loading and the first task have no observation in this check.'));
       for (const entry of inventory.entries) {
         const details = node('details');
-        details.append(node('summary', entry.managementId + ' · ' + (entry.installState ?? 'Unknown install state')),
+        details.append(node('summary', entry.managementId + ' · ' + installStateLabel(entry.installState)),
           facts([['Catalog data commit', entry.data?.commit], ['Last run', entry.lastRun?.runId],
             ['Client claims', entry.clis?.join(', ')], ['Claiming projects', entry.claims?.map(claim => [claim.cli, claim.project].filter(Boolean).join(' · ')).join(', ')],
             ['Run outcome', entry.lastRun?.outcome], originRow(entry)]),
@@ -129,13 +134,19 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
         const plugin = entry.localPlugin ?? entry.plugins?.[0];
         if (plugin) details.append(hint('Plugin members: ' + (plugin.contains?.join(', ') ?? plugin.files?.join(', '))));
         if (entry.switchOff) details.append(hint(entry.switchOff.name + ' is switched off. Removing this entry turns it back on.'));
-        if (scope === selectedScope && (entry.switchOff?.cli === client || entry.managementId.startsWith('project-instructions-') ||
-          entry.claims?.some(owner => owner.cli === client && owner.project === inventory.project))) {
+        const owns = entry.claims?.some(owner => owner.cli === client && owner.project === inventory.project);
+        const codexSkill = selectedScope === 'user' && client === 'codex' && (entry.switchOff?.cli === client ||
+          owns && entry.plugins?.some(plugin => plugin.cli === client && Object.keys(plugin.skills ?? {}).length));
+        if (entry.installState === 'interrupted') {
+          details.open = true;
+          details.append(interruptedExplanation(), recovery.actions(entry, selectedScope, inventory.project));
+        } else if (codexSkill || scope === selectedScope && (entry.switchOff?.cli === client || entry.managementId.startsWith('project-instructions-') || owns)) {
           for (const item of plugin?.contains ?? []) details.append(action('Review removing ' + item,
-            () => prepare({ operation: 'remove', managementId: entry.managementId, item })));
-          details.append(action('Review removal for this CLI', () => prepare({ operation: 'remove', managementId: entry.managementId })));
+            () => prepare({ operation: 'remove', scope: selectedScope, managementId: entry.managementId, item })));
+          details.append(action(entry.switchOff ? 'Review switching on ' + entry.switchOff.name : 'Review removal for this CLI',
+            () => prepare({ operation: 'remove', scope: selectedScope, managementId: entry.managementId })));
           const replacement = items().filter(item => entry.items?.includes(item.itemId));
-          if (replacement.length) details.append(action('Review update from the selected Catalog input',
+          if (scope === selectedScope && replacement.length) details.append(action('Review update from the selected Catalog input',
             () => prepare({ operation: 'update', managementId: entry.managementId, items: replacement })));
         }
         installedOutput.append(details);
@@ -155,17 +166,16 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
       nativeOutput.append(facts([['Loading observation', result.status], ['Proof scope', result.scope],
         ['Host platform', result.host && result.host.os + ' ' + result.host.arch],
         ['Hooks', result.hooks], ['MCP', result.mcp],
-        ['Model turn', result.modelTurnRequested === false ? 'No model turn requested' : null]]));
+        ['Model turn', result.modelTurnRequested === false ? 'No model turn requested' : null]]),
+        ...programEvidence(result.program));
       if (result.reason) nativeOutput.append(hint(result.reason));
       for (const definition of result.definitions ?? []) nativeOutput.append(hint(
         [definition.id, definition.state, definition.clientVersions?.join(', ')].filter(Boolean).join(' · ')));
       if (result.status === 'observed') {
-        nativeOutput.append(list(result.plugins.map(plugin => [plugin.name, plugin.source].filter(Boolean).join(' · '))));
-        if (result.managedPlugins?.length) nativeOutput.append(list(result.managedPlugins.map(plugin =>
-          [plugin.managementId, plugin.status].join(' · '))));
-        else nativeOutput.append(hint('No managed plugin folder was tied to this loading observation.'));
-        nativeOutput.append(hint('First-task evidence is unavailable for this check.'));
+        nativeOutput.append(list(result.plugins.map(plugin => [plugin.name, plugin.source, plugin.version].filter(Boolean).join(' · '))));
       }
+      nativeOutput.append(pluginComparison(result));
+      if (result.status === 'observed') nativeOutput.append(hint('First-task evidence is unavailable for this check.'));
       status.textContent = 'Native client check finished.';
     } catch (error) {
       if (!api.signal.aborted) status.textContent = error.message;
@@ -183,7 +193,7 @@ export function projectPreparation(host, api, sharedItems, clients, enterprise =
     ...(leaveOutSection ? [leaveOutSection] : []),
     controls, recipe.node, status, output),
   simulatedExample(),
-  section('Installed files and ownership', field('Check scope', scopePicker), check, installedOutput),
+  section('Installed files and ownership', field('Check scope', scopePicker), check, installedOutput, recovery.controls),
   section('Native client loading', checkNative, nativeOutput));
   update();
   fetch(endpoint, { signal: api.signal }).then(response => response.json()).then(result => {

@@ -35,7 +35,7 @@ test('every endpoint matched by a regular expression has a declared access', () 
   assert.equal(found.length, 2, 'Enumerate the paths of a new endpoint pattern here: ' + found.join(' '));
   const [, kinds, suffixes] = /approved-\(([a-z|]+)\)\(\?:-\(([a-z|-]+)\)\)\?/.exec(found.find(pattern => pattern.includes('approved-(')));
   const paths = kinds.split('|').flatMap(kind => ['', ...suffixes.split('|').map(suffix => '-' + suffix)].map(suffix => '/api/approved-' + kind + suffix));
-  assert.equal(paths.length, 16);
+  assert.equal(paths.length, 18);
   const batch = /approved-batch-\(([a-z|]+)\)/.exec(found.find(pattern => pattern.includes('approved-batch-')))[1].split('|').map(name => '/api/approved-batch-' + name);
   assert.deepEqual([...batch].sort(), ['apply', 'cancel', 'prepare'].map(name => '/api/approved-batch-' + name));
   // A batch is the same member operation over folders of one project: it is declared, and nothing else under its prefix is.

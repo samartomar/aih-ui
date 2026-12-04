@@ -17,11 +17,12 @@ export const endpointAccess = new Map(Object.entries({
   // A member's own project, under the published policy that Core enforces at Prepare and Apply.
   ...Object.fromEntries(['', '-prepare', '-plan', '-render-check', '-apply', '-cancel', '-inventory', '-observe-native', '-impact'].map(name => ['/api/approved-enterprise' + name, 'member'])),
   ...Object.fromEntries(['', '-prepare', '-plan', '-render-check', '-apply', '-cancel', '-inventory', '-observe-native'].map(name => ['/api/approved-personal' + name, 'member'])),
+  ...Object.fromEntries(['personal', 'enterprise'].map(name => ['/api/approved-' + name + '-confirm-home', 'member'])),
   // Several folders inside the member's own configured project, each with its own Core review, admission and Apply.
   ...Object.fromEntries(['prepare', 'apply', 'cancel'].map(name => ['/api/approved-batch-' + name, 'member'])),
   '/api/approved-installed': 'member',
   '/api/approved-removal-review': 'admin', // Reviews only, on an organization's host, and takes no input.
-  '/api/machine-trust': 'member', // Reviews only, on every host and for every role.
+  '/api/machine-trust': 'member', // Only the matching user session can approve a repair on an operator-enabled disposable guest.
   '/api/approved-setup': 'member',
   '/api/approved-profiles': 'read',
   '/api/approved-assessments': 'read',
@@ -59,6 +60,8 @@ export const endpointAccess = new Map(Object.entries({
   '/api/report-capture': 'member',
   '/api/report-claims': 'member',
   '/api/report-diagnostics': 'member',
+  '/api/native-verification-definitions': 'member',
+  '/api/native-verification-result': 'member',
   '/api/batch': 'member',
   ...Object.fromEntries(['review', 'run', 'recover', 'continuation'].map(name => ['/api/batch-' + name, 'member'])),
   ...Object.fromEntries(['report', 'check', 'repairs', 'repair-prepare', 'repair-apply'].map(name => ['/api/readiness-' + name, 'member'])),
